@@ -2,12 +2,25 @@
 // Lets us test the protocol, NAT setups and soak runs without four copies of Fallout 4.
 //
 //   wp_bot host [--port 27015] [--seconds 0]
-//   wp_bot join 192.168.1.20:27015 [--name Bot1] [--seconds 60]
+//   wp_bot join 192.168.1.20:27015 [--name Bot1] [--seconds 60] [--pattern circle]
+//
+// Patterns (join mode, all around the host's character):
+//   circle    walk in a circle (default)
+//   follow    trail a few steps behind the host
+//   wander    stroll to random spots nearby, pausing between them
+//   sneak     circle slowly while sneaking
+//   combat    circle with the weapon drawn, taking and healing damage
+//   teleport  circle, and jump 50 m away and back every 20 s (tests snapping)
+//   tour      every pattern in turn, 30 s each
+//
+// Bad network on purpose: --lag MS --jitter MS --loss PERCENT
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <string>
 #include <thread>
 
@@ -23,6 +36,8 @@ struct Args {
     std::string name = "Bot";
     std::uint16_t port = 27015;
     int seconds = 0;  // 0 = run until killed
+    std::string pattern = "circle";
+    Impairment net;
 };
 
 bool parse(int argc, char** argv, Args& a) {
@@ -34,6 +49,10 @@ bool parse(int argc, char** argv, Args& a) {
         if (!std::strcmp(argv[i], "--port")) a.port = static_cast<std::uint16_t>(std::atoi(argv[i + 1]));
         else if (!std::strcmp(argv[i], "--name")) a.name = argv[i + 1];
         else if (!std::strcmp(argv[i], "--seconds")) a.seconds = std::atoi(argv[i + 1]);
+        else if (!std::strcmp(argv[i], "--pattern")) a.pattern = argv[i + 1];
+        else if (!std::strcmp(argv[i], "--lag")) a.net.latencyMs = std::atof(argv[i + 1]);
+        else if (!std::strcmp(argv[i], "--jitter")) a.net.jitterMs = std::atof(argv[i + 1]);
+        else if (!std::strcmp(argv[i], "--loss")) a.net.lossPercent = std::atof(argv[i + 1]);
         else return false;
     }
     return true;
@@ -49,6 +68,87 @@ ActorState walk(NetId id, Tick t, float radius, Vec3 center = {}) {
     st.vel = {-radius * w * std::sin(w * s), radius * w * std::cos(w * s), 0};
     st.yaw = std::fmod(w * s + 1.5708f, 6.28318f);
     st.health = 1.0f;
+    return st;
+}
+
+// Fills in what the game would send: locomotion, the Speed/Direction graph floats
+// (the plugin's default anim_floats), from the velocity.
+void finish(ActorState& st) {
+    const float speed = std::sqrt(st.vel.x * st.vel.x + st.vel.y * st.vel.y);
+    st.locomotion = speed < 15.f ? 0 : speed < 160.f ? 1 : speed < 420.f ? 2 : 3;
+    st.animCount = 2;
+    st.anim[0] = speed;  // Speed
+    st.anim[1] = 0.0f;   // Direction: always walking forward
+}
+
+const char* kTour[] = {"circle", "follow", "wander", "sneak", "combat", "teleport"};
+
+struct Wander {
+    Vec3 target{};
+    Vec3 pos{};
+    Tick restUntil = 0;
+    std::uint32_t seed = 12345;
+    float next() {  // 0..1
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<float>(seed >> 8) / static_cast<float>(1u << 24);
+    }
+};
+
+ActorState movePattern(const std::string& pattern, NetId id, Tick t, float radius, Vec3 host, float hostYaw,
+                       Wander& wander) {
+    if (pattern == "tour") {
+        const auto idx = (t / (kTickRate * 30)) % std::size(kTour);
+        return movePattern(kTour[idx], id, t, radius, host, hostYaw, wander);
+    }
+    ActorState st;
+    if (pattern == "follow") {
+        // 150 units behind the host, facing the same way.
+        st.id = id;
+        st.tick = t;
+        st.pos = {host.x - 150.f * std::sin(hostYaw), host.y - 150.f * std::cos(hostYaw), host.z};
+        st.yaw = hostYaw;
+        st.health = 1.0f;
+    } else if (pattern == "wander") {
+        st.id = id;
+        st.tick = t;
+        st.health = 1.0f;
+        if (wander.pos.x == 0 && wander.pos.y == 0) wander.pos = wander.target = host;
+        const Vec3 d = wander.target - wander.pos;
+        const float dist = std::sqrt(d.x * d.x + d.y * d.y);
+        if (t < wander.restUntil) {
+            // standing still
+        } else if (dist < 10.f) {
+            const float ang = wander.next() * 6.28318f;
+            const float r = 200.f + wander.next() * 600.f;
+            wander.target = {host.x + r * std::cos(ang), host.y + r * std::sin(ang), host.z};
+            wander.restUntil = t + static_cast<Tick>(kTickRate * (1 + wander.next() * 3));
+        } else {
+            const float step = std::min(dist, 130.f / kTickRate);  // walking pace
+            wander.pos = wander.pos + d * (step / dist);
+            st.vel = d * (130.f / dist);
+            st.yaw = std::atan2(d.x, d.y);
+        }
+        wander.pos.z = host.z;
+        st.pos = wander.pos;
+    } else {
+        st = walk(id, t, radius, host);
+        if (pattern == "sneak") {
+            st = walk(id, t / 3, radius, host);  // a third of the pace
+            st.tick = t;
+            st.vel = st.vel * (1.0f / 3.0f);
+            st.flags |= ActorFlags::kSneaking;
+        } else if (pattern == "combat") {
+            st.flags |= ActorFlags::kWeaponDrawn;
+            // Health drains to 20% over 10 s, then heals: watch the party frame.
+            const float phase = std::fmod(static_cast<float>(t) / (kTickRate * 20), 1.0f);
+            st.health = phase < 0.5f ? 1.0f - 1.6f * phase : 0.2f + 1.6f * (phase - 0.5f);
+        } else if (pattern == "teleport") {
+            const auto period = static_cast<Tick>(kTickRate * 20);
+            if ((t / period) % 2 == 1) st.pos.x += 3500.f;  // 50 m away
+            if (t % period == 0) st.flags |= ActorFlags::kTeleported;
+        }
+    }
+    finish(st);
     return st;
 }
 
@@ -70,12 +170,19 @@ SessionCallbacks printer() {
 int main(int argc, char** argv) {
     Args a;
     if (!parse(argc, argv, a)) {
-        std::fprintf(stderr, "usage: wp_bot host [--port N] [--seconds N]\n"
-                             "       wp_bot join HOST:PORT [--name NAME] [--seconds N]\n");
+        std::fprintf(stderr, "usage: wp_bot host [--port N] [--seconds N] [--lag MS] [--jitter MS] [--loss PCT]\n"
+                             "       wp_bot join HOST:PORT [--name NAME] [--seconds N] [--pattern NAME]\n"
+                             "                 [--lag MS] [--jitter MS] [--loss PCT]\n"
+                             "patterns: circle follow wander sneak combat teleport tour\n");
         return 2;
     }
 
     auto net = makeEnetTransport();
+    if (a.net.latencyMs > 0 || a.net.jitterMs > 0 || a.net.lossPercent > 0) {
+        std::printf("simulating %.0f ms lag, %.0f ms jitter, %.0f%% loss\n", a.net.latencyMs, a.net.jitterMs,
+                    a.net.lossPercent);
+        net = makeImpairedTransport(std::move(net), a.net);
+    }
     SessionConfig cfg;
     cfg.playerName = a.host ? "HostBot" : a.name;
 
@@ -98,7 +205,9 @@ int main(int argc, char** argv) {
             const Tick t = elapsedTicks();
             if (t != last) {
                 host.update(t);
-                host.publish(walk(host.avatar(), t, 300.0f));
+                auto st = walk(host.avatar(), t, 300.0f);
+                finish(st);
+                host.publish(st);
                 if (t / (kTickRate * 5) != last / (kTickRate * 5))
                     std::printf("[status] %zu players, %zu forged snapshots dropped\n",
                                 host.players().size(), host.droppedSnapshots());
@@ -122,7 +231,9 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "bad address %s\n", a.address.c_str());
         return 1;
     }
-    std::printf("joining %s as %s\n", a.address.c_str(), a.name.c_str());
+    std::printf("joining %s as %s, pattern %s\n", a.address.c_str(), a.name.c_str(), a.pattern.c_str());
+    Wander wander;
+    std::string lastPattern;
     Tick last = 0;
     bool announced = false;
     while (stopAt == 0 || last < stopAt) {
@@ -140,9 +251,20 @@ int main(int argc, char** argv) {
                     guest.sendChat("hello from " + a.name);
                     announced = true;
                 }
-                // Where the host is, 3 ticks (100 ms) in the past.
-                auto host = guest.sampleRemote(hostAvatar, t - 3.0);
-                if (host) guest.publish(walk(guest.avatar(), t, 150.0f + 50.0f * guest.playerId(), host->pos));
+                // Where the host is, as smoothly as the game draws it.
+                auto host = guest.sampleRemoteNow(hostAvatar, t);
+                if (host) {
+                    const float radius = 150.0f + 50.0f * guest.playerId();
+                    guest.publish(movePattern(a.pattern, guest.avatar(), t, radius, host->pos, host->yaw, wander));
+                    if (a.pattern == "tour") {
+                        const std::string now = kTour[(t / (kTickRate * 30)) % std::size(kTour)];
+                        if (now != lastPattern) {
+                            std::printf("[tour] now: %s\n", now.c_str());
+                            guest.sendChat("bot pattern: " + now);
+                            lastPattern = now;
+                        }
+                    }
+                }
                 if (t % (kTickRate * 5) == 0 && host)
                     std::printf("[host avatar] x=%.0f y=%.0f, bot circling at %.0f units\n", host->pos.x,
                                 host->pos.y, 150.0f + 50.0f * guest.playerId());

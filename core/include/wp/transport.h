@@ -2,6 +2,7 @@
 // Transport abstraction. Sessions only see connections and byte packets, so the
 // same session code runs over Steam Networking Sockets, ENet or in-memory loopback.
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -41,5 +42,18 @@ std::shared_ptr<LoopbackHub> makeLoopbackHub();
 std::unique_ptr<ITransport> makeLoopbackTransport(std::shared_ptr<LoopbackHub> hub);
 // Drops every unreliable packet whose sequence number is a multiple of `n` (0 = never).
 void setLoopbackUnreliableDrop(LoopbackHub& hub, int n);
+
+// Bad-network simulation for the bot and tests: wraps a transport and delays its
+// outgoing packets, and drops a share of unreliable ones. Reliable packets keep
+// their order and are never dropped (the real transports guarantee that too).
+struct Impairment {
+    double latencyMs = 0;     // one-way delay added to every packet
+    double jitterMs = 0;      // plus a random 0..jitter on top
+    double lossPercent = 0;   // unreliable packets dropped, 0..100
+    std::uint32_t seed = 1;
+};
+// `nowMs` defaults to a steady clock; tests pass their own.
+std::unique_ptr<ITransport> makeImpairedTransport(std::unique_ptr<ITransport> inner, Impairment imp,
+                                                  std::function<double()> nowMs = {});
 
 }  // namespace wp

@@ -26,6 +26,12 @@ jobs:
         run: cmake --build build --config Debug -j
       - name: Test
         run: ctest --test-dir build -C Debug --output-on-failure
+      - name: Build the test bot (Release)
+        run: cmake --build build --config Release --target wp_bot -j
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wp_bot-windows
+          path: build/tools/bot/Release/wp_bot.exe
 
   plugin-windows:
     runs-on: windows-latest

@@ -217,3 +217,42 @@ TEST_CASE("guests learn the host's difficulty when they join") {
     REQUIRE(guest.state() == ClientSession::State::InSession);
     CHECK(guest.hostDifficulty() == kDifficultySurvival);
 }
+
+TEST_CASE("a session survives 150 ms of lag, jitter and 20% packet loss") {
+    double clockMs = 0;
+    auto nowMs = [&clockMs] { return clockMs; };
+    auto hub = makeLoopbackHub();
+    Impairment bad{150, 50, 20, 42};
+    auto hostNet = makeImpairedTransport(makeLoopbackTransport(hub), bad, nowMs);
+    HostSession host{*hostNet, cfg("Host")};
+    REQUIRE(host.start(27015));
+    auto guestNet = makeImpairedTransport(makeLoopbackTransport(hub), bad, nowMs);
+    ClientSession guest{*guestNet, cfg("A")};
+    guest.join("host");
+
+    // A host walking in a straight line at 300 units/s, sampled by the guest every tick.
+    double worstError = 0;
+    int samples = 0;
+    for (Tick t = 1; t <= 300; ++t) {
+        clockMs = t * 1000.0 / kTickRate;
+        ActorState s;
+        s.id = host.avatar();
+        s.tick = t;
+        s.pos = {300.f * t / kTickRate, 0, 0};
+        s.vel = {300.f, 0, 0};
+        host.publish(s);
+        host.update(t);
+        guest.update(t);
+        if (t > 90) {  // after the handshake and the delay estimate settle
+            auto seen = guest.sampleRemoteNow(host.avatar(), t);
+            REQUIRE(seen);
+            // The guest draws the past; compare with where the host was at that moment.
+            const double truth = 300.0 * seen->tick / kTickRate;
+            worstError = std::max(worstError, std::abs(seen->pos.x - truth));
+            ++samples;
+        }
+    }
+    CHECK(guest.state() == ClientSession::State::InSession);
+    CHECK(samples == 210);
+    CHECK(worstError < 30.0);  // under half a metre off its own timeline
+}
