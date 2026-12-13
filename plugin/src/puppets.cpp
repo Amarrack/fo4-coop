@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <format>
 #include <unordered_set>
 
 #include "looks.h"
@@ -146,7 +147,6 @@ RE::ObjectRefHandle placeNative(RE::TESBoundObject* object, const RE::NiPoint3& 
     data.location = pos;
     data.direction = RE::NiPoint3(0.0f, 0.0f, yaw);
     data.object = object;
-    data.clearStillLoadingFlag = true;
     if (cell->IsInterior()) data.interior = cell;
     else data.world = cell->worldSpace;
     return dh->CreateReferenceAtLocation(data);
@@ -171,6 +171,7 @@ void Puppets::configure(const Settings& s) {
     customBase_ = s.puppetCustomBase;
     syncLooks_ = s.syncLooks;
     syncGear_ = s.syncGear;
+    syncMods_ = s.syncMods;
     moveMode_ = s.moveMode == "teleport" ? MoveMode::Teleport : MoveMode::Path;
     nativeSpawn_ = s.spawnMethod == "engine";
     templateFromPlayer_ = s.standinTemplate != "puppet_base";
@@ -270,13 +271,14 @@ void Puppets::prepare(RE::Actor* actor, Puppet& p) {
     // Path mode needs the AI to walk; the stand-in's base has no packages, so it does nothing else.
     if (!puppetAi_ && moveMode_ == MoveMode::Teleport) fire(actor, "EnableAI", false, false);
     if (customBase_ && syncGear_)
-        p.jobs.push_back([](RE::Actor* a, CallbackPtr cb) {  // start from nothing; gear follows
+        p.jobs.push_back({"RemoveAllItems", [](RE::Actor* a, CallbackPtr cb) {  // start from nothing; gear follows
             return callOn(a, "RemoveAllItems", cb, static_cast<RE::TESObjectREFR*>(nullptr), false);
-        });
+        }});
     if (!p.name.empty()) {
         setDisplayName(actor, p.name);
         p.appliedName = p.name;
     }
+    REX::INFO("co-op: step: prepare done");
 }
 
 void Puppets::sync(const std::vector<RemoteView>& remotes) {
@@ -321,6 +323,7 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
         // Three seconds in, say whether the stand-in has a body to draw; if not, reload it once.
         if (!p.checked3D && ++p.aliveTicks >= 3 * kTickRate) {
             p.checked3D = true;
+            REX::INFO("co-op: step: 3D check");
             auto* obj = actor->Get3D();
             const auto* npc = actor->GetNPC();
             REX::INFO("co-op: stand-in {:08X} 3D {}, culled {}, scale {:.2f}, base height {:.2f}, disabled {}",
@@ -328,8 +331,8 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
                       obj ? obj->GetWorldTransform().scale : 0.f, npc ? npc->height : 0.f, actor->IsDisabled());
             if (!obj) {
                 REX::WARN("co-op: stand-in has no 3D; disabling and enabling it to reload");
-                p.jobs.push_front([](RE::Actor* a, CallbackPtr cb) { return callOn(a, "Enable", cb, false); });
-                p.jobs.push_front([](RE::Actor* a, CallbackPtr cb) { return callOn(a, "Disable", cb, false); });
+                p.jobs.push_front({"Enable", [](RE::Actor* a, CallbackPtr cb) { return callOn(a, "Enable", cb, false); }});
+                p.jobs.push_front({"Disable", [](RE::Actor* a, CallbackPtr cb) { return callOn(a, "Disable", cb, false); }});
             }
         }
         if (p.appliedName != p.name) {
@@ -361,7 +364,9 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
     if (moveMode_ == MoveMode::Path && !p.marker.get() && !p.markerFailed) {
         auto* markerForm = RE::TESForm::GetFormByID(kXMarker);
         auto* markerBase = markerForm ? markerForm->As<RE::TESBoundObject>() : nullptr;
+        REX::INFO("co-op: step: placing the path marker");
         p.marker = placeNative(markerBase, cur, 0.0f);
+        p.markerPos = cur;
         if (!p.marker.get()) {
             p.markerFailed = true;
             REX::WARN("co-op: could not place a path marker; this stand-in will slide");
@@ -370,6 +375,10 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
     auto* marker = p.marker.get().get();
     const bool path = moveMode_ == MoveMode::Path && marker;
 
+    if (!p.loggedMove && !path) {
+        REX::INFO("co-op: step: first exact placement for avatar {}", s.id);
+        p.loggedMove = true;
+    }
     if (!path || teleported || off > kSnapDistance) {
         // Exact placement. Keep the game's own height unless it is far off, so the
         // stand-in sits on the ground instead of fighting the terrain.
@@ -383,9 +392,16 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
     // Path mode: the stand-in walks after a marker that runs slightly ahead of its
     // player, so the game's own locomotion plays (walk, run, turn, stairs, ground).
     const float speed = std::sqrt(s.vel.x * s.vel.x + s.vel.y * s.vel.y);
-    marker->data.location.x = s.pos.x + s.vel.x * 0.35f;
-    marker->data.location.y = s.pos.y + s.vel.y * 0.35f;
-    marker->data.location.z = s.pos.z;
+    // Move the marker through Papyrus (which keeps its cell right), a few times a second.
+    const RE::NiPoint3 lead(s.pos.x + s.vel.x * 0.35f, s.pos.y + s.vel.y * 0.35f, s.pos.z);
+    if (++p.markerTicks >= 5) {
+        const float dx = lead.x - p.markerPos.x, dy = lead.y - p.markerPos.y;
+        if (dx * dx + dy * dy > 30.f * 30.f) {
+            fire(marker, "SetPosition", lead.x, lead.y, lead.z);
+            p.markerPos = lead;
+        }
+        p.markerTicks = 0;
+    }
 
     ++p.pathTicks;
     const bool moving = speed > 20.f || off > kArriveDistance;
@@ -394,6 +410,10 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
         float walkRun = std::clamp((speed - 100.f) / 250.f, 0.f, 1.f);
         if (off > 300.f) walkRun = 1.f;  // catch up
         CallbackPtr cb{new DoneCallback(s.id, p.generation, DoneCallback::Kind::Path)};
+        if (!p.loggedMove) {
+            REX::INFO("co-op: step: first PathToReference for avatar {}", s.id);
+            p.loggedMove = true;
+        }
         if (callOn(actor, "PathToReference", cb, marker, walkRun)) {
             p.pathRunning = true;
             p.pathTicks = 0;
@@ -420,12 +440,14 @@ void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
     if (p.sneakCooldown > 0) --p.sneakCooldown;
     const bool wantSneak = (s.flags & ActorFlags::kSneaking) != 0;
     if (wantSneak != actor->IsSneaking() && p.sneakCooldown == 0) {
+        REX::INFO("co-op: step: StartSneaking (want {})", wantSneak);
         fire(actor, "StartSneaking");
         p.sneakCooldown = kTickRate;
     }
     if (p.weaponCooldown > 0) --p.weaponCooldown;
     const bool wantDrawn = (s.flags & ActorFlags::kWeaponDrawn) != 0;
     if (wantDrawn != actor->GetWeaponMagicDrawn() && p.weaponCooldown == 0) {
+        REX::INFO("co-op: step: {}", wantDrawn ? "DrawWeapon" : "SheatheWeapon");
         fire(actor, wantDrawn ? "DrawWeapon" : "SheatheWeapon");
         p.weaponCooldown = kTickRate * 3 / 2;
     }
@@ -441,31 +463,33 @@ void Puppets::applyGear(Puppet& p, const Equipment& gear) {
         if (has(gear.items, old)) continue;
         ++removed;
         const auto form = old.form;
-        p.jobs.push_back([form](RE::Actor* a, CallbackPtr cb) {
+        p.jobs.push_back({std::format("UnequipItem {:08X}", form), [form](RE::Actor* a, CallbackPtr cb) {
             return callWithItem(a, "UnequipItem", cb, form, false, true);  // (Form, abPreventEquip, abSilent)
-        });
-        p.jobs.push_back([form](RE::Actor* a, CallbackPtr cb) {
+        }});
+        p.jobs.push_back({std::format("RemoveItem {:08X}", form), [form](RE::Actor* a, CallbackPtr cb) {
             return callWithItem(a, "RemoveItem", cb, form, 1, true, static_cast<RE::TESObjectREFR*>(nullptr));
-        });
+        }});
     }
     for (const auto& item : gear.items) {
         if (has(p.wornItems, item)) continue;
         ++added;
         const auto form = item.form;
-        p.jobs.push_back([form](RE::Actor* a, CallbackPtr cb) {
+        p.jobs.push_back({std::format("AddItem {:08X}", form), [form](RE::Actor* a, CallbackPtr cb) {
             return callWithItem(a, "AddItem", cb, form, 1, true);  // (Form, aiCount, abSilent)
-        });
-        for (const auto modId : item.mods) {
-            p.jobs.push_back([form, modId](RE::Actor* a, CallbackPtr cb) {
-                auto* modForm = RE::TESForm::GetFormByID(modId);
-                auto* mod = modForm ? modForm->As<RE::BGSMod::Attachment::Mod>() : nullptr;
-                if (!mod) return false;
-                return callWithItem(a, "AttachModToInventoryItem", cb, form, mod);
-            });
-        }
-        p.jobs.push_back([form](RE::Actor* a, CallbackPtr cb) {
+        }});
+        if (syncMods_)
+            for (const auto modId : item.mods) {
+                p.jobs.push_back({std::format("AttachModToInventoryItem {:08X} {:08X}", form, modId),
+                                  [form, modId](RE::Actor* a, CallbackPtr cb) {
+                                      auto* modForm = RE::TESForm::GetFormByID(modId);
+                                      auto* mod = modForm ? modForm->As<RE::BGSMod::Attachment::Mod>() : nullptr;
+                                      if (!mod) return false;
+                                      return callWithItem(a, "AttachModToInventoryItem", cb, form, mod);
+                                  }});
+            }
+        p.jobs.push_back({std::format("EquipItem {:08X}", form), [form](RE::Actor* a, CallbackPtr cb) {
             return callWithItem(a, "EquipItem", cb, form, true, true);  // (Form, abPreventRemoval, abSilent)
-        });
+        }});
     }
     p.wornItems = gear.items;
     if (removed || added) REX::INFO("co-op: gear change: {} off, {} on ({} queued calls)", removed, added, p.jobs.size());
@@ -479,8 +503,8 @@ void Puppets::pumpJobs(NetId id, Puppet& p) {
         auto job = std::move(p.jobs.front());
         p.jobs.pop_front();
         CallbackPtr cb{new DoneCallback(id, p.generation, DoneCallback::Kind::Job)};
-        REX::INFO("co-op: step: Papyrus job for avatar {} ({} left)", id, p.jobs.size());
-        if (job(actor, cb)) {
+        REX::INFO("co-op: step: {} on avatar {}'s stand-in ({} left)", job.what, id, p.jobs.size());
+        if (job.run(actor, cb)) {
             p.jobRunning = true;
             return;
         }

@@ -48,13 +48,19 @@ public:
     void onPathDone(NetId id, std::uint32_t generation);
 
 private:
-    using Job = std::function<bool(RE::Actor*, RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>)>;
+    struct Job {
+        std::string what;  // for the log, e.g. "EquipItem 0001EED7"
+        std::function<bool(RE::Actor*, RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>)> run;
+    };
 
     struct Puppet {
         RE::ObjectRefHandle handle;
         RE::ObjectRefHandle marker;      // where Path mode walks to
         bool markerFailed = false;
         int  aliveTicks = 0;
+        int  markerTicks = 0;
+        bool loggedMove = false;
+        RE::NiPoint3 markerPos{};
         bool checked3D = false;
         RE::TESNPC*   base = nullptr;    // this stand-in's own base NPC
         std::uint32_t generation = 0;    // bumps on every respawn; stale callbacks are ignored
@@ -93,6 +99,7 @@ private:
     std::vector<std::string> lookParts_;
     bool syncLooks_ = true;
     bool syncGear_ = true;
+    bool syncMods_ = true;
     std::vector<RE::BSFixedString> animFloats_;
     std::vector<RE::BSFixedString> animBools_;
 };

@@ -56,6 +56,7 @@ Settings loadSettings(const std::string& path) {
         else if (key == "look_parts") s.lookParts = splitList(val);
         else if (key == "standin_template") s.standinTemplate = val;
         else if (key == "sync_gear") s.syncGear = toBool(val);
+        else if (key == "sync_mods") s.syncMods = toBool(val);
         else if (key == "overlay") s.overlay = toBool(val);
         else if (key == "menu_key") s.menuKey = static_cast<int>(std::stoul(val, nullptr, 16));
         else if (key == "party_frames") s.partyFrames = toBool(val);
