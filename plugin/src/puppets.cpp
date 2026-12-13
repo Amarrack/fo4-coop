@@ -20,6 +20,7 @@ using CallbackPtr = RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>;
 constexpr std::uint32_t kXMarker = 0x0000003B;
 constexpr float kSnapDistance = 600.0f;    // farther than this: jump instead of walking
 constexpr float kHeightSlack = 150.0f;     // teleport mode keeps the game's own height within this
+constexpr float kMinFollowGap = 100.0f;  // follow mode never aims closer than this to us
 constexpr float kArriveDistance = 80.0f;   // closer than this and not moving: stand still
 
 RE::BSTSmartPointer<RE::BSScript::IVirtualMachine> vm() {
@@ -397,6 +398,14 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
     const bool ready = actor->Get3D() != nullptr;
     const bool walk = ready && mode != MoveMode::Teleport;
 
+    if (p.haveTarget) {
+        const float jump = dist2d(p.lastTarget, s.pos);
+        if (jump > 400.f)
+            REX::INFO("co-op: step: avatar {} target jumped {:.0f} units (teleport flag {}, stand-in {:.0f} away)",
+                      s.id, jump, teleported, off);
+    }
+    p.lastTarget = s.pos;
+    p.haveTarget = true;
     if (!p.loggedMove && ready) {
         REX::INFO("co-op: step: first {} move for avatar {}",
                   mode == MoveMode::Follow ? "follow" : mode == MoveMode::Path ? "path" : "exact", s.id);
@@ -407,9 +416,11 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
         // stand-in sits on the ground instead of fighting the terrain.
         float z = cur.z;
         if (std::abs(s.pos.z - cur.z) > kHeightSlack || teleported || off > kSnapDistance) z = s.pos.z;
+        if (walk) REX::INFO("co-op: step: exact placement of avatar {} ({:.0f} off, teleport flag {})", s.id, off, teleported);
         actor->SetPosition(RE::NiPoint3(s.pos.x, s.pos.y, z), true);
         actor->SetHeading(s.yaw);
         p.followTicks = 1000;  // re-aim at once after a jump
+        p.following = false;   // and re-issue the follow package from the new spot
         if (!walk) return;
     }
     const float speed = std::sqrt(s.vel.x * s.vel.x + s.vel.y * s.vel.y);
@@ -432,11 +443,28 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
         float angle = (s.yaw - myYaw) * 57.29578f;
         while (angle > 180.f) angle -= 360.f;
         while (angle < -180.f) angle += 360.f;
+        // Never ask it to stand inside or against our own character: keep at least
+        // kMinFollowGap between the two, pushing the spot outward along the same line.
+        float ox2 = ox, oy2 = oy;
+        const float gap = std::sqrt(ox * ox + oy * oy);
+        if (gap < kMinFollowGap) {
+            if (gap < 1.f) { ox2 = 0.f; oy2 = -kMinFollowGap; }
+            else { ox2 = ox * kMinFollowGap / gap; oy2 = oy * kMinFollowGap / gap; }
+        }
         // Farther than catchUp from the spot: run. Within follow: stand still.
         const float catchUp = speed > 250.f ? 40.f : 250.f;
+        // Follow mode works as it is (tested): keep re-aiming at the same pace, and log
+        // what we ask for every two seconds so a later problem can be traced.
+        p.sentAge += 6;
+        if (p.sentAge >= 2 * kTickRate) {
+            p.sentAge = 0;
+            REX::INFO("co-op: step: KeepOffsetFromActor avatar {} offset ({:.0f}, {:.0f}) angle {:.0f} catchUp {:.0f}, "
+                      "stand-in {:.0f} from its player, {:.0f} from us",
+                      s.id, ox2, oy2, angle, catchUp, off, dist2d(cur, mine));
+        }
         // Actor.KeepOffsetFromActor(Actor arTarget, float afOffsetX, afOffsetY, afOffsetZ,
         //   afOffsetAngleX, afOffsetAngleY, afOffsetAngleZ, afCatchUpRadius, afFollowRadius)
-        fire(actor, "KeepOffsetFromActor", static_cast<RE::Actor*>(me), ox, oy, 0.0f, 0.0f, 0.0f, angle, catchUp, 15.0f);
+        fire(actor, "KeepOffsetFromActor", static_cast<RE::Actor*>(me), ox2, oy2, 0.0f, 0.0f, 0.0f, angle, catchUp, 15.0f);
         p.following = true;
         return;
     }
