@@ -196,6 +196,31 @@ RE::ObjectRefHandle placeNative(RE::TESBoundObject* object, const RE::NiPoint3& 
     return dh->CreateReferenceAtLocation(data);
 }
 
+// What a stand-in's 3D holds: nodes, drawable shapes and how many of those are hidden,
+// plus the names of the top-level parts, to tell "no body or head built" from "hidden".
+struct Tree3D {
+    int nodes = 0, shapes = 0, culledShapes = 0;
+    std::string top;
+};
+void walk3D(RE::NiAVObject* obj, Tree3D& t, int depth) {
+    if (!obj || depth > 64) return;
+    if (obj->IsGeometry()) {
+        ++t.shapes;
+        if (obj->GetAppCulled()) ++t.culledShapes;
+    }
+    if (auto* node = obj->IsNode()) {
+        ++t.nodes;
+        for (auto& child : node->children) {
+            if (!child) continue;
+            if (depth == 0 && t.top.size() < 400) {
+                t.top += child->GetName().c_str();
+                t.top += child->GetAppCulled() ? "(hidden) " : " ";
+            }
+            walk3D(child.get(), t, depth + 1);
+        }
+    }
+}
+
 float dist2d(const RE::NiPoint3& a, const Vec3& b) {
     const float dx = a.x - b.x, dy = a.y - b.y;
     return std::sqrt(dx * dx + dy * dy);
@@ -330,20 +355,16 @@ void Puppets::spawn(NetId id, const RemoteView& view) {
         base->actorData.actorBaseFlags.set(RE::ACTOR_BASE_DATA::Flag::kIsChargenFacePreset);
     }
     REX::INFO("co-op: base {}", looks::describeBase(base));
-    // Papyrus can't take our own records as an argument: the game crashed packing them
-    // for PlaceActorAtMe (crash report, 72f7e64). They are always placed by the engine.
-    const bool ownRecord = base != tmpl;  // from the ESL (either set) or made at runtime
-    const bool engine = nativeSpawn_ || ownRecord;
+    // PlaceActorAtMe (spawn_method = papyrus) is the default for every base again: its crash
+    // was the form-packing bug fixed in a47ba4e, and engine placement leaves our stand-ins
+    // invisible (a47ba4e test, 7360a6a).
+    const bool engine = nativeSpawn_;
     REX::INFO("co-op: spawning stand-in for avatar {} from base {:08X} ({}), attempt {}", id, base->GetFormID(),
               engine ? "engine" : "PlaceActorAtMe", p.attempts);
     if (engine) {
         REX::INFO("co-op: step: CreateReferenceAtLocation({:08X})", base->GetFormID());
         if (auto handle = placeNative(base, pos, view.state.yaw); handle.get()) {
             onSpawned(id, gen, handle.get().get());
-            return;
-        }
-        if (ownRecord) {
-            REX::WARN("co-op: engine placement of {:08X} failed; retrying later", base->GetFormID());
             return;
         }
         REX::WARN("co-op: engine placement failed; trying PlaceActorAtMe");
@@ -453,6 +474,12 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
             REX::INFO("co-op: stand-in {:08X} 3D {}, culled {}, scale {:.2f}, base height {:.2f}, disabled {}",
                       actor->GetFormID(), obj ? "loaded" : "MISSING", obj && obj->GetAppCulled(),
                       obj ? obj->GetWorldTransform().scale : 0.f, npc ? npc->height : 0.f, actor->IsDisabled());
+            if (obj) {
+                Tree3D t;
+                walk3D(obj, t, 0);
+                REX::INFO("co-op: stand-in 3D: {} nodes, {} shapes ({} hidden); top: {}", t.nodes, t.shapes,
+                          t.culledShapes, t.top);
+            }
             if (!obj) {
                 REX::WARN("co-op: stand-in has no 3D; disabling and enabling it to reload");
                 p.jobs.push_front({"Enable", [](RE::Actor* a, CallbackPtr cb) { return callOn(a, "Enable", cb, false); }});
@@ -775,6 +802,10 @@ void Puppets::pumpJobs(NetId id, Puppet& p) {
         CallbackPtr cb{new DoneCallback(id, p.generation, DoneCallback::Kind::Job)};
         REX::INFO("co-op: step: {} on avatar {}'s stand-in ({} left)", job.what, id, p.jobs.size());
         if (job.run(actor, cb)) {
+            if (job.what.starts_with("Enable")) {  // body rebuilt: check and describe it again
+                p.checked3D = false;
+                p.aliveTicks = 0;
+            }
             p.jobRunning = true;
             p.jobGap = kTickRate / 2;
             return;
