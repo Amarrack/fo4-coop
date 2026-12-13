@@ -13,6 +13,21 @@ std::string trim(std::string s) {
     return s;
 }
 
+std::vector<std::string> splitList(const std::string& v) {
+    std::vector<std::string> out;
+    std::size_t start = 0;
+    while (start <= v.size()) {
+        const auto comma = v.find(',', start);
+        auto item = trim(v.substr(start, comma == std::string::npos ? std::string::npos : comma - start));
+        if (!item.empty()) out.push_back(std::move(item));
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    return out;
+}
+
+bool toBool(const std::string& v) { return v == "1" || v == "true" || v == "on" || v == "yes"; }
+
 }  // namespace
 
 Settings loadSettings(const std::string& path) {
@@ -30,6 +45,10 @@ Settings loadSettings(const std::string& path) {
         else if (key == "address") s.address = val;
         else if (key == "port") s.port = static_cast<std::uint16_t>(std::stoi(val));
         else if (key == "name") s.name = val.substr(0, 32);
+        else if (key == "anim_sync") s.animSync = toBool(val);
+        else if (key == "anim_floats") s.animFloats = splitList(val);
+        else if (key == "anim_bools") s.animBools = splitList(val);
+        else if (key == "puppet_ai") s.puppetAi = toBool(val);
         else if (key == "puppet_base") s.puppetBase = static_cast<std::uint32_t>(std::stoul(val, nullptr, 16));
     }
     return s;

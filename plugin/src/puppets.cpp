@@ -97,6 +97,18 @@ Puppets& Puppets::get() {
     return p;
 }
 
+void Puppets::configure(const Settings& s) {
+    setBaseForm(s.puppetBase);
+    animSync_ = s.animSync;
+    puppetAi_ = s.puppetAi;
+    animFloats_.clear();
+    animBools_.clear();
+    for (const auto& n : s.animFloats)
+        if (animFloats_.size() < static_cast<std::size_t>(kMaxAnimFloats)) animFloats_.emplace_back(n.c_str());
+    for (const auto& n : s.animBools)
+        if (animBools_.size() < 16) animBools_.emplace_back(n.c_str());
+}
+
 void Puppets::spawn(NetId id) {
     auto* player = RE::PlayerCharacter::GetSingleton();
     auto* base = RE::TESForm::GetFormByID(baseForm_);
@@ -164,6 +176,8 @@ void Puppets::onSpawned(NetId id, RE::TESObjectREFR* ref) {
 void Puppets::prepare(RE::Actor* actor, Puppet& p) {
     callOn(actor, "SetGhost", true);
     callOn(actor, "IgnoreFriendlyHits", true);
+    if (!puppetAi_) callOn(actor, "EnableAI", false, false);  // Actor.EnableAI(abEnable, abPauseVoice)
+    p.appliedFlags = 0;
     if (!p.name.empty()) {
         setDisplayName(actor, p.name);
         p.appliedName = p.name;
@@ -201,6 +215,7 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
         }
         actor->SetPosition(RE::NiPoint3(s.pos.x, s.pos.y, s.pos.z), true);
         actor->SetHeading(s.yaw);
+        if (animSync_) animate(actor, it->second, s);
     }
     for (auto it = puppets_.begin(); it != puppets_.end();) {
         if (seen.contains(it->first)) {
@@ -210,6 +225,28 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
         remove(it->second);
         it = puppets_.erase(it);
     }
+}
+
+// Copies the owner's behavior graph variables onto the stand-in, and mirrors sneaking and
+// a drawn weapon through Papyrus (which goes through the game's own state changes).
+void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
+    const auto floats = std::min<std::size_t>(s.animCount, animFloats_.size());
+    for (std::size_t i = 0; i < floats; ++i) actor->SetGraphVariableFloat(animFloats_[i], s.anim[i]);
+    for (std::size_t i = 0; i < animBools_.size(); ++i)
+        actor->SetGraphVariableBool(animBools_[i], (s.animBools >> i) & 1u);
+
+    const auto changed = static_cast<std::uint8_t>(s.flags ^ p.appliedFlags);
+    if (changed & ActorFlags::kSneaking) {
+        // Papyrus has StartSneaking but no stop: setting it again toggles sneak, like the key.
+        callOn(actor, "StartSneaking");
+    }
+    if (changed & ActorFlags::kWeaponDrawn) {
+        if (s.flags & ActorFlags::kWeaponDrawn) callOn(actor, "DrawWeapon");
+        else callOn(actor, "SheatheWeapon");  // logged as missing in Papyrus.0.log if the game lacks it
+    }
+    p.appliedFlags = static_cast<std::uint8_t>(
+        (p.appliedFlags & ~(ActorFlags::kSneaking | ActorFlags::kWeaponDrawn)) |
+        (s.flags & (ActorFlags::kSneaking | ActorFlags::kWeaponDrawn)));
 }
 
 void Puppets::remove(Puppet& p) {

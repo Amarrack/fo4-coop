@@ -23,12 +23,40 @@ struct CoopService::Impl {
     std::atomic<bool> localFresh = false;
     // Game-thread only: the previous sample, for velocity and teleport detection.
     std::optional<ActorState> lastLocal;
+    std::vector<RE::BSFixedString> animFloats, animBools;  // names from the INI
+    bool              animLogged = false;
     std::uint8_t      ownDifficulty = kDifficultyNormal;  // read on the game thread at start
     bool              difficultyChecked = false;          // worker only
 
     void run(std::stop_token stop);
     void requestLocalSample(NetId avatar, Tick tick);
+    void sampleAnimation(RE::PlayerCharacter* player, ActorState& s);
 };
+
+// Reads the configured behavior graph variables from the player. Names that the graph
+// lacks read as 0. The first call logs which names exist, to help pick the right ones.
+void CoopService::Impl::sampleAnimation(RE::PlayerCharacter* player, ActorState& s) {
+    if (animFloats.empty() && animBools.empty()) {
+        for (const auto& n : settings.animFloats)
+            if (animFloats.size() < static_cast<std::size_t>(kMaxAnimFloats)) animFloats.emplace_back(n.c_str());
+        for (const auto& n : settings.animBools)
+            if (animBools.size() < 16) animBools.emplace_back(n.c_str());
+    }
+    s.animCount = static_cast<std::uint8_t>(animFloats.size());
+    for (std::size_t i = 0; i < animFloats.size(); ++i) {
+        float v = 0.f;
+        const bool ok = player->GetGraphVariableImplFloat(animFloats[i], v);
+        s.anim[i] = v;
+        if (!animLogged) REX::INFO("co-op: anim float {} {}", animFloats[i].c_str(), ok ? "found" : "MISSING");
+    }
+    for (std::size_t i = 0; i < animBools.size(); ++i) {
+        bool v = false;
+        const bool ok = player->GetGraphVariableImplBool(animBools[i], v);
+        if (v) s.animBools |= static_cast<std::uint16_t>(1u << i);
+        if (!animLogged) REX::INFO("co-op: anim bool {} {}", animBools[i].c_str(), ok ? "found" : "MISSING");
+    }
+    animLogged = true;
+}
 
 CoopService& CoopService::get() {
     static CoopService s;
@@ -43,7 +71,7 @@ void CoopService::start(const Settings& s) {
     impl_->settings = s;
     if (auto* player = RE::PlayerCharacter::GetSingleton())  // start() runs on the game thread
         impl_->ownDifficulty = static_cast<std::uint8_t>(player->GetDifficultyLevel());
-    Puppets::get().setBaseForm(s.puppetBase);
+    Puppets::get().configure(s);
     impl_->worker = std::jthread([impl = impl_.get()](std::stop_token st) { impl->run(st); });
     REX::INFO("co-op: started in {} mode", s.mode);
 }
@@ -82,6 +110,8 @@ void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
 
         if (player->IsSneaking()) s.flags |= ActorFlags::kSneaking;
         if (player->GetWeaponMagicDrawn()) s.flags |= ActorFlags::kWeaponDrawn;
+
+        if (settings.animSync) sampleAnimation(player, s);
 
         s.health = 1.0f;
         if (auto* avs = RE::ActorValue::GetSingleton(); avs && avs->health) {

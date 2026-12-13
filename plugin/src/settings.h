@@ -3,6 +3,7 @@
 // menu and Steam invites replace these settings in Phase 1.
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace wp::plugin {
 
@@ -12,6 +13,12 @@ struct Settings {
     std::uint16_t port = 27015;
     std::string   name = "Vault Dweller";
     std::uint32_t puppetBase = 0x00020593;  // NPC base form placed for other players
+
+    // Animation sync. The same names must be listed on every PC (it is the same INI file).
+    bool                     animSync = true;
+    std::vector<std::string> animFloats = {"Speed", "Direction"};  // at most 6 sent
+    std::vector<std::string> animBools;                            // at most 16 sent
+    bool                     puppetAi = true;  // false: EnableAI(false) on stand-ins
 };
 
 Settings loadSettings(const std::string& path);
