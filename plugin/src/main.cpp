@@ -1,5 +1,6 @@
 // WastelandParty F4SE plugin entry point.
 #include "coop_service.h"
+#include "main_thread.h"
 #include "settings.h"
 
 namespace {
@@ -26,6 +27,7 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
 {
     F4SE::Init(a_f4se);
     REX::INFO("WastelandParty 0.1.0 loaded");
+    wp::plugin::main_thread::install();
 
     if (!F4SE::GetMessagingInterface()->RegisterListener(onF4SEMessage)) {
         REX::ERROR("WastelandParty: could not register for F4SE messages");

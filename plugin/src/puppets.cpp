@@ -1,6 +1,9 @@
 #include "puppets.h"
 
+#include <algorithm>
 #include <unordered_set>
+
+#include "main_thread.h"
 
 // CommonLibF4 declares this destructor but does not define it; subclassing the
 // callback functor needs a definition.
@@ -14,10 +17,19 @@ RE::BSTSmartPointer<RE::BSScript::IVirtualMachine> vm() {
     return game ? game->GetVM() : nullptr;
 }
 
+// Papyrus handles are typed: an actor (the player, a puppet) must be addressed as
+// Actor, not ObjectReference, or method calls on it fail and return None.
+bool isActor(RE::TESObjectREFR* ref) { return ref && ref->As<RE::Actor>() != nullptr; }
+
+const char* scriptName(RE::TESObjectREFR* ref) { return isActor(ref) ? "Actor" : "ObjectReference"; }
+
 std::size_t handleFor(RE::TESObjectREFR* ref) {
     auto v = vm();
     if (!v || !ref) return 0;
-    return v->GetObjectHandlePolicy().GetHandleForObject(RE::BSScript::GetVMTypeID<RE::TESObjectREFR>(), ref);
+    const std::uint32_t type = isActor(ref) ? RE::BSScript::kActor : RE::BSScript::kObjectReference;
+    const auto& handles = v->GetObjectHandlePolicy();
+    const auto h = handles.GetHandleForObject(type, ref);
+    return h == handles.EmptyHandle() ? 0 : h;
 }
 
 // Receives the reference PlaceAtMe returns, on the Papyrus thread.
@@ -42,7 +54,7 @@ public:
             if (!ref) REX::WARN("co-op: PlaceAtMe result handle {:X} (type {}) did not resolve", handle, type);
         }
         const NetId id = id_;
-        F4SE::GetTaskInterface()->AddTask([id, ref] { Puppets::get().onSpawned(id, ref); });
+        main_thread::post([id, ref] { Puppets::get().onSpawned(id, ref); });
     }
     void CallQueued() override {}
     void CallCanceled() override {}
@@ -57,7 +69,7 @@ void callOn(RE::TESObjectREFR* ref, const char* fn) {
     auto v = vm();
     const auto h = handleFor(ref);
     if (!v || !h) return;
-    v->DispatchMethodCall(h, "ObjectReference", fn, RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>{});
+    v->DispatchMethodCall(h, scriptName(ref), fn, RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>{});
 }
 
 }  // namespace
@@ -72,8 +84,9 @@ void Puppets::spawn(NetId id) {
     auto* base = RE::TESForm::GetFormByID(baseForm_);
     auto v = vm();
     auto& entry = puppets_[id];
-    entry.cooldown = kTickRate * 3;
-    if (entry.attempts >= 3) return;
+    if (entry.attempts >= 10) return;
+    // Back off: 3 s, 6 s, 12 s, then every 30 s.
+    entry.cooldown = kTickRate * std::min(30, 3 << std::min(entry.attempts, 3));
     ++entry.attempts;
     if (!player || !base || !v) {
         REX::WARN("co-op: cannot spawn puppet (player {}, base form {:08X} {}, vm {})", player != nullptr,
@@ -81,12 +94,15 @@ void Puppets::spawn(NetId id) {
         return;
     }
     const auto h = handleFor(player);
-    if (!h) return;
+    if (!h) {
+        REX::WARN("co-op: no Papyrus handle for the player");
+        return;
+    }
     RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb{ new SpawnCallback(id) };
     // ObjectReference.PlaceAtMe(Form akFormToPlace, int aiCount, bool abForcePersist,
     //                           bool abInitiallyDisabled, bool abDeleteWhenAble)
     REX::INFO("co-op: placing base form {:08X} (form type {})", baseForm_, static_cast<int>(base->GetFormType()));
-    if (v->DispatchMethodCall(h, "ObjectReference", "PlaceAtMe", cb, base, 1, true, false, false)) {
+    if (v->DispatchMethodCall(h, scriptName(player), "PlaceAtMe", cb, base, 1, true, false, false)) {
         entry.pending = true;
         REX::INFO("co-op: spawning puppet for avatar {}", id);
     }

@@ -6,6 +6,7 @@
 #include <optional>
 #include <thread>
 
+#include "main_thread.h"
 #include "puppets.h"
 #include "wp/session.h"
 
@@ -47,7 +48,7 @@ void CoopService::stop() {
 
 // Queues a read of the player's position on the game thread.
 void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
-    F4SE::GetTaskInterface()->AddTask([this, avatar, tick] {
+    main_thread::post([this, avatar, tick] {
         auto* player = RE::PlayerCharacter::GetSingleton();
         if (!player) return;
         const auto p = player->GetPosition();
@@ -123,13 +124,13 @@ void CoopService::Impl::run(std::stop_token stop) {
                 remotes.push_back(*s);
             }
         }
-        F4SE::GetTaskInterface()->AddTask([remotes = std::move(remotes)] { Puppets::get().sync(remotes); });
+        main_thread::post([remotes = std::move(remotes)] { Puppets::get().sync(remotes); });
 
         next += period;
         std::this_thread::sleep_until(next);
     }
     if (guest) guest->leave();
-    F4SE::GetTaskInterface()->AddTask([] { Puppets::get().clear(); });
+    main_thread::post([] { Puppets::get().clear(); });
 }
 
 }  // namespace wp::plugin
