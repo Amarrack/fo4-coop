@@ -26,7 +26,21 @@ public:
     explicit SpawnCallback(NetId id) : id_(id) {}
 
     void operator()(RE::BSScript::Variable result) override {
-        auto* ref = RE::BSScript::UnpackVariable<RE::TESObjectREFR>(result);
+        // PlaceAtMe returns an ObjectReference, but for an NPC the object behind it is an
+        // Actor, whose handle is typed Actor. CommonLibF4's UnpackVariable<TESObjectREFR>
+        // asks for the ObjectReference type and fails, so resolve the handle by its own type.
+        RE::TESObjectREFR* ref = nullptr;
+        auto v = vm();
+        if (!result.is<RE::BSScript::Object>()) {
+            REX::WARN("co-op: PlaceAtMe returned None");
+        } else if (auto obj = RE::BSScript::get<RE::BSScript::Object>(result); obj && v) {
+            const auto& handles = v->GetObjectHandlePolicy();
+            const auto handle = obj->GetHandle();
+            std::uint32_t type = 0;
+            if (handles.GetHandleType(handle, type))
+                ref = static_cast<RE::TESObjectREFR*>(handles.GetObjectForHandle(type, handle));
+            if (!ref) REX::WARN("co-op: PlaceAtMe result handle {:X} (type {}) did not resolve", handle, type);
+        }
         const NetId id = id_;
         F4SE::GetTaskInterface()->AddTask([id, ref] { Puppets::get().onSpawned(id, ref); });
     }
@@ -59,6 +73,8 @@ void Puppets::spawn(NetId id) {
     auto v = vm();
     auto& entry = puppets_[id];
     entry.cooldown = kTickRate * 3;
+    if (entry.attempts >= 3) return;
+    ++entry.attempts;
     if (!player || !base || !v) {
         REX::WARN("co-op: cannot spawn puppet (player {}, base form {:08X} {}, vm {})", player != nullptr,
                   baseForm_, base != nullptr, v != nullptr);
@@ -69,6 +85,7 @@ void Puppets::spawn(NetId id) {
     RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb{ new SpawnCallback(id) };
     // ObjectReference.PlaceAtMe(Form akFormToPlace, int aiCount, bool abForcePersist,
     //                           bool abInitiallyDisabled, bool abDeleteWhenAble)
+    REX::INFO("co-op: placing base form {:08X} (form type {})", baseForm_, static_cast<int>(base->GetFormType()));
     if (v->DispatchMethodCall(h, "ObjectReference", "PlaceAtMe", cb, base, 1, true, false, false)) {
         entry.pending = true;
         REX::INFO("co-op: spawning puppet for avatar {}", id);

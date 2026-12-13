@@ -28,6 +28,7 @@ private:
         RE::ObjectRefHandle handle;
         bool pending = false;
         int  cooldown = 0;   // ticks to wait before retrying a failed spawn
+        int  attempts = 0;   // give up after a few, so a bug can't fill the world with NPCs
     };
 
     void spawn(NetId id);
