@@ -89,6 +89,8 @@ private:
     bool puppetAi_ = true;
     bool customBase_ = true;
     bool nativeSpawn_ = false;
+    bool templateFromPlayer_ = true;
+    std::vector<std::string> lookParts_;
     bool syncLooks_ = true;
     bool syncGear_ = true;
     std::vector<RE::BSFixedString> animFloats_;

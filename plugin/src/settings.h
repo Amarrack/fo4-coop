@@ -21,8 +21,14 @@ struct Settings {
     bool                     puppetAi = true;  // false: EnableAI(false) on stand-ins (teleport mode only)
     std::string              moveMode = "path";   // path | teleport
     std::string              spawnMethod = "papyrus";  // papyrus (PlaceActorAtMe) | engine
-    bool                     puppetCustomBase = true;  // each stand-in gets its own NPC-free base
-    bool                     syncLooks = true;    // face, hair and body from character creation
+    bool                     puppetCustomBase = false;  // experimental: own NPC-free base per stand-in
+    // What the custom base is copied from: player (your own base: a complete,
+    // non-templated human whose face the game builds at runtime) or puppet_base.
+    std::string              standinTemplate = "player";
+    bool                     syncLooks = false;   // experimental: face, hair and body (needs custom base)
+    // Which parts of the look to copy, for narrowing down problems:
+    // sex, race, headparts, colors, body, morphs, bones (or all).
+    std::vector<std::string> lookParts = {"all"};
     bool                     syncGear = true;     // equipped armor, clothes and weapons
 
     // In-game UI (drawn with Dear ImGui over the game).

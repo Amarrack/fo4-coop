@@ -173,6 +173,8 @@ void Puppets::configure(const Settings& s) {
     syncGear_ = s.syncGear;
     moveMode_ = s.moveMode == "teleport" ? MoveMode::Teleport : MoveMode::Path;
     nativeSpawn_ = s.spawnMethod == "engine";
+    templateFromPlayer_ = s.standinTemplate != "puppet_base";
+    lookParts_ = s.lookParts;
     animFloats_.clear();
     animBools_.clear();
     for (const auto& n : s.animFloats)
@@ -199,7 +201,12 @@ void Puppets::spawn(NetId id, const RemoteView& view) {
     // Each stand-in gets its own base NPC: no AI, no voice, and its player's look.
     const Appearance* look = syncLooks_ && view.look ? view.look.get() : nullptr;
     if (customBase_ && (!p.base || p.lookRevision != (look ? look->revision : 0))) {
-        p.base = looks::makeStandInBase(tmpl, look);
+        // The player's own base is a complete human (no templates) whose face the game
+        // builds at runtime; the settler gets its looks from templates instead.
+        RE::TESNPC* source = tmpl;
+        if (templateFromPlayer_)
+            if (auto* own = player->GetNPC()) source = own;
+        p.base = looks::makeStandInBase(source, look, lookParts_);
         p.lookRevision = look ? look->revision : 0;
     }
     RE::TESNPC* base = p.base ? p.base : tmpl;
@@ -221,6 +228,7 @@ void Puppets::spawn(NetId id, const RemoteView& view) {
     }
     // Papyrus PlaceActorAtMe(ActorBase, int aiLevelMod, EncounterZone akZone).
     CallbackPtr cb{new SpawnCallback(id, gen)};
+    REX::INFO("co-op: step: PlaceActorAtMe({:08X})", base->GetFormID());
     if (callOn(player, "PlaceActorAtMe", cb, base, 4, static_cast<RE::BGSEncounterZone*>(nullptr))) p.pending = true;
 }
 
@@ -248,7 +256,7 @@ void Puppets::onSpawned(NetId id, std::uint32_t generation, RE::TESObjectREFR* r
     p.jobs.clear();
     p.jobRunning = false;
     p.pathRunning = false;
-    REX::INFO("co-op: stand-in for avatar {} is {:08X}", id, ref->GetFormID());
+    REX::INFO("co-op: stand-in for avatar {} is {:08X}; step: prepare", id, ref->GetFormID());
 
     if (auto* actor = ref->As<RE::Actor>()) prepare(actor, p);
 }
@@ -471,6 +479,7 @@ void Puppets::pumpJobs(NetId id, Puppet& p) {
         auto job = std::move(p.jobs.front());
         p.jobs.pop_front();
         CallbackPtr cb{new DoneCallback(id, p.generation, DoneCallback::Kind::Job)};
+        REX::INFO("co-op: step: Papyrus job for avatar {} ({} left)", id, p.jobs.size());
         if (job(actor, cb)) {
             p.jobRunning = true;
             return;

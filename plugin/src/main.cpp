@@ -38,7 +38,8 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
 
 F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
 {
-    F4SE::Init(a_f4se);
+    // Keep the last five logs (WastelandParty.1.log ...), so a crash's log survives the relaunch.
+    F4SE::Init(a_f4se, { .logRotate = 5 });
     REX::INFO("WastelandParty 0.1.0 loaded");
     wp::plugin::main_thread::install();
 
