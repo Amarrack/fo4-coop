@@ -11,6 +11,9 @@ option(WP_BUILD_PLUGIN "Build the F4SE plugin (Windows + CommonLibF4 only)" OFF)
 
 include(FetchContent)
 
+# doctest and ENet declare very old cmake_minimum_required values that CMake 4 rejects.
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+
 # ENet: reliable/unreliable UDP, used for the direct-IP transport and the bot.
 FetchContent_Declare(enet
   GIT_REPOSITORY https://github.com/lsalzman/enet.git
