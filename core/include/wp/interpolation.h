@@ -1,6 +1,8 @@
 #pragma once
 // Smooths remote actors: keeps recent snapshots and samples them a little in the
 // past (interpolation), or a little ahead when packets are late (extrapolation).
+// The delay adapts to measured network jitter: steady connections get ~2 ticks
+// (67 ms), jittery ones up to 10 ticks, so motion stays smooth either way.
 #include <deque>
 #include <optional>
 
@@ -12,19 +14,35 @@ class SnapshotBuffer {
 public:
     explicit SnapshotBuffer(std::size_t capacity = 32) : capacity_(capacity) {}
 
+    // `arrivalTick` is the receiver's clock when the packet arrived (for jitter).
     // Out-of-order or duplicate snapshots (tick <= newest) are dropped.
-    void push(const ActorState& s);
+    void push(const ActorState& s, double arrivalTick = -1.0);
 
-    // State at fractional `tick`. Between two snapshots: lerp. After the newest:
+    // State at fractional `tick`. Between two snapshots: blend. After the newest:
     // extrapolate with its velocity, at most `maxExtrapolateTicks`, then hold.
+    // A snapshot flagged kTeleported, or one that jumped farther than kSnapDistance,
+    // is never blended with the one before it.
     std::optional<ActorState> sample(double tick, double maxExtrapolateTicks = 6.0) const;
 
+    // Sample at the receiver's `nowTick`, delayed by the adaptive render delay and
+    // corrected for the clock offset between sender and receiver.
+    std::optional<ActorState> sampleNow(double nowTick) const;
+
+    double renderDelay() const;            // ticks
+    double jitter() const { return jitter_; }
     std::size_t size() const { return buf_.size(); }
     std::optional<Tick> newestTick() const;
+
+    static constexpr float kSnapDistance = 1500.0f;  // game units (~21 m) in one snapshot
 
 private:
     std::deque<ActorState> buf_;
     std::size_t capacity_;
+    // Receiver clock minus sender clock, smoothed. Lets sampleNow map local time
+    // onto the sender's ticks without synchronized clocks.
+    double offset_ = 0.0;
+    bool   haveOffset_ = false;
+    double jitter_ = 0.0;                 // ticks, smoothed absolute deviation
 };
 
 // Shortest-path angle blend for yaw in radians.

@@ -1,6 +1,9 @@
 #include "coop_service.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
+#include <format>
 #include <chrono>
 #include <mutex>
 #include <optional>
@@ -18,6 +21,10 @@ struct CoopService::Impl {
     std::mutex        mtx;
     ActorState        local;          // written by the game thread, read by the worker
     std::atomic<bool> localFresh = false;
+    // Game-thread only: the previous sample, for velocity and teleport detection.
+    std::optional<ActorState> lastLocal;
+    std::uint8_t      ownDifficulty = kDifficultyNormal;  // read on the game thread at start
+    bool              difficultyChecked = false;          // worker only
 
     void run(std::stop_token stop);
     void requestLocalSample(NetId avatar, Tick tick);
@@ -34,6 +41,8 @@ void CoopService::start(const Settings& s) {
     if (impl_ || s.mode == "off") return;
     impl_ = std::make_unique<Impl>();
     impl_->settings = s;
+    if (auto* player = RE::PlayerCharacter::GetSingleton())  // start() runs on the game thread
+        impl_->ownDifficulty = static_cast<std::uint8_t>(player->GetDifficultyLevel());
     Puppets::get().setBaseForm(s.puppetBase);
     impl_->worker = std::jthread([impl = impl_.get()](std::stop_token st) { impl->run(st); });
     REX::INFO("co-op: started in {} mode", s.mode);
@@ -46,26 +55,59 @@ void CoopService::stop() {
     impl_.reset();
 }
 
-// Queues a read of the player's position on the game thread.
+// Queues a read of the player's state on the game thread.
 void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
     main_thread::post([this, avatar, tick] {
         auto* player = RE::PlayerCharacter::GetSingleton();
         if (!player) return;
         const auto p = player->GetPosition();
+
+        ActorState s;
+        s.id = avatar;
+        s.tick = tick;
+        s.pos = {p.x, p.y, p.z};
+        s.yaw = player->data.angle.z;
+
+        if (lastLocal && tick > lastLocal->tick) {
+            const Vec3 d = s.pos - lastLocal->pos;
+            const float dist = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+            if (dist > SnapshotBuffer::kSnapDistance) {
+                s.flags |= ActorFlags::kTeleported;  // load door, fast travel, coc
+            } else {
+                s.vel = d * (static_cast<float>(kTickRate) / static_cast<float>(tick - lastLocal->tick));
+            }
+        }
+        const float speed = std::sqrt(s.vel.x * s.vel.x + s.vel.y * s.vel.y);
+        s.locomotion = speed < 15.f ? 0 : speed < 160.f ? 1 : speed < 420.f ? 2 : 3;
+
+        if (player->IsSneaking()) s.flags |= ActorFlags::kSneaking;
+        if (player->GetWeaponMagicDrawn()) s.flags |= ActorFlags::kWeaponDrawn;
+
+        s.health = 1.0f;
+        if (auto* avs = RE::ActorValue::GetSingleton(); avs && avs->health) {
+            const float maxHp = player->GetPermanentActorValue(*avs->health);
+            if (maxHp > 0.f) s.health = std::clamp(player->GetActorValue(*avs->health) / maxHp, 0.f, 1.f);
+        }
+        lastLocal = s;
+
         std::scoped_lock lock(mtx);
-        local.id = avatar;
-        local.tick = tick;
-        local.pos = {p.x, p.y, p.z};
-        local.yaw = player->data.angle.z;
-        local.health = 1.0f;  // Phase 1: read the health actor value
+        local = s;
         localFresh = true;
     });
 }
+
+namespace {
+const char* difficultyName(std::uint8_t d) {
+    static constexpr const char* names[] = {"Very Easy", "Easy", "Normal", "Hard", "Very Hard", "Survival (legacy)", "Survival"};
+    return d < std::size(names) ? names[d] : "Unknown";
+}
+}  // namespace
 
 void CoopService::Impl::run(std::stop_token stop) {
     auto net = makeEnetTransport();
     SessionConfig cfg;
     cfg.playerName = settings.name;
+    cfg.difficulty = ownDifficulty;  // only used when hosting: the host's difficulty owns the session
     // Phase 1: fill gameVersion from REL::Module and loadOrderHash from the data handler.
 
     SessionCallbacks cb;
@@ -103,6 +145,22 @@ void CoopService::Impl::run(std::stop_token stop) {
         if (host) host->update(tick);
         else guest->update(tick);
 
+        // The host's difficulty owns the session. Phase 1 detects and warns; switching the
+        // guest's game automatically needs the engine's difficulty setter, still being located.
+        if (guest && !difficultyChecked && guest->state() == ClientSession::State::InSession) {
+            difficultyChecked = true;
+            const auto hostD = guest->hostDifficulty();
+            REX::INFO("co-op: host difficulty {} ({}), ours {} ({})", hostD, difficultyName(hostD), ownDifficulty,
+                      difficultyName(ownDifficulty));
+            if (hostD != ownDifficulty) {
+                main_thread::post([hostD] {
+                    const auto msg = std::format("Co-op: the host plays on {}. Their difficulty applies to this session.",
+                                                 difficultyName(hostD));
+                    RE::SendHUDMessage::ShowHUDMessage(msg.c_str(), nullptr, false, true);
+                });
+            }
+        }
+
         if (localFresh.exchange(false)) {
             ActorState s;
             {
@@ -114,12 +172,12 @@ void CoopService::Impl::run(std::stop_token stop) {
         }
         if (avatar != kInvalidNetId) requestLocalSample(avatar, tick);
 
-        // Draw other players 100 ms in the past so there are always two snapshots to blend.
+        // Draw other players a little in the past (the delay adapts to each sender's jitter)
+        // so there are always two snapshots to blend.
         std::vector<RemoteView> remotes;
-        const double renderTick = tick - 3.0;
         const auto& reg = host ? host->registry() : guest->registry();
         for (NetId id : host ? host->remoteAvatars() : guest->remoteAvatars()) {
-            auto s = host ? host->sampleRemote(id, renderTick) : guest->sampleRemote(id, renderTick);
+            auto s = host ? host->sampleRemoteNow(id, tick) : guest->sampleRemoteNow(id, tick);
             if (!s) continue;
             s->id = id;
             std::string name;

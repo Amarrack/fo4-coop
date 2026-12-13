@@ -197,3 +197,23 @@ TEST_CASE("both sides list the other players' avatars and can sample them") {
     CHECK_FALSE(w.host.sampleRemote(a.avatar(), s.tick));
     CHECK(b.remoteAvatars().size() == 1);
 }
+
+TEST_CASE("guests learn the host's difficulty when they join") {
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    auto hostCfg = cfg("Host");
+    hostCfg.difficulty = kDifficultySurvival;
+    HostSession host{*hostNet, hostCfg};
+    REQUIRE(host.start(27015));
+
+    auto guestNet = makeLoopbackTransport(hub);
+    auto guestCfg = cfg("A");
+    guestCfg.difficulty = 0;  // the guest's own Very Easy setting must not matter
+    ClientSession guest{*guestNet, guestCfg};
+    CHECK(guest.hostDifficulty() == kDifficultyNormal);  // unknown until welcomed
+    guest.join("host");
+    for (Tick t = 1; t <= 3; ++t) { host.update(t); guest.update(t); }
+
+    REQUIRE(guest.state() == ClientSession::State::InSession);
+    CHECK(guest.hostDifficulty() == kDifficultySurvival);
+}

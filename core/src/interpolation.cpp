@@ -16,10 +16,44 @@ float lerpAngle(float a, float b, float t) {
     return r;
 }
 
-void SnapshotBuffer::push(const ActorState& s) {
+namespace {
+
+float dist(Vec3 a, Vec3 b) {
+    const Vec3 d = a - b;
+    return std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+}
+
+bool isJump(const ActorState& a, const ActorState& b) {
+    return (b.flags & ActorFlags::kTeleported) || dist(a.pos, b.pos) > SnapshotBuffer::kSnapDistance;
+}
+
+}  // namespace
+
+void SnapshotBuffer::push(const ActorState& s, double arrivalTick) {
     if (!buf_.empty() && s.tick <= buf_.back().tick) return;
+    if (arrivalTick >= 0) {
+        const double sample = arrivalTick - static_cast<double>(s.tick);
+        if (!haveOffset_) {
+            offset_ = sample;
+            haveOffset_ = true;
+        } else {
+            const double dev = sample - offset_;
+            // Track the offset slowly; take the earliest arrivals as the baseline so a
+            // burst of late packets reads as jitter, not as a clock change.
+            offset_ += (dev < 0 ? 0.5 : 0.02) * dev;
+            jitter_ += 0.1 * (std::fabs(dev) - jitter_);
+        }
+    }
     buf_.push_back(s);
     while (buf_.size() > capacity_) buf_.pop_front();
+}
+
+double SnapshotBuffer::renderDelay() const { return std::clamp(2.0 + 2.0 * jitter_, 2.0, 10.0); }
+
+std::optional<ActorState> SnapshotBuffer::sampleNow(double nowTick) const {
+    if (buf_.empty()) return std::nullopt;
+    const double senderNow = haveOffset_ ? nowTick - offset_ : static_cast<double>(buf_.back().tick);
+    return sample(senderNow - renderDelay());
 }
 
 std::optional<Tick> SnapshotBuffer::newestTick() const {
@@ -39,23 +73,26 @@ std::optional<ActorState> SnapshotBuffer::sample(double tick, double maxExtrapol
         return out;
     }
 
-    // Find the pair around `tick`.
     auto hi = std::upper_bound(buf_.begin(), buf_.end(), tick,
                                [](double t, const ActorState& s) { return t < s.tick; });
     const ActorState& b = *hi;
     const ActorState& a = *(hi - 1);
-    const float t = static_cast<float>((tick - a.tick) / static_cast<double>(b.tick - a.tick));
+    if (isJump(a, b)) return a;  // hold until the jump's tick, then snap (next interval starts at b)
 
+    const float t = static_cast<float>((tick - a.tick) / static_cast<double>(b.tick - a.tick));
     ActorState out = b;
     out.tick = static_cast<Tick>(tick);
     out.pos = a.pos + (b.pos - a.pos) * t;
     out.vel = a.vel + (b.vel - a.vel) * t;
     out.yaw = lerpAngle(a.yaw, b.yaw, t);
     out.health = a.health + (b.health - a.health) * t;
-    // Discrete fields (anim, flags) switch at the midpoint.
+    const int n = std::min(a.animCount, b.animCount);
+    for (int i = 0; i < n; ++i) out.anim[i] = a.anim[i] + (b.anim[i] - a.anim[i]) * t;
+    // Discrete fields switch at the midpoint.
     if (t < 0.5f) {
-        out.anim = a.anim;
+        out.locomotion = a.locomotion;
         out.flags = a.flags;
+        out.animBools = a.animBools;
     }
     return out;
 }

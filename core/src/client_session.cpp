@@ -52,6 +52,7 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         state_ = State::InSession;
         id_ = w->yourId;
         avatar_ = w->yourAvatar;
+        hostDifficulty_ = w->difficulty;
         registry_.insert({avatar_, EntityKind::PlayerAvatar, id_, 0});
         players_[id_] = cfg_.playerName;
         for (const auto& p : w->players) players_[p.id] = p.name;
@@ -71,7 +72,7 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
     } else if (auto* s = std::get_if<ActorSnapshot>(&*msg)) {
         if (registry_.isOwner(s->state.id, id_)) return;  // we are the authority; ignore echoes
         if (!registry_.find(s->state.id)) registry_.insert({s->state.id, EntityKind::Npc, kHostPlayer, 0});
-        remote_[s->state.id].push(s->state);
+        remote_[s->state.id].push(s->state, now_);
         if (cb_.onActorState) cb_.onActorState(s->state);
     } else if (auto* o = std::get_if<OwnershipChange>(&*msg)) {
         if (!registry_.find(o->id)) registry_.insert({o->id, EntityKind::Npc, o->owner, 0});
@@ -107,6 +108,12 @@ std::optional<ActorState> ClientSession::sampleRemote(NetId id, double renderTic
     auto it = remote_.find(id);
     if (it == remote_.end()) return std::nullopt;
     return it->second.sample(renderTick);
+}
+
+std::optional<ActorState> ClientSession::sampleRemoteNow(NetId id, double nowTick) const {
+    auto it = remote_.find(id);
+    if (it == remote_.end()) return std::nullopt;
+    return it->second.sampleNow(nowTick);
 }
 
 std::vector<NetId> ClientSession::remoteAvatars() const {

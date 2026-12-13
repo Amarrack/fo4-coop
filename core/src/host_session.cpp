@@ -75,7 +75,7 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
             ++droppedSnapshots_;
             return;
         }
-        remote_[snap->state.id].push(snap->state);
+        remote_[snap->state.id].push(snap->state, now_);
         if (cb_.onActorState) cb_.onActorState(snap->state);
         broadcast(*snap, peer.id);
     } else if (auto* req = std::get_if<InteractRequest>(&*msg)) {
@@ -122,6 +122,7 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
     w.yourId = slot;
     w.yourAvatar = peer.avatar;
     w.hostTick = now_;
+    w.difficulty = cfg_.difficulty;
     w.players.push_back({kHostPlayer, cfg_.playerName});
     for (auto& [c, p] : peers_)
         if (p.id != kNoPlayer && p.id != slot) w.players.push_back({p.id, p.name});
@@ -221,6 +222,12 @@ std::optional<ActorState> HostSession::sampleRemote(NetId id, double renderTick)
     auto it = remote_.find(id);
     if (it == remote_.end()) return std::nullopt;
     return it->second.sample(renderTick);
+}
+
+std::optional<ActorState> HostSession::sampleRemoteNow(NetId id, double nowTick) const {
+    auto it = remote_.find(id);
+    if (it == remote_.end()) return std::nullopt;
+    return it->second.sampleNow(nowTick);
 }
 
 std::vector<NetId> HostSession::remoteAvatars() const {

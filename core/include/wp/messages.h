@@ -11,7 +11,7 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 1;
+inline constexpr std::uint16_t kProtocolVersion = 2;
 
 enum class MsgType : std::uint8_t {
     Hello = 1,
@@ -62,10 +62,16 @@ struct PlayerInfo {
 };
 
 // Host -> guest, accepted.
+constexpr std::uint8_t kDifficultyNormal = 2;
+constexpr std::uint8_t kDifficultySurvival = 6;  // Game.GetDifficulty(): 6 is Survival (5 is the old pre-patch Survival)
+
 struct Welcome {
     PlayerId                yourId = kNoPlayer;
     NetId                   yourAvatar = kInvalidNetId;
     Tick                    hostTick = 0;
+    // The host's game difficulty (0 Very Easy .. 4 Very Hard, 6 Survival). It owns the
+    // session: guests are switched to it and kept there until they leave.
+    std::uint8_t            difficulty = kDifficultyNormal;
     std::vector<PlayerInfo> players;  // everyone already in the session
 };
 

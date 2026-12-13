@@ -23,6 +23,8 @@ struct SessionConfig {
     std::string   modVersion = "0.1.0";
     std::uint64_t loadOrderHash = 0;
     std::string   playerName = "Host";
+    // Host only: the difficulty every guest is forced onto (see Welcome::difficulty).
+    std::uint8_t  difficulty = kDifficultyNormal;
     Tick          heartbeatEvery = kTickRate;        // 1 s
     Tick          timeoutAfter = kTickRate * 10;     // 10 s of silence drops a player
 };
@@ -65,6 +67,8 @@ public:
     std::size_t droppedSnapshots() const { return droppedSnapshots_; }
     // Smoothed state of an actor owned by a guest.
     std::optional<ActorState> sampleRemote(NetId id, double renderTick) const;
+    // Smoothed state now, using the adaptive delay. Use this for drawing.
+    std::optional<ActorState> sampleRemoteNow(NetId id, double nowTick) const;
     // Avatars of everyone except the host.
     std::vector<NetId> remoteAvatars() const;
 
@@ -118,8 +122,11 @@ public:
 
     // Smoothed state of a remote actor, sampled `delayTicks` behind the newest data.
     std::optional<ActorState> sampleRemote(NetId id, double renderTick) const;
+    std::optional<ActorState> sampleRemoteNow(NetId id, double nowTick) const;
 
     State state() const { return state_; }
+    // The host's difficulty, known once welcomed. The plugin applies it and keeps it locked.
+    std::uint8_t hostDifficulty() const { return hostDifficulty_; }
     PlayerId playerId() const { return id_; }
     NetId avatar() const { return avatar_; }
     const EntityRegistry& registry() const { return registry_; }
@@ -138,6 +145,7 @@ private:
     ConnId           conn_ = 0;
     PlayerId         id_ = kNoPlayer;
     NetId            avatar_ = kInvalidNetId;
+    std::uint8_t     hostDifficulty_ = kDifficultyNormal;
     Tick             now_ = 0;
     Tick             lastHeartbeat_ = 0;
     std::uint16_t    nextRequest_ = 1;

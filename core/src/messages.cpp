@@ -1,5 +1,6 @@
 #include "wp/messages.h"
 
+#include <algorithm>
 #include <numbers>
 
 #include "wp/bitstream.h"
@@ -10,6 +11,7 @@ namespace {
 constexpr float kTwoPi = 2.0f * std::numbers::pi_v<float>;
 constexpr float kMaxSpeed = 2048.0f;  // game units per second, generous for sprint + vertibird
 constexpr std::size_t kMaxChat = 256;
+constexpr float kAnimRange = 1024.0f;  // graph floats are speeds (units/s) or angles; 16 bits gives ~0.03 steps
 
 void put(BitWriter& w, const ActorState& s) {
     w.writeU32(s.id);
@@ -21,9 +23,14 @@ void put(BitWriter& w, const ActorState& s) {
     w.writeQuantized(s.vel.y, -kMaxSpeed, kMaxSpeed, 14);
     w.writeQuantized(s.vel.z, -kMaxSpeed, kMaxSpeed, 14);
     w.writeQuantized(s.yaw, 0.0f, kTwoPi, 12);
-    w.writeU16(s.anim);
+    w.writeBits(s.locomotion, 2);
     w.writeU8(s.flags);
     w.writeQuantized(s.health, 0.0f, 1.0f, 8);
+    const int n = std::min<int>(s.animCount, kMaxAnimFloats);
+    w.writeBits(static_cast<std::uint32_t>(n), 3);
+    for (int i = 0; i < n; ++i) w.writeQuantized(s.anim[i], -kAnimRange, kAnimRange, 16);
+    w.writeBool(s.animBools != 0);
+    if (s.animBools) w.writeU16(s.animBools);
 }
 
 ActorState getActorState(BitReader& r) {
@@ -37,9 +44,13 @@ ActorState getActorState(BitReader& r) {
     s.vel.y = r.readQuantized(-kMaxSpeed, kMaxSpeed, 14);
     s.vel.z = r.readQuantized(-kMaxSpeed, kMaxSpeed, 14);
     s.yaw = r.readQuantized(0.0f, kTwoPi, 12);
-    s.anim = r.readU16();
+    s.locomotion = static_cast<std::uint16_t>(r.readBits(2));
     s.flags = r.readU8();
     s.health = r.readQuantized(0.0f, 1.0f, 8);
+    s.animCount = static_cast<std::uint8_t>(r.readBits(3));
+    if (s.animCount > kMaxAnimFloats) s.animCount = kMaxAnimFloats;
+    for (int i = 0; i < s.animCount; ++i) s.anim[i] = r.readQuantized(-kAnimRange, kAnimRange, 16);
+    if (r.readBool()) s.animBools = r.readU16();
     return s;
 }
 
@@ -70,6 +81,7 @@ struct Encoder {
         w.writeU8(m.yourId);
         w.writeU32(m.yourAvatar);
         w.writeU32(m.hostTick);
+        w.writeBits(m.difficulty, 3);
         w.writeU8(static_cast<std::uint8_t>(m.players.size()));
         for (const auto& p : m.players) put(w, p);
     }
@@ -159,6 +171,8 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.yourId = r.readU8();
             m.yourAvatar = r.readU32();
             m.hostTick = r.readU32();
+            m.difficulty = static_cast<std::uint8_t>(r.readBits(3));
+            if (m.difficulty > kDifficultySurvival) return std::nullopt;
             const auto n = r.readU8();
             if (n > kMaxPlayers) return std::nullopt;
             for (int i = 0; i < n; ++i) m.players.push_back(getPlayerInfo(r));

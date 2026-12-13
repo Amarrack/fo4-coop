@@ -1,5 +1,6 @@
 #pragma once
 // Plain data types shared by every layer. Nothing here knows about Fallout 4.
+#include <array>
 #include <cstdint>
 
 namespace wp {
@@ -14,6 +15,7 @@ inline constexpr PlayerId kNoPlayer      = 0xFF;
 inline constexpr NetId    kInvalidNetId  = 0;
 inline constexpr int      kMaxPlayers    = 4;
 inline constexpr int      kTickRate      = 30;   // snapshots per second
+inline constexpr int      kMaxAnimFloats = 6;    // animation graph floats carried per snapshot
 
 struct Vec3 {
     float x = 0, y = 0, z = 0;
@@ -30,9 +32,22 @@ struct ActorState {
     Vec3          pos;
     Vec3          vel;
     float         yaw   = 0;       // radians, 0..2pi
-    std::uint16_t anim  = 0;       // animation/locomotion state index
-    std::uint8_t  flags = 0;       // bit0 sneaking, bit1 weapon drawn, bit2 in power armor
+    std::uint16_t locomotion = 0;  // coarse locomotion state (0 idle, 1 walk, 2 run, 3 sprint)
+    std::uint8_t  flags = 0;       // see ActorFlags
     float         health = 1.0f;   // 0..1 fraction
+    // Animation graph variables, in the order the session agreed on (e.g. Speed, Direction).
+    std::uint8_t  animCount = 0;
+    std::array<float, kMaxAnimFloats> anim{};
+    std::uint16_t animBools = 0;   // up to 16 graph bools, same agreement
 };
+
+namespace ActorFlags {
+inline constexpr std::uint8_t kSneaking     = 1 << 0;
+inline constexpr std::uint8_t kWeaponDrawn  = 1 << 1;
+inline constexpr std::uint8_t kPowerArmor   = 1 << 2;
+inline constexpr std::uint8_t kTeleported   = 1 << 3;  // don't blend from the previous position
+inline constexpr std::uint8_t kInMenu       = 1 << 4;
+inline constexpr std::uint8_t kDowned       = 1 << 5;
+}  // namespace ActorFlags
 
 }  // namespace wp

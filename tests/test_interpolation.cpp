@@ -43,3 +43,46 @@ TEST_CASE("yaw takes the short way round") {
     const float pi = std::numbers::pi_v<float>;
     CHECK(lerpAngle(2 * pi - 0.1f, 0.1f, 0.5f) == doctest::Approx(0.0f).epsilon(0.001));
 }
+
+TEST_CASE("teleports snap instead of sliding across the map") {
+    SnapshotBuffer b;
+    b.push(at(10, 0));
+    auto far = at(11, 50000);
+    b.push(far);
+    CHECK(b.sample(10.5)->pos.x == doctest::Approx(0));
+    CHECK(b.sample(11)->pos.x == doctest::Approx(50000));
+    SnapshotBuffer c;
+    c.push(at(10, 0));
+    auto flagged = at(11, 10);
+    flagged.flags = ActorFlags::kTeleported;
+    c.push(flagged);
+    CHECK(c.sample(10.5)->pos.x == doctest::Approx(0));
+}
+
+TEST_CASE("render delay grows with jitter and stays small on a steady link") {
+    SnapshotBuffer steady, shaky;
+    for (Tick t = 1; t <= 60; ++t) {
+        steady.push(at(t, float(t)), t + 5.0);
+        const double noise = (t % 3 == 0) ? 4.0 : 0.0;  // every third packet 4 ticks late
+        shaky.push(at(t, float(t)), t + 5.0 + noise);
+    }
+    CHECK(steady.renderDelay() == doctest::Approx(2.0).epsilon(0.05));
+    CHECK(shaky.renderDelay() > 3.0);
+    // sampleNow maps local time to sender time: at local 65 the sender is at ~60, minus delay.
+    auto s = steady.sampleNow(65.0);
+    REQUIRE(s);
+    CHECK(s->pos.x == doctest::Approx(58.0).epsilon(0.05));
+}
+
+TEST_CASE("animation floats blend between snapshots") {
+    SnapshotBuffer b;
+    auto a = at(10, 0);
+    a.animCount = 1;
+    a.anim[0] = 0;
+    auto c = at(20, 0);
+    c.animCount = 1;
+    c.anim[0] = 200;
+    b.push(a);
+    b.push(c);
+    CHECK(b.sample(15)->anim[0] == doctest::Approx(100));
+}
