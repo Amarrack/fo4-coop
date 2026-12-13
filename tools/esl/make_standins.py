@@ -17,6 +17,10 @@ HUMAN_RACE = 0x00013746      # HumanRace; the plugin replaces it with the player
 TEMPLATE = 0x00020593        # generic settler: stats only come from it (not looks or AI)
 FIRST_ID = 0x800             # light plugins use object ids 0x800..0xFFF
 COUNT = 4                    # one per player slot
+# A second set (0x810..0x813) takes its face and body from the settler as well
+# (Use Traits). It can't show the player's own face, but it tells us whether the
+# game needs a ready-made face to place the character (standin_traits = 1).
+TRAITS_ID = 0x810
 
 
 def sub(sig, data=b""):
@@ -33,7 +37,7 @@ def group(label, records):
     return b"GRUP" + struct.pack("<I4siHHHH", len(body) + 24, label, 0, 0, 0, 0, 0) + body
 
 
-def acbs():
+def acbs(template_flags):
     flags = (
         (1 << 5)      # Unique
         | (1 << 7)    # PC Level Mult (level follows the player)
@@ -42,19 +46,19 @@ def acbs():
         | (1 << 29)   # Is Ghost: bullets pass through
         | (1 << 31)   # Invulnerable
     )
-    template_flags = 1 << 1   # Use Stats only
     # flags, XP offset, level mult (x1000), calc min, calc max, disposition, template flags,
     # bleedout override, unused
     return struct.pack("<IhHHHhHHH", flags, 0, 1000, 1, 0, 35, template_flags, 0, 0)
 
 
-def npc(index):
-    local_id = (1 << 24) | (FIRST_ID + index)   # 01 = this file (it has one master)
-    edid = f"WP_StandIn{index + 1}".encode() + b"\0"
+def npc(index, traits=False):
+    local_id = (1 << 24) | ((TRAITS_ID if traits else FIRST_ID) + index)   # 01 = this file (one master)
+    edid = (f"WP_StandInTraits{index + 1}" if traits else f"WP_StandIn{index + 1}").encode() + b"\0"
+    template_flags = (1 << 1) | ((1 << 0) if traits else 0)   # Use Stats (+ Use Traits)
     payload = b"".join([
         sub(b"EDID", edid),
         sub(b"OBND", struct.pack("<6h", -22, -14, 0, 22, 14, 128)),
-        sub(b"ACBS", acbs()),
+        sub(b"ACBS", acbs(template_flags)),
         sub(b"TPLT", struct.pack("<I", TEMPLATE)),
         sub(b"RNAM", struct.pack("<I", HUMAN_RACE)),
         sub(b"FULL", b"Co-op Player\0"),
@@ -72,7 +76,7 @@ def npc(index):
 
 def header():
     payload = b"".join([
-        sub(b"HEDR", struct.pack("<fiI", 1.0, COUNT, FIRST_ID + COUNT)),
+        sub(b"HEDR", struct.pack("<fiI", 1.0, 2 * COUNT, TRAITS_ID + COUNT)),
         sub(b"CNAM", b"WastelandParty\0"),
         sub(b"SNAM", b"Stand-in characters for the WastelandParty co-op mod\0"),
         sub(b"MAST", MASTER),
@@ -83,10 +87,11 @@ def header():
 
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else "WastelandParty.esl"
-    data = header() + group(b"NPC_", [npc(i) for i in range(COUNT)])
+    records = [npc(i) for i in range(COUNT)] + [npc(i, traits=True) for i in range(COUNT)]
+    data = header() + group(b"NPC_", records)
     with open(out, "wb") as f:
         f.write(data)
-    print(f"wrote {out}: {len(data)} bytes, {COUNT} stand-ins")
+    print(f"wrote {out}: {len(data)} bytes, {len(records)} stand-ins")
 
 
 if __name__ == "__main__":

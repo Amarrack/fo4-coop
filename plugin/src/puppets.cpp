@@ -178,12 +178,20 @@ void Puppets::configure(const Settings& s) {
     gearSkip_ = s.gearSkip;
     gearLimit_ = s.gearLimit;
     gearHead_ = s.gearHead;
+    gearHidden_ = s.gearHidden;
+    standinTraits_ = s.standinTraits;
     // Say whether the stand-in plugin is loaded, whatever standin_plugin is set to.
     if (auto* dh = RE::TESDataHandler::GetSingleton()) {
         const auto index = dh->GetLoadedLightModIndex("WastelandParty.esl");
         int found = 0;
         for (std::uint32_t slot = 0; slot < 4; ++slot)
             if (dh->LookupForm<RE::TESNPC>(0x800 + slot, "WastelandParty.esl")) ++found;
+        if (auto* first = dh->LookupForm<RE::TESNPC>(0x800, "WastelandParty.esl"))
+            REX::INFO("co-op: stand-in record {}", looks::describeBase(first));
+        if (auto* traits = dh->LookupForm<RE::TESNPC>(0x810, "WastelandParty.esl"))
+            REX::INFO("co-op: stand-in record (settler face) {}", looks::describeBase(traits));
+        else if (index)
+            REX::WARN("co-op: this WastelandParty.esl is older (no settler-face stand-ins); use the one from this build");
         if (index)
             REX::INFO("co-op: WastelandParty.esl loaded (light slot FE{:03X}), {} of 4 stand-ins found; standin_plugin = {}",
                       *index, found, standinPlugin_ ? 1 : 0);
@@ -236,9 +244,21 @@ void Puppets::spawn(NetId id, const RemoteView& view) {
     if (standinPlugin_) {
         auto* dh = RE::TESDataHandler::GetSingleton();
         const auto slot = static_cast<std::uint32_t>(view.owner == kNoPlayer ? 0 : view.owner % 4);
-        auto* own = dh ? dh->LookupForm<RE::TESNPC>(0x800 + slot, "WastelandParty.esl") : nullptr;
+        const std::uint32_t first = standinTraits_ ? 0x810 : 0x800;
+        auto* own = dh ? dh->LookupForm<RE::TESNPC>(first + slot, "WastelandParty.esl") : nullptr;
         if (own) {
-            if (look && p.lookRevision != look->revision) {
+            // Fill what the record leaves empty from our own base, which is known to work.
+            auto* mine = player->GetNPC();
+            if (!own->cl && mine && mine->cl) {
+                REX::INFO("co-op: step: stand-in record has no class; using ours ({:08X})", mine->cl->GetFormID());
+                own->cl = mine->cl;
+            }
+            if (!own->formSkin && own->formRace && own->formRace->formSkin) {
+                REX::INFO("co-op: step: stand-in record has no skin; using the race's ({:08X})",
+                          own->formRace->formSkin->GetFormID());
+                own->formSkin = own->formRace->formSkin;
+            }
+            if (!standinTraits_ && look && p.lookRevision != look->revision) {
                 REX::INFO("co-op: step: writing the player's look onto stand-in record {:08X}", own->GetFormID());
                 looks::applyLook(own, *look, lookParts_);
             }
@@ -267,6 +287,7 @@ void Puppets::spawn(NetId id, const RemoteView& view) {
     }
     // Papyrus PlaceActorAtMe(ActorBase, int aiLevelMod, EncounterZone akZone).
     CallbackPtr cb{new SpawnCallback(id, gen)};
+    REX::INFO("co-op: base {}", looks::describeBase(base));
     REX::INFO("co-op: step: PlaceActorAtMe({:08X})", base->GetFormID());
     if (callOn(player, "PlaceActorAtMe", cb, base, 4, static_cast<RE::BGSEncounterZone*>(nullptr))) p.pending = true;
 }
@@ -564,6 +585,7 @@ void Puppets::applyGear(Puppet& p, const Equipment& gear) {
         return std::find(list.begin(), list.end(), it) != list.end();
     };
     int removed = 0, added = 0;
+    const auto firstJob = p.jobs.size();
     for (const auto& old : p.wornItems) {
         if (has(gear.items, old)) continue;
         ++removed;
@@ -630,6 +652,12 @@ void Puppets::applyGear(Puppet& p, const Equipment& gear) {
         }});
     }
     p.wornItems = gear.items;
+    if (gearHidden_ && p.jobs.size() > firstJob) {
+        // Hidden while it changes: the game builds the body once, with everything on.
+        p.jobs.insert(p.jobs.begin() + static_cast<std::ptrdiff_t>(firstJob),
+                      Job{"Disable (gear change)", [](RE::Actor* a, CallbackPtr cb) { return callOn(a, "Disable", cb, false); }});
+        p.jobs.push_back({"Enable (gear change)", [](RE::Actor* a, CallbackPtr cb) { return callOn(a, "Enable", cb, false); }});
+    }
     if (removed || added) REX::INFO("co-op: gear change: {} off, {} on ({} queued calls)", removed, added, p.jobs.size());
 }
 

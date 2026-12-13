@@ -23,6 +23,9 @@ bool canWearOnStandIn(const RE::TESForm* item);
 // colours, body shape, face morphs and bones (each part can be left out for testing).
 void applyLook(RE::TESNPC* npc, const Appearance& look, const std::vector<std::string>& parts);
 
+// One log line with what a base NPC has: race, skin, class, head parts, templates...
+std::string describeBase(const RE::TESNPC* npc);
+
 RE::TESNPC* makeStandInBase(RE::TESNPC* tmpl, const Appearance* look, const std::vector<std::string>& parts);
 
 }  // namespace wp::plugin::looks

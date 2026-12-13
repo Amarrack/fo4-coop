@@ -24,6 +24,9 @@ struct Settings {
     bool                     puppetCustomBase = false;  // experimental: own NPC-free base per stand-in
     // Use the blank stand-in characters in WastelandParty.esl (one per player slot).
     bool                     standinPlugin = false;
+    // Use the second set in the ESL, which takes face and body from the settler (for
+    // testing whether placement needs a ready-made face; can't show the player's look).
+    bool                     standinTraits = false;
     // What the custom base is copied from: player (your own base: a complete,
     // non-templated human whose face the game builds at runtime) or puppet_base.
     std::string              standinTemplate = "player";
@@ -41,6 +44,9 @@ struct Settings {
     // Hats, helmets, masks and other items that cover the hair or face. Putting one on a
     // stand-in crashed the game in testing (the game rebuilds the head), so off for now.
     bool                     gearHead = false;
+    // Hide the stand-in (Disable) while its gear changes, then show it again (Enable),
+    // so the game builds the body once with everything on instead of while it is drawn.
+    bool                     gearHidden = true;
 
     // In-game UI (drawn with Dear ImGui over the game).
     bool          overlay = true;       // Co-op window and party frames

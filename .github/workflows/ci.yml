@@ -53,5 +53,6 @@ jobs:
           name: WastelandParty-plugin
           path: |
             build/windows/**/WastelandParty.dll
+            build/windows/**/WastelandParty.pdb
             dist/WastelandParty.ini
             dist/WastelandParty.esl

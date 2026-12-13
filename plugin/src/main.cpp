@@ -1,5 +1,6 @@
 // WastelandParty F4SE plugin entry point.
 #include "coop_service.h"
+#include "crash_log.h"
 #include "main_thread.h"
 #include "overlay.h"
 #include "settings.h"
@@ -13,6 +14,7 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
     switch (msg->type) {
         case F4SE::MessagingInterface::kGameDataReady: {
             REX::INFO("WastelandParty: game data ready");
+            wp::plugin::crash_log::install();
             auto settings = wp::plugin::loadSettings(kIniPath);
             // Use the Steam name unless the INI sets one.
             const auto& steamInfo = wp::plugin::steam::probe();
@@ -26,6 +28,7 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
         case F4SE::MessagingInterface::kNewGame: {
             // The Co-op window (F6) starts sessions. mode = host/join in the INI still
             // auto-starts one on load, for the test bot.
+            wp::plugin::crash_log::install();  // again, in case something replaced it
             auto& coop = wp::plugin::CoopService::get();
             if (!coop.running()) coop.start(wp::plugin::loadSettings(kIniPath));
             break;

@@ -1,5 +1,6 @@
 #include "looks.h"
 
+#include <format>
 #include <memory>
 
 namespace wp::plugin::looks {
@@ -27,6 +28,20 @@ T* gameNew(Args&&... args) {
 std::uint32_t g_nextFormID = 0xFFF00000;
 
 }  // namespace
+
+std::string describeBase(const RE::TESNPC* npc) {
+    if (!npc) return "none";
+    auto* tmpl = npc->baseTemplateForm;
+    return std::format(
+        "{:08X} race {:08X} skin {:08X} class {:08X} combat style {:08X} voice {:08X} outfit {:08X} "
+        "head parts {} face NPC {:08X} head data {} flags {:08X} template flags {:04X} template {:08X} (type {}) "
+        "height {:.2f} packages list {:08X} from file {}",
+        npc->GetFormID(), idOf(npc->formRace), idOf(npc->formSkin), idOf(npc->cl), idOf(npc->combatStyle),
+        idOf(npc->voiceType), idOf(npc->defOutfit), static_cast<int>(npc->numHeadParts), idOf(npc->faceNPC),
+        npc->headRelatedData != nullptr, npc->actorData.actorBaseFlags.underlying(),
+        npc->actorData.templateUseFlags.underlying(), idOf(tmpl), tmpl ? static_cast<int>(tmpl->GetFormType()) : -1,
+        npc->height, idOf(npc->defaultPackList), npc->GetFile(0) != nullptr);
+}
 
 bool canWearOnStandIn(const RE::TESForm* item) {
     if (!item || item->GetFormID() == kPipBoy) return false;
