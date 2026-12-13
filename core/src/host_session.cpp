@@ -95,6 +95,16 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         Chat c{peer.id, chat->text};
         if (cb_.onChat) cb_.onChat(c);
         broadcast(c);
+    } else if (auto* look = std::get_if<Appearance>(&*msg)) {
+        if (look->avatar != peer.avatar) return;  // only your own character
+        look->revision = ++lookRevision_;
+        appearance_[look->avatar] = *look;
+        broadcast(*look, peer.id);
+    } else if (auto* gear = std::get_if<Equipment>(&*msg)) {
+        if (gear->avatar != peer.avatar) return;
+        gear->revision = ++lookRevision_;
+        equipment_[gear->avatar] = *gear;
+        broadcast(*gear, peer.id);
     }
     // Heartbeat: lastHeard already updated. Other types are host->guest only.
 }
@@ -135,6 +145,10 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
 
     broadcast(PlayerJoined{{slot, peer.name}, peer.avatar}, slot);
     if (cb_.onPlayerJoined) cb_.onPlayerJoined({slot, peer.name}, peer.avatar);
+
+    // How everyone already here looks and what they carry.
+    for (const auto& [id, a] : appearance_) sendTo(peer, a);
+    for (const auto& [id, e] : equipment_) sendTo(peer, e);
 }
 
 void HostSession::onLeave(ConnId conn) {
@@ -142,6 +156,8 @@ void HostSession::onLeave(ConnId conn) {
     if (it == peers_.end()) return;
     const PlayerId id = it->second.id;
     remote_.erase(it->second.avatar);
+    appearance_.erase(it->second.avatar);
+    equipment_.erase(it->second.avatar);
     peers_.erase(it);
     if (id == kNoPlayer) return;
 
@@ -209,6 +225,30 @@ void HostSession::sendHit(const HitEvent& hit) {
 }
 
 void HostSession::sendChat(const std::string& text) { broadcast(Chat{kHostPlayer, text}); }
+
+void HostSession::publishAppearance(Appearance a) {
+    a.avatar = avatar_;
+    a.revision = ++lookRevision_;
+    appearance_[a.avatar] = a;
+    broadcast(a);
+}
+
+void HostSession::publishEquipment(Equipment e) {
+    e.avatar = avatar_;
+    e.revision = ++lookRevision_;
+    equipment_[e.avatar] = e;
+    broadcast(e);
+}
+
+const Appearance* HostSession::appearanceOf(NetId avatar) const {
+    auto it = appearance_.find(avatar);
+    return it == appearance_.end() ? nullptr : &it->second;
+}
+
+const Equipment* HostSession::equipmentOf(NetId avatar) const {
+    auto it = equipment_.find(avatar);
+    return it == equipment_.end() ? nullptr : &it->second;
+}
 
 void HostSession::kick(PlayerId id) {
     if (Peer* p = peerByPlayer(id)) {

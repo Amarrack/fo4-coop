@@ -13,6 +13,9 @@
 //   teleport  circle, and jump 50 m away and back every 20 s (tests snapping)
 //   tour      every pattern in turn, 30 s each
 //
+// The bot copies the host's look and gear as its own (--no-copy turns it off), so
+// its stand-in should look like the host's character, in the host's clothes.
+//
 // Bad network on purpose: --lag MS --jitter MS --loss PERCENT
 #include <algorithm>
 #include <chrono>
@@ -37,6 +40,7 @@ struct Args {
     std::uint16_t port = 27015;
     int seconds = 0;  // 0 = run until killed
     std::string pattern = "circle";
+    bool copyHost = true;
     Impairment net;
 };
 
@@ -45,7 +49,13 @@ bool parse(int argc, char** argv, Args& a) {
     if (!std::strcmp(argv[1], "host")) a.host = true;
     else if (!std::strcmp(argv[1], "join") && argc >= 3) a.address = argv[2];
     else return false;
+    for (int i = a.host ? 2 : 3; i < argc; ++i)
+        if (!std::strcmp(argv[i], "--no-copy")) a.copyHost = false;
     for (int i = a.host ? 2 : 3; i + 1 < argc; i += 2) {
+        if (!std::strcmp(argv[i], "--no-copy")) {
+            --i;  // a flag without a value
+            continue;
+        }
         if (!std::strcmp(argv[i], "--port")) a.port = static_cast<std::uint16_t>(std::atoi(argv[i + 1]));
         else if (!std::strcmp(argv[i], "--name")) a.name = argv[i + 1];
         else if (!std::strcmp(argv[i], "--seconds")) a.seconds = std::atoi(argv[i + 1]);
@@ -58,6 +68,13 @@ bool parse(int argc, char** argv, Args& a) {
     return true;
 }
 
+// The game's heading: 0 = north (+y), increasing clockwise, in radians 0..2pi.
+float headingOf(Vec3 v) {
+    float h = std::atan2(v.x, v.y);
+    if (h < 0) h += 6.28318f;
+    return h;
+}
+
 ActorState walk(NetId id, Tick t, float radius, Vec3 center = {}) {
     const float w = 0.5f;  // rad/s
     const float s = static_cast<float>(t) / kTickRate;
@@ -66,7 +83,7 @@ ActorState walk(NetId id, Tick t, float radius, Vec3 center = {}) {
     st.tick = t;
     st.pos = {center.x + radius * std::cos(w * s), center.y + radius * std::sin(w * s), center.z};
     st.vel = {-radius * w * std::sin(w * s), radius * w * std::cos(w * s), 0};
-    st.yaw = std::fmod(w * s + 1.5708f, 6.28318f);
+    st.yaw = headingOf(st.vel);
     st.health = 1.0f;
     return st;
 }
@@ -87,6 +104,7 @@ struct Wander {
     Vec3 target{};
     Vec3 pos{};
     Tick restUntil = 0;
+    float yaw = 0;
     std::uint32_t seed = 12345;
     float next() {  // 0..1
         seed = seed * 1664525u + 1013904223u;
@@ -126,8 +144,9 @@ ActorState movePattern(const std::string& pattern, NetId id, Tick t, float radiu
             const float step = std::min(dist, 130.f / kTickRate);  // walking pace
             wander.pos = wander.pos + d * (step / dist);
             st.vel = d * (130.f / dist);
-            st.yaw = std::atan2(d.x, d.y);
+            wander.yaw = headingOf(st.vel);
         }
+        st.yaw = wander.yaw;
         wander.pos.z = host.z;
         st.pos = wander.pos;
     } else {
@@ -171,7 +190,7 @@ int main(int argc, char** argv) {
     Args a;
     if (!parse(argc, argv, a)) {
         std::fprintf(stderr, "usage: wp_bot host [--port N] [--seconds N] [--lag MS] [--jitter MS] [--loss PCT]\n"
-                             "       wp_bot join HOST:PORT [--name NAME] [--seconds N] [--pattern NAME]\n"
+                             "       wp_bot join HOST:PORT [--name NAME] [--seconds N] [--pattern NAME] [--no-copy]\n"
                              "                 [--lag MS] [--jitter MS] [--loss PCT]\n"
                              "patterns: circle follow wander sneak combat teleport tour\n");
         return 2;
@@ -234,6 +253,7 @@ int main(int argc, char** argv) {
     std::printf("joining %s as %s, pattern %s\n", a.address.c_str(), a.name.c_str(), a.pattern.c_str());
     Wander wander;
     std::string lastPattern;
+    std::uint32_t copiedLook = 0, copiedGear = 0;
     Tick last = 0;
     bool announced = false;
     while (stopAt == 0 || last < stopAt) {
@@ -250,6 +270,18 @@ int main(int argc, char** argv) {
                     std::printf("in session as player %u, avatar %u\n", guest.playerId(), guest.avatar());
                     guest.sendChat("hello from " + a.name);
                     announced = true;
+                }
+                if (a.copyHost) {
+                    if (const auto* look = guest.appearanceOf(hostAvatar); look && look->revision != copiedLook) {
+                        guest.publishAppearance(*look);
+                        copiedLook = look->revision;
+                        std::printf("[copy] wearing the host's face (%zu head parts)\n", look->headParts.size());
+                    }
+                    if (const auto* gear = guest.equipmentOf(hostAvatar); gear && gear->revision != copiedGear) {
+                        guest.publishEquipment(*gear);
+                        copiedGear = gear->revision;
+                        std::printf("[copy] wearing the host's gear (%zu items)\n", gear->items.size());
+                    }
                 }
                 // Where the host is, as smoothly as the game draws it.
                 auto host = guest.sampleRemoteNow(hostAvatar, t);

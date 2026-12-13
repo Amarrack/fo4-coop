@@ -1,0 +1,170 @@
+#include "looks.h"
+
+#include <memory>
+
+namespace wp::plugin::looks {
+namespace {
+
+std::uint32_t idOf(const RE::TESForm* f) { return f ? f->GetFormID() : 0; }
+
+template <class T>
+T* formAs(std::uint32_t id) {
+    if (!id) return nullptr;
+    auto* f = RE::TESForm::GetFormByID(id);
+    return f ? f->As<T>() : nullptr;
+}
+
+// Allocates a game object on the game's heap, so the game may free it later.
+template <class T, class... Args>
+T* gameNew(Args&&... args) {
+    void* mem = RE::malloc(sizeof(T));
+    return mem ? std::construct_at(static_cast<T*>(mem), std::forward<Args>(args)...) : nullptr;
+}
+
+// Runtime FormIDs for stand-in bases, far above the ones the game hands out.
+std::uint32_t g_nextFormID = 0xFFF00000;
+
+}  // namespace
+
+Appearance readAppearance(RE::PlayerCharacter* player) {
+    Appearance a;
+    auto* npc = player ? player->GetNPC() : nullptr;
+    if (!npc) return a;
+    a.female = npc->IsFemale();
+    a.race = idOf(player->race ? player->race : npc->formRace);
+    for (auto* part : npc->GetHeadParts())
+        if (part && a.headParts.size() < kMaxHeadParts) a.headParts.push_back(part->GetFormID());
+    if (auto* h = npc->headRelatedData) {
+        a.hairColor = idOf(h->hairColor);
+        a.facialHairColor = idOf(h->facialHairColor);
+        a.faceDetails = idOf(h->faceDetails);
+    }
+    a.morphWeight[0] = npc->morphWeight.x;
+    a.morphWeight[1] = npc->morphWeight.y;
+    a.morphWeight[2] = npc->morphWeight.z;
+    a.height = npc->height;
+    if (auto* r = npc->morphRegionSliderValues)
+        for (float v : *r)
+            if (a.regionSliders.size() < kMaxRegionSliders) a.regionSliders.push_back(v);
+    if (auto* m = npc->morphSliderValues)
+        for (const auto& kv : *m)
+            if (a.morphSliders.size() < kMaxMorphSliders) a.morphSliders.emplace_back(kv.first, kv.second);
+    if (auto* b = npc->facialBoneRegionSliderValues)
+        for (const auto& kv : *b) {
+            if (a.boneSliders.size() >= kMaxBoneSliders) break;
+            BoneSlider s;
+            s.key = kv.first;
+            const auto& t = kv.second;
+            const float vals[9] = {t.position.x, t.position.y, t.position.z, t.rotation.x, t.rotation.y,
+                                   t.rotation.z, t.scale.x,    t.scale.y,    t.scale.z};
+            std::copy(std::begin(vals), std::end(vals), s.t);
+            a.boneSliders.push_back(s);
+        }
+    return a;
+}
+
+Equipment readEquipment(RE::Actor* actor) {
+    Equipment e;
+    auto* inv = actor ? actor->inventoryList : nullptr;
+    if (!inv) return e;
+    RE::BSAutoReadLock lock(inv->rwLock);
+    for (auto& item : inv->data) {
+        auto* obj = item.object;
+        if (!obj) continue;
+        const auto type = obj->GetFormType();
+        if (type != RE::ENUM_FORM_ID::kARMO && type != RE::ENUM_FORM_ID::kWEAP) continue;
+        for (auto* stack = item.stackData.get(); stack; stack = stack->nextStack.get()) {
+            if (!stack->IsEquipped()) continue;
+            EquippedItem eq;
+            eq.form = obj->GetFormID();
+            if (stack->extra)
+                if (auto* mods = stack->extra->GetByType<RE::BGSObjectInstanceExtra>())
+                    for (const auto& m : mods->GetIndexData())
+                        if (!m.disabled && eq.mods.size() < kMaxModsPerItem) eq.mods.push_back(m.objectID);
+            if (e.items.size() < kMaxEquipped) e.items.push_back(std::move(eq));
+            break;  // one equipped stack per item is enough
+        }
+    }
+    return e;
+}
+
+RE::TESNPC* makeStandInBase(RE::TESNPC* tmpl, const Appearance* look) {
+    if (!tmpl) return nullptr;
+    auto factories = RE::IFormFactory::GetFormFactories();
+    auto* factory = factories[std::to_underlying(RE::ENUM_FORM_ID::kNPC_)];
+    auto* form = factory ? factory->DoCreate() : nullptr;
+    auto* npc = form ? form->As<RE::TESNPC>() : nullptr;
+    if (!npc) {
+        REX::WARN("co-op: the game would not create a stand-in base NPC");
+        return nullptr;
+    }
+    npc->Copy(tmpl);
+
+    // Never an NPC: no packages, no voice (so no greetings or chatter), no outfit,
+    // no templates (which would replace the face), nothing to give or steal.
+    std::construct_at(&npc->aiPackList);  // forget the copied list without freeing the template's
+    npc->defaultPackList = nullptr;
+    npc->voiceType = nullptr;
+    npc->defOutfit = nullptr;
+    npc->sleepOutfit = nullptr;
+    npc->giftFilter = nullptr;
+    npc->crimeFaction = nullptr;
+    npc->deathItem = nullptr;
+    npc->baseTemplateForm = nullptr;
+    npc->templateForms = nullptr;
+    npc->actorData.templateUseFlags.reset();
+
+    if (look) {
+        if (look->female) npc->actorData.actorBaseFlags.set(RE::ACTOR_BASE_DATA::Flag::kFemale);
+        else npc->actorData.actorBaseFlags.reset(RE::ACTOR_BASE_DATA::Flag::kFemale);
+        if (auto* race = formAs<RE::TESRace>(look->race)) npc->formRace = race;
+
+        // Fresh containers: the copied pointers still belong to the template.
+        std::vector<RE::BGSHeadPart*> parts;
+        for (auto id : look->headParts)
+            if (auto* p = formAs<RE::BGSHeadPart>(id)) parts.push_back(p);
+        if (!parts.empty()) {
+            auto** arr = RE::calloc<RE::BGSHeadPart*>(parts.size());
+            std::copy(parts.begin(), parts.end(), arr);
+            npc->headParts = arr;
+            npc->numHeadParts = static_cast<std::int8_t>(parts.size());
+        }
+        auto* head = RE::calloc<RE::TESNPC::HeadRelatedData>(1);
+        head->hairColor = formAs<RE::BGSColorForm>(look->hairColor);
+        head->facialHairColor = formAs<RE::BGSColorForm>(look->facialHairColor);
+        head->faceDetails = formAs<RE::BGSTextureSet>(look->faceDetails);
+        npc->headRelatedData = head;
+        npc->morphWeight = RE::NiPoint3(look->morphWeight[0], look->morphWeight[1], look->morphWeight[2]);
+        npc->height = look->height;
+
+        auto* regions = new RE::BSTArray<float>();
+        for (float v : look->regionSliders) regions->push_back(v);
+        npc->morphRegionSliderValues = regions;
+
+        using MorphMap = RE::BSTHashMap<std::uint32_t, float>;
+        auto* morphs = gameNew<MorphMap>();
+        for (const auto& [k, v] : look->morphSliders) morphs->insert(MorphMap::value_type(k, v));
+        npc->morphSliderValues = morphs;
+
+        using BoneMap = RE::BSTHashMap<std::uint32_t, RE::BGSCharacterMorph::Transform>;
+        auto* bones = gameNew<BoneMap>();
+        for (const auto& b : look->boneSliders) {
+            RE::BGSCharacterMorph::Transform t{};
+            t.position = RE::NiPoint3(b.t[0], b.t[1], b.t[2]);
+            t.rotation = RE::NiPoint3(b.t[3], b.t[4], b.t[5]);
+            t.scale = RE::NiPoint3(b.t[6], b.t[7], b.t[8]);
+            bones->insert(BoneMap::value_type(b.key, t));
+        }
+        npc->facialBoneRegionSliderValues = bones;
+        // Skin tone and makeup (tint layers) still come from the template; next step.
+    }
+
+    const auto id = g_nextFormID++;
+    npc->SetFormID(id, false);
+    if (RE::TESForm::GetFormByID(id) != npc)
+        REX::WARN("co-op: stand-in base {:08X} is not registered; Papyrus calls on it may fail", id);
+    REX::INFO("co-op: made stand-in base {:08X} from {:08X}{}", id, tmpl->GetFormID(), look ? " with the player's look" : "");
+    return npc;
+}
+
+}  // namespace wp::plugin::looks

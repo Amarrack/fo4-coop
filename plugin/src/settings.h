@@ -18,7 +18,11 @@ struct Settings {
     bool                     animSync = true;
     std::vector<std::string> animFloats = {"Speed", "Direction"};  // at most 6 sent
     std::vector<std::string> animBools;                            // at most 16 sent
-    bool                     puppetAi = true;  // false: EnableAI(false) on stand-ins
+    bool                     puppetAi = true;  // false: EnableAI(false) on stand-ins (teleport mode only)
+    std::string              moveMode = "path";   // path | teleport
+    bool                     puppetCustomBase = true;  // each stand-in gets its own NPC-free base
+    bool                     syncLooks = true;    // face, hair and body from character creation
+    bool                     syncGear = true;     // equipped armor, clothes and weapons
 
     // In-game UI (drawn with Dear ImGui over the game).
     bool          overlay = true;       // Co-op window and party frames

@@ -256,3 +256,61 @@ TEST_CASE("a session survives 150 ms of lag, jitter and 20% packet loss") {
     CHECK(samples == 210);
     CHECK(worstError < 30.0);  // under half a metre off its own timeline
 }
+
+TEST_CASE("gear and looks reach everyone, including players who join later") {
+    World w;
+    auto& a = w.addGuest("A");
+    Equipment gear;
+    gear.items.push_back({0x0001EED7, {0x0004F21D}});
+    CHECK(a.publishEquipment(gear));
+    Appearance look;
+    look.female = true;
+    look.headParts = {0x10, 0x11};
+    CHECK(a.publishAppearance(look));
+    w.pump();
+
+    REQUIRE(w.host.equipmentOf(a.avatar()));
+    CHECK(w.host.equipmentOf(a.avatar())->items.size() == 1);
+    REQUIRE(w.host.appearanceOf(a.avatar()));
+    CHECK(w.host.appearanceOf(a.avatar())->female);
+
+    Equipment hostGear;
+    hostGear.items.push_back({0x00021B3B, {}});
+    w.host.publishEquipment(hostGear);
+    w.pump();
+
+    auto& b = w.addGuest("B");  // joins after both published
+    w.pump();
+    REQUIRE(b.equipmentOf(a.avatar()));
+    CHECK(b.equipmentOf(a.avatar())->items[0].mods.size() == 1);
+    REQUIRE(b.appearanceOf(a.avatar()));
+    CHECK(b.appearanceOf(a.avatar())->headParts.size() == 2);
+    REQUIRE(b.equipmentOf(w.host.avatar()));
+    REQUIRE(a.equipmentOf(w.host.avatar()));
+
+    // A changed outfit replaces the old one, with a higher revision.
+    const auto rev = b.equipmentOf(a.avatar())->revision;
+    gear.items.push_back({0x00012E46, {}});
+    a.publishEquipment(gear);
+    w.pump();
+    CHECK(b.equipmentOf(a.avatar())->items.size() == 2);
+    CHECK(b.equipmentOf(a.avatar())->revision > rev);
+}
+
+TEST_CASE("a guest can't change another player's gear") {
+    World w;
+    auto& a = w.addGuest("A");
+    auto& b = w.addGuest("B");
+    // A modified client sends gear for B's avatar.
+    Equipment forged;
+    forged.avatar = b.avatar();
+    forged.items.push_back({0xDEAD, {}});
+    auto raw = makeLoopbackTransport(w.hub);
+    ConnId c = raw->connect("host");
+    raw->send(c, encode(Hello{kProtocolVersion, "1.11.240", "0.1.0", 7, "Cheater"}), Channel::Reliable);
+    w.pump();
+    raw->send(c, encode(forged), Channel::Reliable);
+    w.pump();
+    CHECK(w.host.equipmentOf(b.avatar()) == nullptr);
+    CHECK(a.equipmentOf(b.avatar()) == nullptr);
+}

@@ -66,7 +66,11 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
     } else if (auto* l = std::get_if<PlayerLeft>(&*msg)) {
         players_.erase(l->id);
         for (const auto& e : registry_.list(EntityKind::PlayerAvatar))
-            if (e.owner == l->id) remote_.erase(e.id);
+            if (e.owner == l->id) {
+                remote_.erase(e.id);
+                appearance_.erase(e.id);
+                equipment_.erase(e.id);
+            }
         registry_.releasePlayer(l->id);
         if (cb_.onPlayerLeft) cb_.onPlayerLeft(l->id);
     } else if (auto* s = std::get_if<ActorSnapshot>(&*msg)) {
@@ -85,6 +89,12 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (cb_.onHit) cb_.onHit(*hit);
     } else if (auto* c = std::get_if<Chat>(&*msg)) {
         if (cb_.onChat) cb_.onChat(*c);
+    } else if (auto* look = std::get_if<Appearance>(&*msg)) {
+        look->revision = ++lookRevision_;
+        appearance_[look->avatar] = *look;
+    } else if (auto* gear = std::get_if<Equipment>(&*msg)) {
+        gear->revision = ++lookRevision_;
+        equipment_[gear->avatar] = *gear;
     }
 }
 
@@ -103,6 +113,30 @@ std::uint16_t ClientSession::requestInteract(InteractRequest req) {
 
 void ClientSession::sendHit(const HitEvent& hit) { send(hit); }
 void ClientSession::sendChat(const std::string& text) { send(Chat{id_, text}); }
+
+bool ClientSession::publishAppearance(Appearance a) {
+    if (state_ != State::InSession) return false;
+    a.avatar = avatar_;
+    send(a);
+    return true;
+}
+
+bool ClientSession::publishEquipment(Equipment e) {
+    if (state_ != State::InSession) return false;
+    e.avatar = avatar_;
+    send(e);
+    return true;
+}
+
+const Appearance* ClientSession::appearanceOf(NetId avatar) const {
+    auto it = appearance_.find(avatar);
+    return it == appearance_.end() ? nullptr : &it->second;
+}
+
+const Equipment* ClientSession::equipmentOf(NetId avatar) const {
+    auto it = equipment_.find(avatar);
+    return it == equipment_.end() ? nullptr : &it->second;
+}
 
 std::optional<ActorState> ClientSession::sampleRemote(NetId id, double renderTick) const {
     auto it = remote_.find(id);

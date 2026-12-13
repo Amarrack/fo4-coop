@@ -11,7 +11,7 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 2;
+inline constexpr std::uint16_t kProtocolVersion = 3;
 
 enum class MsgType : std::uint8_t {
     Hello = 1,
@@ -26,6 +26,8 @@ enum class MsgType : std::uint8_t {
     InteractResult,
     HitEvent,
     Chat,
+    Appearance,
+    Equipment,
 };
 
 enum class RejectReason : std::uint8_t {
@@ -127,9 +129,53 @@ struct Chat {
     std::string text;
 };
 
+// A player's look from character creation, applied to their stand-in on other PCs.
+// Forms are FormIDs, valid because the handshake requires matching load orders.
+inline constexpr std::size_t kMaxHeadParts = 24;
+inline constexpr std::size_t kMaxRegionSliders = 64;
+inline constexpr std::size_t kMaxMorphSliders = 512;
+inline constexpr std::size_t kMaxBoneSliders = 128;
+
+struct BoneSlider {
+    std::uint32_t key = 0;
+    float         t[9] = {};  // position, rotation, scale (x, y, z each)
+};
+
+struct Appearance {
+    NetId                      avatar = kInvalidNetId;
+    bool                       female = false;
+    std::uint32_t              race = 0;
+    std::vector<std::uint32_t> headParts;      // hair, beard, eyes, brows, head ...
+    std::uint32_t              hairColor = 0;
+    std::uint32_t              facialHairColor = 0;
+    std::uint32_t              faceDetails = 0;  // texture set
+    float                      morphWeight[3] = {};  // body shape triangle: thin, muscular, large
+    float                      height = 1.0f;
+    std::vector<float>         regionSliders;
+    std::vector<std::pair<std::uint32_t, float>> morphSliders;
+    std::vector<BoneSlider>    boneSliders;
+    std::uint32_t              revision = 0;     // local bookkeeping, not sent
+};
+
+inline constexpr std::size_t kMaxEquipped = 40;
+inline constexpr std::size_t kMaxModsPerItem = 32;
+
+struct EquippedItem {
+    std::uint32_t              form = 0;  // ARMO, WEAP ...
+    std::vector<std::uint32_t> mods;      // OMOD FormIDs attached to this instance
+    bool operator==(const EquippedItem&) const = default;
+};
+
+// Everything a player has equipped. Sent whole on every change.
+struct Equipment {
+    NetId                     avatar = kInvalidNetId;
+    std::vector<EquippedItem> items;
+    std::uint32_t             revision = 0;  // local bookkeeping, not sent
+};
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat,
                              ActorSnapshot, OwnershipChange, InteractRequest, InteractResult,
-                             HitEvent, Chat>;
+                             HitEvent, Chat, Appearance, Equipment>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

@@ -66,6 +66,13 @@ public:
     std::vector<PlayerInfo> players() const;
     // The host's difficulty, sent to every guest that joins from now on.
     void setDifficulty(std::uint8_t d) { cfg_.difficulty = d; }
+
+    // The host player's look and gear; also kept for guests who join later.
+    void publishAppearance(Appearance a);
+    void publishEquipment(Equipment e);
+    // Latest look and gear of any player's avatar (revision rises on every change).
+    const Appearance* appearanceOf(NetId avatar) const;
+    const Equipment* equipmentOf(NetId avatar) const;
     std::size_t droppedSnapshots() const { return droppedSnapshots_; }
     // Smoothed state of an actor owned by a guest.
     std::optional<ActorState> sampleRemote(NetId id, double renderTick) const;
@@ -104,6 +111,9 @@ private:
     std::unordered_set<std::uint32_t> takenItems_;
     std::size_t       droppedSnapshots_ = 0;
     std::unordered_map<NetId, SnapshotBuffer> remote_;
+    std::unordered_map<NetId, Appearance> appearance_;
+    std::unordered_map<NetId, Equipment> equipment_;
+    std::uint32_t lookRevision_ = 0;
 };
 
 class ClientSession {
@@ -121,6 +131,11 @@ public:
     std::uint16_t requestInteract(InteractRequest req);
     void sendHit(const HitEvent& hit);
     void sendChat(const std::string& text);
+    // This player's look and gear. Returns false before the session starts.
+    bool publishAppearance(Appearance a);
+    bool publishEquipment(Equipment e);
+    const Appearance* appearanceOf(NetId avatar) const;
+    const Equipment* equipmentOf(NetId avatar) const;
 
     // Smoothed state of a remote actor, sampled `delayTicks` behind the newest data.
     std::optional<ActorState> sampleRemote(NetId id, double renderTick) const;
@@ -154,6 +169,9 @@ private:
     EntityRegistry   registry_;
     std::unordered_map<PlayerId, std::string> players_;
     std::unordered_map<NetId, SnapshotBuffer> remote_;
+    std::unordered_map<NetId, Appearance> appearance_;
+    std::unordered_map<NetId, Equipment> equipment_;
+    std::uint32_t lookRevision_ = 0;
 };
 
 const char* toString(RejectReason r);

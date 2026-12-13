@@ -141,6 +141,48 @@ struct Encoder {
         w.writeU8(m.from);
         w.writeString(m.text.substr(0, kMaxChat));
     }
+    void operator()(const Appearance& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::Appearance));
+        w.writeU32(m.avatar);
+        w.writeBool(m.female);
+        w.writeU32(m.race);
+        const auto hp = std::min(m.headParts.size(), kMaxHeadParts);
+        w.writeU8(static_cast<std::uint8_t>(hp));
+        for (std::size_t i = 0; i < hp; ++i) w.writeU32(m.headParts[i]);
+        w.writeU32(m.hairColor);
+        w.writeU32(m.facialHairColor);
+        w.writeU32(m.faceDetails);
+        for (float f : m.morphWeight) w.writeFloat(f);
+        w.writeFloat(m.height);
+        const auto rs = std::min(m.regionSliders.size(), kMaxRegionSliders);
+        w.writeU8(static_cast<std::uint8_t>(rs));
+        for (std::size_t i = 0; i < rs; ++i) w.writeFloat(m.regionSliders[i]);
+        const auto ms = std::min(m.morphSliders.size(), kMaxMorphSliders);
+        w.writeU16(static_cast<std::uint16_t>(ms));
+        for (std::size_t i = 0; i < ms; ++i) {
+            w.writeU32(m.morphSliders[i].first);
+            w.writeFloat(m.morphSliders[i].second);
+        }
+        const auto bs = std::min(m.boneSliders.size(), kMaxBoneSliders);
+        w.writeU8(static_cast<std::uint8_t>(bs));
+        for (std::size_t i = 0; i < bs; ++i) {
+            w.writeU32(m.boneSliders[i].key);
+            for (float f : m.boneSliders[i].t) w.writeFloat(f);
+        }
+    }
+    void operator()(const Equipment& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::Equipment));
+        w.writeU32(m.avatar);
+        const auto n = std::min(m.items.size(), kMaxEquipped);
+        w.writeU8(static_cast<std::uint8_t>(n));
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto& it = m.items[i];
+            w.writeU32(it.form);
+            const auto k = std::min(it.mods.size(), kMaxModsPerItem);
+            w.writeU8(static_cast<std::uint8_t>(k));
+            for (std::size_t j = 0; j < k; ++j) w.writeU32(it.mods[j]);
+        }
+    }
 };
 
 }  // namespace
@@ -238,6 +280,55 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.from = r.readU8();
             m.text = r.readString();
             if (m.text.size() > kMaxChat) m.text.resize(kMaxChat);
+            out = m;
+            break;
+        }
+        case MsgType::Appearance: {
+            Appearance m;
+            m.avatar = r.readU32();
+            m.female = r.readBool();
+            m.race = r.readU32();
+            const auto hp = r.readU8();
+            if (hp > kMaxHeadParts) return std::nullopt;
+            for (int i = 0; i < hp; ++i) m.headParts.push_back(r.readU32());
+            m.hairColor = r.readU32();
+            m.facialHairColor = r.readU32();
+            m.faceDetails = r.readU32();
+            for (float& f : m.morphWeight) f = r.readFloat();
+            m.height = r.readFloat();
+            const auto rs = r.readU8();
+            if (rs > kMaxRegionSliders) return std::nullopt;
+            for (int i = 0; i < rs; ++i) m.regionSliders.push_back(r.readFloat());
+            const auto ms = r.readU16();
+            if (ms > kMaxMorphSliders) return std::nullopt;
+            for (int i = 0; i < ms && !r.overflowed(); ++i) {
+                const auto key = r.readU32();
+                m.morphSliders.emplace_back(key, r.readFloat());
+            }
+            const auto bs = r.readU8();
+            if (bs > kMaxBoneSliders) return std::nullopt;
+            for (int i = 0; i < bs && !r.overflowed(); ++i) {
+                BoneSlider b;
+                b.key = r.readU32();
+                for (float& f : b.t) f = r.readFloat();
+                m.boneSliders.push_back(b);
+            }
+            out = m;
+            break;
+        }
+        case MsgType::Equipment: {
+            Equipment m;
+            m.avatar = r.readU32();
+            const auto n = r.readU8();
+            if (n > kMaxEquipped) return std::nullopt;
+            for (int i = 0; i < n && !r.overflowed(); ++i) {
+                EquippedItem it;
+                it.form = r.readU32();
+                const auto k = r.readU8();
+                if (k > kMaxModsPerItem) return std::nullopt;
+                for (int j = 0; j < k; ++j) it.mods.push_back(r.readU32());
+                m.items.push_back(std::move(it));
+            }
             out = m;
             break;
         }

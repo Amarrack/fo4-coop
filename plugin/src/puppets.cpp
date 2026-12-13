@@ -1,8 +1,10 @@
 #include "puppets.h"
 
 #include <algorithm>
+#include <cmath>
 #include <unordered_set>
 
+#include "looks.h"
 #include "main_thread.h"
 
 // CommonLibF4 declares this destructor but does not define it; subclassing the
@@ -12,15 +14,21 @@ RE::BSScript::IStackCallbackFunctor::~IStackCallbackFunctor() = default;
 namespace wp::plugin {
 namespace {
 
+using CallbackPtr = RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>;
+
+constexpr std::uint32_t kXMarker = 0x0000003B;
+constexpr float kSnapDistance = 600.0f;    // farther than this: jump instead of walking
+constexpr float kHeightSlack = 150.0f;     // teleport mode keeps the game's own height within this
+constexpr float kArriveDistance = 80.0f;   // closer than this and not moving: stand still
+
 RE::BSTSmartPointer<RE::BSScript::IVirtualMachine> vm() {
     auto* game = RE::GameVM::GetSingleton();
     return game ? game->GetVM() : nullptr;
 }
 
-// Papyrus handles are typed: an actor (the player, a puppet) must be addressed as
+// Papyrus handles are typed: an actor (the player, a stand-in) must be addressed as
 // Actor, not ObjectReference, or method calls on it fail and return None.
 bool isActor(RE::TESObjectREFR* ref) { return ref && ref->As<RE::Actor>() != nullptr; }
-
 const char* scriptName(RE::TESObjectREFR* ref) { return isActor(ref) ? "Actor" : "ObjectReference"; }
 
 std::size_t handleFor(RE::TESObjectREFR* ref) {
@@ -32,29 +40,52 @@ std::size_t handleFor(RE::TESObjectREFR* ref) {
     return h == handles.EmptyHandle() ? 0 : h;
 }
 
-// Receives the reference PlaceAtMe returns, on the Papyrus thread.
+template <class... Args>
+bool callOn(RE::TESObjectREFR* ref, const char* fn, CallbackPtr cb, Args... args) {
+    auto v = vm();
+    const auto h = handleFor(ref);
+    if (!v || !h) return false;
+    return v->DispatchMethodCall(h, scriptName(ref), fn, cb, args...);
+}
+
+// Fire and forget: no callback.
+template <class... Args>
+bool fire(RE::TESObjectREFR* ref, const char* fn, Args... args) {
+    return callOn(ref, fn, CallbackPtr{}, args...);
+}
+
+// Calls fn(form, rest...) with the form packed as its own Papyrus type (Armor,
+// Weapon), which Papyrus checks against the parameter type.
+template <class... Args>
+bool callWithItem(RE::Actor* actor, const char* fn, CallbackPtr cb, std::uint32_t formId, Args... rest) {
+    auto* form = RE::TESForm::GetFormByID(formId);
+    if (!form) return false;
+    if (auto* armor = form->As<RE::TESObjectARMO>()) return callOn(actor, fn, cb, armor, rest...);
+    if (auto* weapon = form->As<RE::TESObjectWEAP>()) return callOn(actor, fn, cb, weapon, rest...);
+    return false;
+}
+
 class SpawnCallback final : public RE::BSScript::IStackCallbackFunctor {
 public:
-    explicit SpawnCallback(NetId id) : id_(id) {}
+    SpawnCallback(NetId id, std::uint32_t gen) : id_(id), gen_(gen) {}
 
     void operator()(RE::BSScript::Variable result) override {
-        // PlaceAtMe returns an ObjectReference, but for an NPC the object behind it is an
-        // Actor, whose handle is typed Actor. CommonLibF4's UnpackVariable<TESObjectREFR>
-        // asks for the ObjectReference type and fails, so resolve the handle by its own type.
+        // The result's handle is typed by the object behind it (Actor for an NPC), so
+        // resolve it by its own type rather than as ObjectReference.
         RE::TESObjectREFR* ref = nullptr;
         auto v = vm();
-        if (!result.is<RE::BSScript::Object>()) {
-            REX::WARN("co-op: PlaceAtMe returned None");
-        } else if (auto obj = RE::BSScript::get<RE::BSScript::Object>(result); obj && v) {
-            const auto& handles = v->GetObjectHandlePolicy();
-            const auto handle = obj->GetHandle();
-            std::uint32_t type = 0;
-            if (handles.GetHandleType(handle, type))
-                ref = static_cast<RE::TESObjectREFR*>(handles.GetObjectForHandle(type, handle));
-            if (!ref) REX::WARN("co-op: PlaceAtMe result handle {:X} (type {}) did not resolve", handle, type);
+        if (result.is<RE::BSScript::Object>() && v) {
+            if (auto obj = RE::BSScript::get<RE::BSScript::Object>(result)) {
+                const auto& handles = v->GetObjectHandlePolicy();
+                const auto handle = obj->GetHandle();
+                std::uint32_t type = 0;
+                if (handles.GetHandleType(handle, type))
+                    ref = static_cast<RE::TESObjectREFR*>(handles.GetObjectForHandle(type, handle));
+            }
         }
         const NetId id = id_;
-        main_thread::post([id, ref] { Puppets::get().onSpawned(id, ref); });
+        const auto gen = gen_;
+        main_thread::post([id, gen, ref] { Puppets::get().onSpawned(id, gen, ref); });
     }
     void CallQueued() override {}
     void CallCanceled() override {}
@@ -63,16 +94,31 @@ public:
 
 private:
     NetId id_;
+    std::uint32_t gen_;
 };
 
-template <class... Args>
-void callOn(RE::TESObjectREFR* ref, const char* fn, Args... args) {
-    auto v = vm();
-    const auto h = handleFor(ref);
-    if (!v || !h) return;
-    v->DispatchMethodCall(h, scriptName(ref), fn, RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>{},
-                          args...);
-}
+// Tells the game thread a Papyrus call finished (or failed), so the next can start.
+class DoneCallback final : public RE::BSScript::IStackCallbackFunctor {
+public:
+    enum class Kind { Job, Path };
+    DoneCallback(NetId id, std::uint32_t gen, Kind kind) : id_(id), gen_(gen), kind_(kind) {}
+
+    void operator()(RE::BSScript::Variable) override {
+        const NetId id = id_;
+        const auto gen = gen_;
+        if (kind_ == Kind::Job) main_thread::post([id, gen] { Puppets::get().onJobDone(id, gen); });
+        else main_thread::post([id, gen] { Puppets::get().onPathDone(id, gen); });
+    }
+    void CallQueued() override {}
+    void CallCanceled() override {}
+    void StartMultiDispatch() override {}
+    void EndMultiDispatch() override {}
+
+private:
+    NetId id_;
+    std::uint32_t gen_;
+    Kind kind_;
+};
 
 // Gives one reference its own display name (what the crosshair shows), without
 // renaming the shared base NPC. Uses the same extra data the game uses for renamed items.
@@ -90,6 +136,26 @@ void setDisplayName(RE::TESObjectREFR* ref, const std::string& name) {
     extra->customNameLength = static_cast<std::uint16_t>(name.size());
 }
 
+// Creates a reference directly through the engine, next to the player's cell.
+RE::ObjectRefHandle placeNative(RE::TESBoundObject* object, const RE::NiPoint3& pos, float yaw) {
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    auto* dh = RE::TESDataHandler::GetSingleton();
+    auto* cell = player ? player->parentCell : nullptr;
+    if (!object || !dh || !cell) return {};
+    RE::NEW_REFR_DATA data;
+    data.location = pos;
+    data.direction = RE::NiPoint3(0.0f, 0.0f, yaw);
+    data.object = object;
+    if (cell->IsInterior()) data.interior = cell;
+    else data.world = cell->worldSpace;
+    return dh->CreateReferenceAtLocation(data);
+}
+
+float dist2d(const RE::NiPoint3& a, const Vec3& b) {
+    const float dx = a.x - b.x, dy = a.y - b.y;
+    return std::sqrt(dx * dx + dy * dy);
+}
+
 }  // namespace
 
 Puppets& Puppets::get() {
@@ -98,9 +164,13 @@ Puppets& Puppets::get() {
 }
 
 void Puppets::configure(const Settings& s) {
-    setBaseForm(s.puppetBase);
+    baseForm_ = s.puppetBase;
     animSync_ = s.animSync;
     puppetAi_ = s.puppetAi;
+    customBase_ = s.puppetCustomBase;
+    syncLooks_ = s.syncLooks;
+    syncGear_ = s.syncGear;
+    moveMode_ = s.moveMode == "teleport" ? MoveMode::Teleport : MoveMode::Path;
     animFloats_.clear();
     animBools_.clear();
     for (const auto& n : s.animFloats)
@@ -109,75 +179,85 @@ void Puppets::configure(const Settings& s) {
         if (animBools_.size() < 16) animBools_.emplace_back(n.c_str());
 }
 
-void Puppets::spawn(NetId id) {
+void Puppets::spawn(NetId id, const RemoteView& view) {
     auto* player = RE::PlayerCharacter::GetSingleton();
-    auto* base = RE::TESForm::GetFormByID(baseForm_);
-    auto v = vm();
-    auto& entry = puppets_[id];
-    if (entry.attempts >= 10) return;
+    auto* tmplForm = RE::TESForm::GetFormByID(baseForm_);
+    auto* tmpl = tmplForm ? tmplForm->As<RE::TESNPC>() : nullptr;
+    auto& p = puppets_[id];
+    if (p.attempts >= 10) return;
     // Back off: 3 s, 6 s, 12 s, then every 30 s.
-    entry.cooldown = kTickRate * std::min(30, 3 << std::min(entry.attempts, 3));
-    ++entry.attempts;
-    if (!player || !base || !v) {
-        REX::WARN("co-op: cannot spawn puppet (player {}, base form {:08X} {}, vm {})", player != nullptr,
-                  baseForm_, base != nullptr, v != nullptr);
+    p.cooldown = kTickRate * std::min(30, 3 << std::min(p.attempts, 3));
+    ++p.attempts;
+    if (!player || !tmpl) {
+        REX::WARN("co-op: cannot spawn stand-in (player {}, template {:08X} is an NPC: {})", player != nullptr,
+                  baseForm_, tmpl != nullptr);
         return;
     }
-    const auto h = handleFor(player);
-    if (!h) {
-        REX::WARN("co-op: no Papyrus handle for the player");
+
+    // Each stand-in gets its own base NPC: no AI, no voice, and its player's look.
+    const Appearance* look = syncLooks_ && view.look ? view.look.get() : nullptr;
+    if (customBase_ && (!p.base || p.lookRevision != (look ? look->revision : 0))) {
+        p.base = looks::makeStandInBase(tmpl, look);
+        p.lookRevision = look ? look->revision : 0;
+    }
+    RE::TESNPC* base = p.base ? p.base : tmpl;
+    const auto gen = ++p.generation;
+
+    // Where its player is, or beside us if we don't know yet.
+    RE::NiPoint3 pos = player->GetPosition();
+    if (view.state.pos.x != 0.f || view.state.pos.y != 0.f) pos = RE::NiPoint3(view.state.pos.x, view.state.pos.y, view.state.pos.z);
+    else pos.x += 100.f;
+
+    REX::INFO("co-op: spawning stand-in for avatar {} from base {:08X}, attempt {}", id, base->GetFormID(), p.attempts);
+    if (auto handle = placeNative(base, pos, view.state.yaw); handle.get()) {
+        onSpawned(id, gen, handle.get().get());
         return;
     }
-    RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb{ new SpawnCallback(id) };
-    // Pack the base by its real type (ActorBase for an NPC). Packed as plain TESForm it gets
-    // a Form-typed handle, the same mismatch that broke the player handle, and likely
-    // reaches Papyrus as None.
-    auto* npc = base->As<RE::TESNPC>();
-    const bool useActorCall = npc && (entry.attempts % 2 == 0);  // alternate the two Papyrus calls
-    REX::INFO("co-op: placing base form {:08X} (form type {}) with {}, attempt {}", baseForm_,
-              static_cast<int>(base->GetFormType()), useActorCall ? "PlaceActorAtMe" : "PlaceAtMe", entry.attempts);
-    bool dispatched = false;
-    if (useActorCall) {
-        // ObjectReference.PlaceActorAtMe(ActorBase akActorToPlace, int aiLevelMod, EncounterZone akZone)
-        dispatched = v->DispatchMethodCall(h, scriptName(player), "PlaceActorAtMe", cb, npc, 4,
-                                           static_cast<RE::BGSEncounterZone*>(nullptr));
-    } else if (npc) {
-        // ObjectReference.PlaceAtMe(Form, int aiCount, bool abForcePersist, bool abInitiallyDisabled, bool abDeleteWhenAble)
-        dispatched = v->DispatchMethodCall(h, scriptName(player), "PlaceAtMe", cb, npc, 1, false, false, false);
-    } else {
-        dispatched = v->DispatchMethodCall(h, scriptName(player), "PlaceAtMe", cb, base, 1, false, false, false);
-    }
-    if (dispatched) {
-        entry.pending = true;
-        REX::INFO("co-op: spawning puppet for avatar {}", id);
-    }
+    // Fallback: Papyrus PlaceActorAtMe(ActorBase, int aiLevelMod, EncounterZone akZone).
+    REX::WARN("co-op: native placement failed; trying PlaceActorAtMe");
+    CallbackPtr cb{new SpawnCallback(id, gen)};
+    if (callOn(player, "PlaceActorAtMe", cb, base, 4, static_cast<RE::BGSEncounterZone*>(nullptr))) p.pending = true;
 }
 
-void Puppets::onSpawned(NetId id, RE::TESObjectREFR* ref) {
+void Puppets::onSpawned(NetId id, std::uint32_t generation, RE::TESObjectREFR* ref) {
     auto it = puppets_.find(id);
+    if (it == puppets_.end() || it->second.generation != generation) {  // left, or respawned since
+        if (ref) {
+            fire(ref, "Disable");
+            fire(ref, "Delete");
+        }
+        return;
+    }
+    auto& p = it->second;
+    p.pending = false;
     if (!ref) {
-        REX::WARN("co-op: PlaceAtMe returned nothing for avatar {}", id);
-        if (it != puppets_.end()) it->second.pending = false;  // retried after the cooldown
-        return;
+        REX::WARN("co-op: no stand-in came back for avatar {}", id);
+        return;  // retried after the cooldown
     }
-    if (it == puppets_.end()) {  // the player left while we were spawning
-        callOn(ref, "Delete");
-        return;
-    }
-    it->second.handle = ref->GetHandle();
-    it->second.pending = false;
-    it->second.appliedName.clear();
-    REX::INFO("co-op: puppet for avatar {} is {:08X}", id, ref->GetFormID());
-    if (auto* actor = ref->As<RE::Actor>()) prepare(actor, it->second);
+    p.handle = ref->GetHandle();
+    p.appliedName.clear();
+    p.gearRevision = 0;
+    p.wornItems.clear();
+    p.jobs.clear();
+    p.jobRunning = false;
+    p.pathRunning = false;
+    REX::INFO("co-op: stand-in for avatar {} is {:08X}", id, ref->GetFormID());
+
+    if (auto* actor = ref->As<RE::Actor>()) prepare(actor, p);
 }
 
-// A puppet is someone else's character: it can't be shot (friendly fire comes with
-// real combat sync in a later step) and doesn't react to hits.
+// A stand-in is someone else's character: it can't be shot (friendly fire comes with
+// combat sync), can't be talked to or used, and only does what its player does.
 void Puppets::prepare(RE::Actor* actor, Puppet& p) {
-    callOn(actor, "SetGhost", true);
-    callOn(actor, "IgnoreFriendlyHits", true);
-    if (!puppetAi_) callOn(actor, "EnableAI", false, false);  // Actor.EnableAI(abEnable, abPauseVoice)
-    p.appliedFlags = 0;
+    fire(actor, "SetGhost", true);
+    fire(actor, "IgnoreFriendlyHits", true);
+    fire(actor, "BlockActivation", true, true);  // no talk, trade, recruit or pickpocket prompt
+    // Path mode needs the AI to walk; the stand-in's base has no packages, so it does nothing else.
+    if (!puppetAi_ && moveMode_ == MoveMode::Teleport) fire(actor, "EnableAI", false, false);
+    if (customBase_ && syncGear_)
+        p.jobs.push_back([](RE::Actor* a, CallbackPtr cb) {  // start from nothing; gear follows
+            return callOn(a, "RemoveAllItems", cb, static_cast<RE::TESObjectREFR*>(nullptr), false);
+        });
     if (!p.name.empty()) {
         setDisplayName(actor, p.name);
         p.appliedName = p.name;
@@ -188,37 +268,52 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
     // At the main menu or on a loading screen there is no world to place stand-ins in.
     auto* player = RE::PlayerCharacter::GetSingleton();
     if (!player || !player->parentCell) return;
+
     std::unordered_set<NetId> seen;
     for (const auto& view : remotes) {
         const auto& s = view.state;
         seen.insert(s.id);
-        puppets_[s.id].name = view.name;
-        auto it = puppets_.find(s.id);
-        if (!it->second.handle && !it->second.pending && it->second.attempts == 0) {
-            spawn(s.id);
+        auto& p = puppets_[s.id];
+        p.name = view.name;
+        if (!p.handle && !p.pending && p.attempts == 0) {
+            spawn(s.id, view);
             continue;
         }
-        if (it->second.pending) continue;
-        auto ref = it->second.handle.get();
+        if (p.pending) continue;
+        auto ref = p.handle.get();
         auto* actor = ref ? ref->As<RE::Actor>() : nullptr;
         if (!actor) {
-            if (--it->second.cooldown <= 0) spawn(s.id);
+            if (--p.cooldown <= 0) spawn(s.id, view);
             continue;
         }
         if (actor->IsDead(false)) {  // killed anyway (e.g. a mod ignored ghost): replace it
-            REX::INFO("co-op: puppet for avatar {} died, respawning", s.id);
-            remove(it->second);
-            it->second = Puppet{};
-            it->second.name = view.name;
+            REX::INFO("co-op: stand-in for avatar {} died, respawning", s.id);
+            remove(p);
+            p.handle = {};
+            p.attempts = 0;
             continue;
         }
-        if (it->second.appliedName != it->second.name) {
-            setDisplayName(actor, it->second.name);
-            it->second.appliedName = it->second.name;
+        // A new look needs a new base NPC, so the stand-in is rebuilt (rare: joins, barber).
+        const std::uint32_t lookRev = view.look ? view.look->revision : 0;
+        if (customBase_ && syncLooks_ && lookRev != p.lookRevision) {
+            REX::INFO("co-op: look for avatar {} changed, rebuilding its stand-in", s.id);
+            remove(p);
+            p.handle = {};
+            p.attempts = 0;
+            spawn(s.id, view);
+            continue;
         }
-        actor->SetPosition(RE::NiPoint3(s.pos.x, s.pos.y, s.pos.z), true);
-        actor->SetHeading(s.yaw);
-        if (animSync_) animate(actor, it->second, s);
+        if (p.appliedName != p.name) {
+            setDisplayName(actor, p.name);
+            p.appliedName = p.name;
+        }
+        move(actor, p, s);
+        animate(actor, p, s);
+        if (syncGear_ && view.gear && view.gear->revision != p.gearRevision) {
+            applyGear(p, *view.gear);
+            p.gearRevision = view.gear->revision;
+        }
+        pumpJobs(s.id, p);
     }
     for (auto it = puppets_.begin(); it != puppets_.end();) {
         if (seen.contains(it->first)) {
@@ -230,33 +325,163 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
     }
 }
 
-// Copies the owner's behavior graph variables onto the stand-in, and mirrors sneaking and
-// a drawn weapon through Papyrus (which goes through the game's own state changes).
-void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
-    const auto floats = std::min<std::size_t>(s.animCount, animFloats_.size());
-    for (std::size_t i = 0; i < floats; ++i) actor->SetGraphVariableFloat(animFloats_[i], s.anim[i]);
-    for (std::size_t i = 0; i < animBools_.size(); ++i)
-        actor->SetGraphVariableBool(animBools_[i], (s.animBools >> i) & 1u);
+void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
+    const RE::NiPoint3 cur = actor->GetPosition();
+    const float off = dist2d(cur, s.pos);
+    const bool teleported = (s.flags & ActorFlags::kTeleported) != 0;
+    if (moveMode_ == MoveMode::Path && !p.marker.get() && !p.markerFailed) {
+        auto* markerForm = RE::TESForm::GetFormByID(kXMarker);
+        auto* markerBase = markerForm ? markerForm->As<RE::TESBoundObject>() : nullptr;
+        p.marker = placeNative(markerBase, cur, 0.0f);
+        if (!p.marker.get()) {
+            p.markerFailed = true;
+            REX::WARN("co-op: could not place a path marker; this stand-in will slide");
+        }
+    }
+    auto* marker = p.marker.get().get();
+    const bool path = moveMode_ == MoveMode::Path && marker;
 
-    const auto changed = static_cast<std::uint8_t>(s.flags ^ p.appliedFlags);
-    if (changed & ActorFlags::kSneaking) {
-        // Papyrus has StartSneaking but no stop: setting it again toggles sneak, like the key.
-        callOn(actor, "StartSneaking");
+    if (!path || teleported || off > kSnapDistance) {
+        // Exact placement. Keep the game's own height unless it is far off, so the
+        // stand-in sits on the ground instead of fighting the terrain.
+        float z = cur.z;
+        if (std::abs(s.pos.z - cur.z) > kHeightSlack || teleported || off > kSnapDistance) z = s.pos.z;
+        actor->SetPosition(RE::NiPoint3(s.pos.x, s.pos.y, z), true);
+        actor->SetHeading(s.yaw);
+        if (!path) return;
     }
-    if (changed & ActorFlags::kWeaponDrawn) {
-        if (s.flags & ActorFlags::kWeaponDrawn) callOn(actor, "DrawWeapon");
-        else callOn(actor, "SheatheWeapon");  // logged as missing in Papyrus.0.log if the game lacks it
+
+    // Path mode: the stand-in walks after a marker that runs slightly ahead of its
+    // player, so the game's own locomotion plays (walk, run, turn, stairs, ground).
+    const float speed = std::sqrt(s.vel.x * s.vel.x + s.vel.y * s.vel.y);
+    marker->data.location.x = s.pos.x + s.vel.x * 0.35f;
+    marker->data.location.y = s.pos.y + s.vel.y * 0.35f;
+    marker->data.location.z = s.pos.z;
+
+    ++p.pathTicks;
+    const bool moving = speed > 20.f || off > kArriveDistance;
+    if (moving && (!p.pathRunning || p.pathTicks > 5 * kTickRate)) {
+        // ObjectReference/Actor.PathToReference(ObjectReference aTarget, float afWalkRunPercent)
+        float walkRun = std::clamp((speed - 100.f) / 250.f, 0.f, 1.f);
+        if (off > 300.f) walkRun = 1.f;  // catch up
+        CallbackPtr cb{new DoneCallback(s.id, p.generation, DoneCallback::Kind::Path)};
+        if (callOn(actor, "PathToReference", cb, marker, walkRun)) {
+            p.pathRunning = true;
+            p.pathTicks = 0;
+        }
+    } else if (!moving && !p.pathRunning) {
+        actor->SetHeading(s.yaw);  // standing: face where the player faces
     }
-    p.appliedFlags = static_cast<std::uint8_t>(
-        (p.appliedFlags & ~(ActorFlags::kSneaking | ActorFlags::kWeaponDrawn)) |
-        (s.flags & (ActorFlags::kSneaking | ActorFlags::kWeaponDrawn)));
+}
+
+// Mirrors sneaking and a drawn weapon, and copies the player's graph variables when the
+// stand-in is placed exactly (in Path mode its own movement drives Speed and Direction).
+void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
+    if (animSync_) {
+        if (moveMode_ == MoveMode::Teleport) {
+            const auto floats = std::min<std::size_t>(s.animCount, animFloats_.size());
+            for (std::size_t i = 0; i < floats; ++i) actor->SetGraphVariableFloat(animFloats_[i], s.anim[i]);
+        }
+        for (std::size_t i = 0; i < animBools_.size(); ++i)
+            actor->SetGraphVariableBool(animBools_[i], (s.animBools >> i) & 1u);
+    }
+
+    // Compare with what the stand-in is actually doing, and correct it, a second apart:
+    // Papyrus only has StartSneaking, which toggles like the sneak key.
+    if (p.sneakCooldown > 0) --p.sneakCooldown;
+    const bool wantSneak = (s.flags & ActorFlags::kSneaking) != 0;
+    if (wantSneak != actor->IsSneaking() && p.sneakCooldown == 0) {
+        fire(actor, "StartSneaking");
+        p.sneakCooldown = kTickRate;
+    }
+    if (p.weaponCooldown > 0) --p.weaponCooldown;
+    const bool wantDrawn = (s.flags & ActorFlags::kWeaponDrawn) != 0;
+    if (wantDrawn != actor->GetWeaponMagicDrawn() && p.weaponCooldown == 0) {
+        fire(actor, wantDrawn ? "DrawWeapon" : "SheatheWeapon");
+        p.weaponCooldown = kTickRate * 3 / 2;
+    }
+}
+
+// Queues the Papyrus calls that turn what the stand-in wears into what its player wears.
+void Puppets::applyGear(Puppet& p, const Equipment& gear) {
+    auto has = [](const std::vector<EquippedItem>& list, const EquippedItem& it) {
+        return std::find(list.begin(), list.end(), it) != list.end();
+    };
+    int removed = 0, added = 0;
+    for (const auto& old : p.wornItems) {
+        if (has(gear.items, old)) continue;
+        ++removed;
+        const auto form = old.form;
+        p.jobs.push_back([form](RE::Actor* a, CallbackPtr cb) {
+            return callWithItem(a, "UnequipItem", cb, form, false, true);  // (Form, abPreventEquip, abSilent)
+        });
+        p.jobs.push_back([form](RE::Actor* a, CallbackPtr cb) {
+            return callWithItem(a, "RemoveItem", cb, form, 1, true, static_cast<RE::TESObjectREFR*>(nullptr));
+        });
+    }
+    for (const auto& item : gear.items) {
+        if (has(p.wornItems, item)) continue;
+        ++added;
+        const auto form = item.form;
+        p.jobs.push_back([form](RE::Actor* a, CallbackPtr cb) {
+            return callWithItem(a, "AddItem", cb, form, 1, true);  // (Form, aiCount, abSilent)
+        });
+        for (const auto modId : item.mods) {
+            p.jobs.push_back([form, modId](RE::Actor* a, CallbackPtr cb) {
+                auto* modForm = RE::TESForm::GetFormByID(modId);
+                auto* mod = modForm ? modForm->As<RE::BGSMod::Attachment::Mod>() : nullptr;
+                if (!mod) return false;
+                return callWithItem(a, "AttachModToInventoryItem", cb, form, mod);
+            });
+        }
+        p.jobs.push_back([form](RE::Actor* a, CallbackPtr cb) {
+            return callWithItem(a, "EquipItem", cb, form, true, true);  // (Form, abPreventRemoval, abSilent)
+        });
+    }
+    p.wornItems = gear.items;
+    if (removed || added) REX::INFO("co-op: gear change: {} off, {} on ({} queued calls)", removed, added, p.jobs.size());
+}
+
+void Puppets::pumpJobs(NetId id, Puppet& p) {
+    if (p.jobRunning) return;
+    auto ref = p.handle.get();
+    auto* actor = ref ? ref->As<RE::Actor>() : nullptr;
+    while (actor && !p.jobs.empty()) {
+        auto job = std::move(p.jobs.front());
+        p.jobs.pop_front();
+        CallbackPtr cb{new DoneCallback(id, p.generation, DoneCallback::Kind::Job)};
+        if (job(actor, cb)) {
+            p.jobRunning = true;
+            return;
+        }
+        // Not dispatched (unknown form, missing handle): skip it and try the next.
+    }
+}
+
+void Puppets::onJobDone(NetId id, std::uint32_t generation) {
+    auto it = puppets_.find(id);
+    if (it == puppets_.end() || it->second.generation != generation) return;
+    it->second.jobRunning = false;
+    pumpJobs(id, it->second);
+}
+
+void Puppets::onPathDone(NetId id, std::uint32_t generation) {
+    auto it = puppets_.find(id);
+    if (it == puppets_.end() || it->second.generation != generation) return;
+    it->second.pathRunning = false;
 }
 
 void Puppets::remove(Puppet& p) {
+    ++p.generation;  // ignore callbacks for the old one
     if (auto ref = p.handle.get()) {
-        callOn(ref.get(), "Disable");
-        callOn(ref.get(), "Delete");
+        fire(ref.get(), "Disable");
+        fire(ref.get(), "Delete");
     }
+    if (auto marker = p.marker.get()) fire(marker.get(), "Delete");
+    p.marker = {};
+    p.jobs.clear();
+    p.jobRunning = false;
+    p.pathRunning = false;
 }
 
 void Puppets::clear() {

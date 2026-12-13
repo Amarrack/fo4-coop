@@ -75,3 +75,45 @@ TEST_CASE("Welcome carries the host's difficulty and rejects values past Surviva
     w.difficulty = 7;  // fits in the 3-bit field but is not a game difficulty
     CHECK_FALSE(decode(encode(w)));
 }
+
+TEST_CASE("Appearance and Equipment round-trip") {
+    Appearance a;
+    a.avatar = 9;
+    a.female = true;
+    a.race = 0x00013746;
+    a.headParts = {0x1, 0x2, 0x3};
+    a.hairColor = 0x55;
+    a.morphWeight[1] = 0.75f;
+    a.height = 1.02f;
+    a.regionSliders = {0.1f, -0.2f};
+    a.morphSliders = {{7, 0.5f}, {8, -1.0f}};
+    BoneSlider b;
+    b.key = 42;
+    b.t[8] = 1.5f;
+    a.boneSliders.push_back(b);
+    auto back = decode(encode(a));
+    REQUIRE(back);
+    auto* got = std::get_if<Appearance>(&*back);
+    REQUIRE(got);
+    CHECK(got->female);
+    CHECK(got->race == 0x00013746);
+    CHECK(got->headParts.size() == 3);
+    CHECK(got->morphWeight[1] == doctest::Approx(0.75f));
+    CHECK(got->morphSliders.size() == 2);
+    CHECK(got->morphSliders[1].second == doctest::Approx(-1.0f));
+    REQUIRE(got->boneSliders.size() == 1);
+    CHECK(got->boneSliders[0].t[8] == doctest::Approx(1.5f));
+    CHECK(isReliable(a));
+
+    Equipment e;
+    e.avatar = 9;
+    e.items.push_back({0x0001EED7, {0x0004F21D, 0x00184C1F}});
+    e.items.push_back({0x00021B3B, {}});
+    auto eb = decode(encode(e));
+    REQUIRE(eb);
+    auto* ge = std::get_if<Equipment>(&*eb);
+    REQUIRE(ge);
+    REQUIRE(ge->items.size() == 2);
+    CHECK(ge->items[0] == e.items[0]);
+    CHECK(ge->items[1].mods.empty());
+}

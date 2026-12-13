@@ -5,11 +5,13 @@
 #include <chrono>
 #include <cmath>
 #include <format>
+#include <memory>
 #include <optional>
 #include <thread>
 #include <unordered_map>
 #include <utility>
 
+#include "looks.h"
 #include "main_thread.h"
 #include "puppets.h"
 #include "wp/session.h"
@@ -32,7 +34,12 @@ struct CoopService::Impl {
     // Read on the game thread with every sample; 255 until the player is loaded.
     std::atomic<std::uint8_t> ownDifficulty = 255;
 
+    // Our own look and gear, read on the game thread when they change (guarded by mtx).
+    std::optional<Appearance> pendingLook;
+    std::optional<Equipment>  pendingGear;
+
     // Game-thread only.
+    std::vector<std::uint8_t>      lastLookBytes, lastGearBytes;
     std::optional<ActorState>      lastLocal;
     std::vector<RE::BSFixedString> animFloats, animBools;  // names from the INI
     bool                           animLogged = false;
@@ -213,9 +220,33 @@ void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
         }
         lastLocal = s;
 
+        // Look and gear: checked every half second and second, sent only when changed.
+        std::optional<Appearance> look;
+        std::optional<Equipment> gear;
+        if (settings.syncGear && tick % (kTickRate / 2) == 0) {
+            auto e = looks::readEquipment(player);
+            auto bytes = encode(e);
+            if (bytes != lastGearBytes) {
+                lastGearBytes = std::move(bytes);
+                REX::INFO("co-op: our gear changed ({} items equipped)", e.items.size());
+                gear = std::move(e);
+            }
+        }
+        if (settings.syncLooks && tick % kTickRate == 0) {
+            auto a = looks::readAppearance(player);
+            auto bytes = encode(a);
+            if (bytes != lastLookBytes) {
+                lastLookBytes = std::move(bytes);
+                REX::INFO("co-op: our look changed ({} head parts, {} morphs)", a.headParts.size(), a.morphSliders.size());
+                look = std::move(a);
+            }
+        }
+
         std::scoped_lock lock(mtx);
         local = s;
         localFresh = true;
+        if (look) pendingLook = std::move(look);
+        if (gear) pendingGear = std::move(gear);
     });
 }
 
@@ -280,6 +311,11 @@ void CoopService::Impl::run(std::stop_token stop) {
     auto next = t0;
     float localHealth = 1.0f;
     bool localSneak = false;
+    std::optional<Appearance> myLook;
+    std::optional<Equipment> myGear;
+    bool lookSent = false, gearSent = false;
+    std::unordered_map<NetId, std::pair<std::uint32_t, std::shared_ptr<const Appearance>>> lookCache;
+    std::unordered_map<NetId, std::pair<std::uint32_t, std::shared_ptr<const Equipment>>> gearCache;
     while (!stop.stop_requested()) {
         const Tick tick = static_cast<Tick>((clock::now() - t0) / period) + 1;
         const NetId avatar = host ? host->avatar() : guest->avatar();
@@ -321,12 +357,38 @@ void CoopService::Impl::run(std::stop_token stop) {
                 std::scoped_lock lock(mtx);
                 s = local;
             }
+            {
+                std::scoped_lock lock(mtx);
+                if (pendingLook) {
+                    myLook = std::move(pendingLook);
+                    pendingLook.reset();
+                    lookSent = false;
+                }
+                if (pendingGear) {
+                    myGear = std::move(pendingGear);
+                    pendingGear.reset();
+                    gearSent = false;
+                }
+            }
             localHealth = s.health;
             localSneak = (s.flags & ActorFlags::kSneaking) != 0;
             if (host) host->publish(s);
             else guest->publish(s);
         }
         if (avatar != kInvalidNetId) requestLocalSample(avatar, tick);
+
+        // Our look and gear go out once we're in, and again whenever they change.
+        const bool canPublish = host || guest->state() == ClientSession::State::InSession;
+        if (canPublish && myLook && !lookSent) {
+            if (host) host->publishAppearance(*myLook);
+            else guest->publishAppearance(*myLook);
+            lookSent = true;
+        }
+        if (canPublish && myGear && !gearSent) {
+            if (host) host->publishEquipment(*myGear);
+            else guest->publishEquipment(*myGear);
+            gearSent = true;
+        }
 
         for (const auto& text : owner.takeOutgoingChat()) {
             if (host) host->sendChat(text);
@@ -348,7 +410,18 @@ void CoopService::Impl::run(std::stop_token stop) {
                 if (auto n = names.find(e->owner); n != names.end()) name = n->second;
                 byOwner[e->owner] = *s;
             }
-            remotes.push_back({*s, std::move(name)});
+            RemoteView view{*s, std::move(name), nullptr, nullptr};
+            if (const auto* a = host ? host->appearanceOf(id) : guest->appearanceOf(id)) {
+                auto& c = lookCache[id];
+                if (!c.second || c.first != a->revision) c = {a->revision, std::make_shared<const Appearance>(*a)};
+                view.look = c.second;
+            }
+            if (const auto* e = host ? host->equipmentOf(id) : guest->equipmentOf(id)) {
+                auto& c = gearCache[id];
+                if (!c.second || c.first != e->revision) c = {e->revision, std::make_shared<const Equipment>(*e)};
+                view.gear = c.second;
+            }
+            remotes.push_back(std::move(view));
         }
         main_thread::post([remotes = std::move(remotes)] { Puppets::get().sync(remotes); });
 

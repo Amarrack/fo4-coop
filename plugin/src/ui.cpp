@@ -8,6 +8,7 @@
 #include <imgui.h>
 
 #include "coop_service.h"
+#include "puppets.h"
 #include "steam_probe.h"
 
 namespace wp::plugin::ui {
@@ -122,6 +123,17 @@ void drawCoopWindow(const CoopStatus& st, float scale) {
                 ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.3f, 1.f), "Your save is on %s.",
                                    difficultyName(st.ownDifficulty));
         }
+    }
+
+    if (active) {
+        // For testing: switch how stand-ins follow their players, live.
+        int mode = static_cast<int>(Puppets::get().moveMode());
+        ImGui::TextUnformatted("Stand-in movement:");
+        ImGui::SameLine();
+        bool changed = ImGui::RadioButton("Walk (animated)", &mode, static_cast<int>(MoveMode::Path));
+        ImGui::SameLine();
+        changed |= ImGui::RadioButton("Exact (slides)", &mode, static_cast<int>(MoveMode::Teleport));
+        if (changed) Puppets::get().setMoveMode(static_cast<MoveMode>(mode));
     }
 
     ImGui::SeparatorText("Chat");
