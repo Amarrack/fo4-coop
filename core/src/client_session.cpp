@@ -64,6 +64,8 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (cb_.onPlayerJoined) cb_.onPlayerJoined(j->player, j->avatar);
     } else if (auto* l = std::get_if<PlayerLeft>(&*msg)) {
         players_.erase(l->id);
+        for (const auto& e : registry_.list(EntityKind::PlayerAvatar))
+            if (e.owner == l->id) remote_.erase(e.id);
         registry_.releasePlayer(l->id);
         if (cb_.onPlayerLeft) cb_.onPlayerLeft(l->id);
     } else if (auto* s = std::get_if<ActorSnapshot>(&*msg)) {
@@ -105,6 +107,13 @@ std::optional<ActorState> ClientSession::sampleRemote(NetId id, double renderTic
     auto it = remote_.find(id);
     if (it == remote_.end()) return std::nullopt;
     return it->second.sample(renderTick);
+}
+
+std::vector<NetId> ClientSession::remoteAvatars() const {
+    std::vector<NetId> out;
+    for (const auto& e : registry_.list(EntityKind::PlayerAvatar))
+        if (e.owner != id_) out.push_back(e.id);
+    return out;
 }
 
 void ClientSession::send(const Message& msg) {

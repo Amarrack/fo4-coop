@@ -63,6 +63,10 @@ public:
     const EntityRegistry& registry() const { return registry_; }
     std::vector<PlayerInfo> players() const;
     std::size_t droppedSnapshots() const { return droppedSnapshots_; }
+    // Smoothed state of an actor owned by a guest.
+    std::optional<ActorState> sampleRemote(NetId id, double renderTick) const;
+    // Avatars of everyone except the host.
+    std::vector<NetId> remoteAvatars() const;
 
 private:
     struct Peer {
@@ -93,6 +97,7 @@ private:
     std::unordered_set<std::uint32_t> openDoors_;
     std::unordered_set<std::uint32_t> takenItems_;
     std::size_t       droppedSnapshots_ = 0;
+    std::unordered_map<NetId, SnapshotBuffer> remote_;
 };
 
 class ClientSession {
@@ -119,6 +124,8 @@ public:
     NetId avatar() const { return avatar_; }
     const EntityRegistry& registry() const { return registry_; }
     const std::unordered_map<PlayerId, std::string>& players() const { return players_; }
+    // Avatars of every other player in the session.
+    std::vector<NetId> remoteAvatars() const;
 
 private:
     void onData(const std::vector<std::uint8_t>& bytes);

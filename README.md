@@ -54,15 +54,16 @@ Requirements: Steam Fallout 4 1.11.240, F4SE 0.7.9, Address Library for F4SE Plu
    `dist/WastelandParty.ini` next to it. Set `mode = host`.
 2. Launch through F4SE and load a save.
 3. On the same or another PC run `wp_bot join <your-ip>:27015 --name Bot`.
-4. Check `Documents/My Games/Fallout4/F4SE/WastelandParty.log`: the bot should join and
-   chat, and the bot prints the host player's position as you walk.
+4. A settler should appear next to you and walk circles around you: that is the bot.
+   Check `Documents/My Games/Fallout4/F4SE/WastelandParty.log` for "spawning puppet" and
+   "puppet for avatar" lines. If no settler appears, send that log.
 
 This is the Phase 0 gate (over ENet/UDP; the Steam transport comes in Phase 1).
 
 ## What's next (Phase 1)
 
 - Steam lobby, invites and Steam Networking Sockets transport
-- Puppet actors for remote players, driven by `ClientSession::sampleRemote`
+- Puppets: animation, equipment and the player's own face (currently a generic settler)
 - Real game version and load-order hash in the handshake
 - NPC snapshots, hit and death events wired to the game
 - Host-assigned ids for runtime-created references

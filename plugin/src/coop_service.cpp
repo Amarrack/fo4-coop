@@ -6,6 +6,7 @@
 #include <optional>
 #include <thread>
 
+#include "puppets.h"
 #include "wp/session.h"
 
 namespace wp::plugin {
@@ -32,6 +33,7 @@ void CoopService::start(const Settings& s) {
     if (impl_ || s.mode == "off") return;
     impl_ = std::make_unique<Impl>();
     impl_->settings = s;
+    Puppets::get().setBaseForm(s.puppetBase);
     impl_->worker = std::jthread([impl = impl_.get()](std::stop_token st) { impl->run(st); });
     REX::INFO("co-op: started in {} mode", s.mode);
 }
@@ -111,15 +113,23 @@ void CoopService::Impl::run(std::stop_token stop) {
         }
         if (avatar != kInvalidNetId) requestLocalSample(avatar, tick);
 
-        // Phase 1: spawn and drive puppet actors from sampleRemote(). For now, log.
-        if (guest && tick % (kTickRate * 5) == 0)
-            if (auto h = guest->sampleRemote(1, tick - 3.0))
-                REX::INFO("co-op: host is at {:.0f} {:.0f} {:.0f}", h->pos.x, h->pos.y, h->pos.z);
+        // Draw other players 100 ms in the past so there are always two snapshots to blend.
+        std::vector<ActorState> remotes;
+        const double renderTick = tick - 3.0;
+        for (NetId id : host ? host->remoteAvatars() : guest->remoteAvatars()) {
+            auto s = host ? host->sampleRemote(id, renderTick) : guest->sampleRemote(id, renderTick);
+            if (s) {
+                s->id = id;
+                remotes.push_back(*s);
+            }
+        }
+        F4SE::GetTaskInterface()->AddTask([remotes = std::move(remotes)] { Puppets::get().sync(remotes); });
 
         next += period;
         std::this_thread::sleep_until(next);
     }
     if (guest) guest->leave();
+    F4SE::GetTaskInterface()->AddTask([] { Puppets::get().clear(); });
 }
 
 }  // namespace wp::plugin

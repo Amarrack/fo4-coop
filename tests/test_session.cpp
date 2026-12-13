@@ -1,5 +1,7 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
+
 #include "wp/session.h"
 
 using namespace wp;
@@ -168,4 +170,30 @@ TEST_CASE("a guest whose connection vanishes is removed") {
     w.nets.clear();    // ...and its connection vanishes
     w.pump(5);
     CHECK(w.host.players().size() == 1);
+}
+
+TEST_CASE("both sides list the other players' avatars and can sample them") {
+    World w;
+    auto& a = w.addGuest("A");
+    auto& b = w.addGuest("B");
+    CHECK(w.host.remoteAvatars().size() == 2);
+    auto aSees = a.remoteAvatars();
+    CHECK(aSees.size() == 2);  // host + B
+    CHECK(std::find(aSees.begin(), aSees.end(), b.avatar()) != aSees.end());
+
+    ActorState s;
+    s.id = a.avatar();
+    s.tick = w.now;
+    s.pos = {1, 2, 3};
+    a.publish(s);
+    w.pump();
+    auto onHost = w.host.sampleRemote(a.avatar(), s.tick);
+    REQUIRE(onHost);
+    CHECK(onHost->pos.z == doctest::Approx(3));
+
+    a.leave();
+    w.pump();
+    CHECK(w.host.remoteAvatars().size() == 1);
+    CHECK_FALSE(w.host.sampleRemote(a.avatar(), s.tick));
+    CHECK(b.remoteAvatars().size() == 1);
 }

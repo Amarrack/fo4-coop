@@ -30,6 +30,7 @@ Settings loadSettings(const std::string& path) {
         else if (key == "address") s.address = val;
         else if (key == "port") s.port = static_cast<std::uint16_t>(std::stoi(val));
         else if (key == "name") s.name = val.substr(0, 32);
+        else if (key == "puppet_base") s.puppetBase = static_cast<std::uint32_t>(std::stoul(val, nullptr, 16));
     }
     return s;
 }

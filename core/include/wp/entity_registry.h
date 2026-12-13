@@ -44,6 +44,8 @@ public:
     std::vector<NetId> releasePlayer(PlayerId player);
 
     std::size_t size() const { return entities_.size(); }
+    // Every entity of `kind`, in no particular order.
+    std::vector<EntityInfo> list(EntityKind kind) const;
 
 private:
     std::unordered_map<NetId, EntityInfo> entities_;

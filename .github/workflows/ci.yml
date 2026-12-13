@@ -43,4 +43,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: WastelandParty-plugin
-          path: build/windows/**/WastelandParty.dll
+          path: |
+            build/windows/**/WastelandParty.dll
+            dist/WastelandParty.ini

@@ -75,6 +75,7 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
             ++droppedSnapshots_;
             return;
         }
+        remote_[snap->state.id].push(snap->state);
         if (cb_.onActorState) cb_.onActorState(snap->state);
         broadcast(*snap, peer.id);
     } else if (auto* req = std::get_if<InteractRequest>(&*msg)) {
@@ -139,6 +140,7 @@ void HostSession::onLeave(ConnId conn) {
     auto it = peers_.find(conn);
     if (it == peers_.end()) return;
     const PlayerId id = it->second.id;
+    remote_.erase(it->second.avatar);
     peers_.erase(it);
     if (id == kNoPlayer) return;
 
@@ -213,6 +215,19 @@ void HostSession::kick(PlayerId id) {
         reject(*p, RejectReason::Banned, "kicked by host");
         onLeave(c);
     }
+}
+
+std::optional<ActorState> HostSession::sampleRemote(NetId id, double renderTick) const {
+    auto it = remote_.find(id);
+    if (it == remote_.end()) return std::nullopt;
+    return it->second.sample(renderTick);
+}
+
+std::vector<NetId> HostSession::remoteAvatars() const {
+    std::vector<NetId> out;
+    for (auto& [c, p] : peers_)
+        if (p.id != kNoPlayer) out.push_back(p.avatar);
+    return out;
 }
 
 std::vector<PlayerInfo> HostSession::players() const {

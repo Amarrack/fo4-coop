@@ -11,6 +11,7 @@ struct Settings {
     std::string   address = "127.0.0.1:27015";
     std::uint16_t port = 27015;
     std::string   name = "Vault Dweller";
+    std::uint32_t puppetBase = 0x00020593;  // NPC base form placed for other players
 };
 
 Settings loadSettings(const std::string& path);

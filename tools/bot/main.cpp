@@ -39,13 +39,13 @@ bool parse(int argc, char** argv, Args& a) {
     return true;
 }
 
-ActorState walk(NetId id, Tick t, float radius) {
+ActorState walk(NetId id, Tick t, float radius, Vec3 center = {}) {
     const float w = 0.5f;  // rad/s
     const float s = static_cast<float>(t) / kTickRate;
     ActorState st;
     st.id = id;
     st.tick = t;
-    st.pos = {radius * std::cos(w * s), radius * std::sin(w * s), 0};
+    st.pos = {center.x + radius * std::cos(w * s), center.y + radius * std::sin(w * s), center.z};
     st.vel = {-radius * w * std::sin(w * s), radius * w * std::cos(w * s), 0};
     st.yaw = std::fmod(w * s + 1.5708f, 6.28318f);
     st.health = 1.0f;
@@ -109,7 +109,15 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    ClientSession guest(*net, cfg, printer());
+    // Walk circles around the host's character so the bot shows up next to them in game.
+    NetId hostAvatar = kInvalidNetId;
+    auto cb = printer();
+    auto printJoin = cb.onPlayerJoined;
+    cb.onPlayerJoined = [&](const PlayerInfo& p, NetId av) {
+        if (p.id == kHostPlayer) hostAvatar = av;
+        printJoin(p, av);
+    };
+    ClientSession guest(*net, cfg, cb);
     if (!guest.join(a.address)) {
         std::fprintf(stderr, "bad address %s\n", a.address.c_str());
         return 1;
@@ -132,12 +140,12 @@ int main(int argc, char** argv) {
                     guest.sendChat("hello from " + a.name);
                     announced = true;
                 }
-                guest.publish(walk(guest.avatar(), t, 150.0f + 50.0f * guest.playerId()));
-                if (t % (kTickRate * 5) == 0) {
-                    // Print where the host's avatar appears, 3 ticks (100 ms) in the past.
-                    if (auto s = guest.sampleRemote(1, t - 3.0))
-                        std::printf("[host avatar] x=%.0f y=%.0f\n", s->pos.x, s->pos.y);
-                }
+                // Where the host is, 3 ticks (100 ms) in the past.
+                auto host = guest.sampleRemote(hostAvatar, t - 3.0);
+                if (host) guest.publish(walk(guest.avatar(), t, 150.0f + 50.0f * guest.playerId(), host->pos));
+                if (t % (kTickRate * 5) == 0 && host)
+                    std::printf("[host avatar] x=%.0f y=%.0f, bot circling at %.0f units\n", host->pos.x,
+                                host->pos.y, 150.0f + 50.0f * guest.playerId());
             }
             last = t;
         }

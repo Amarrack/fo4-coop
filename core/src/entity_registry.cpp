@@ -58,4 +58,11 @@ std::vector<NetId> EntityRegistry::releasePlayer(PlayerId player) {
     return changed;
 }
 
+std::vector<EntityInfo> EntityRegistry::list(EntityKind kind) const {
+    std::vector<EntityInfo> out;
+    for (const auto& [id, e] : entities_)
+        if (e.kind == kind) out.push_back(e);
+    return out;
+}
+
 }  // namespace wp
