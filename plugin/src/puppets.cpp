@@ -399,7 +399,7 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
     const bool walk = ready && mode != MoveMode::Teleport;
 
     if (p.haveTarget) {
-        const float jump = dist2d(p.lastTarget, s.pos);
+        const float jump = std::hypot(p.lastTarget.x - s.pos.x, p.lastTarget.y - s.pos.y);
         if (jump > 400.f)
             REX::INFO("co-op: step: avatar {} target jumped {:.0f} units (teleport flag {}, stand-in {:.0f} away)",
                       s.id, jump, teleported, off);
@@ -460,7 +460,7 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
             p.sentAge = 0;
             REX::INFO("co-op: step: KeepOffsetFromActor avatar {} offset ({:.0f}, {:.0f}) angle {:.0f} catchUp {:.0f}, "
                       "stand-in {:.0f} from its player, {:.0f} from us",
-                      s.id, ox2, oy2, angle, catchUp, off, dist2d(cur, mine));
+                      s.id, ox2, oy2, angle, catchUp, off, std::hypot(cur.x - mine.x, cur.y - mine.y));
         }
         // Actor.KeepOffsetFromActor(Actor arTarget, float afOffsetX, afOffsetY, afOffsetZ,
         //   afOffsetAngleX, afOffsetAngleY, afOffsetAngleZ, afCatchUpRadius, afFollowRadius)

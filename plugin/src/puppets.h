@@ -84,7 +84,7 @@ private:
         int  weaponCooldown = 0;
         int  readyTicks = 0;             // ticks since the body (3D) loaded; gear waits for it
         int  jobGap = 0;                 // ticks to wait before the next Papyrus call
-        RE::NiPoint3 lastTarget{};       // last position its player reported (for jump logging)
+        Vec3 lastTarget{};       // last position its player reported (for jump logging)
         bool  haveTarget = false;
         int   sentAge = 0;                // ticks since the last follow log line
     };
