@@ -22,6 +22,8 @@ struct Settings {
     std::string              moveMode = "follow";   // follow | path | teleport
     std::string              spawnMethod = "papyrus";  // papyrus (PlaceActorAtMe) | engine
     bool                     puppetCustomBase = false;  // experimental: own NPC-free base per stand-in
+    // Use the blank stand-in characters in WastelandParty.esl (one per player slot).
+    bool                     standinPlugin = false;
     // What the custom base is copied from: player (your own base: a complete,
     // non-templated human whose face the game builds at runtime) or puppet_base.
     std::string              standinTemplate = "player";
@@ -31,6 +33,11 @@ struct Settings {
     std::vector<std::string> lookParts = {"all"};
     bool                     syncGear = true;     // equipped armor, clothes and weapons
     bool                     syncMods = false;    // experimental: and the mods attached to them
+    bool                     syncWeapons = false; // experimental: weapons too (armor and clothes only when off)
+    // For narrowing down a gear crash: form ids never to put on a stand-in, and
+    // how many items to put on at most (0 = no limit).
+    std::vector<std::uint32_t> gearSkip;
+    int                      gearLimit = 0;
 
     // In-game UI (drawn with Dear ImGui over the game).
     bool          overlay = true;       // Co-op window and party frames

@@ -98,13 +98,82 @@ Equipment readEquipment(RE::Actor* actor) {
     return e;
 }
 
-RE::TESNPC* makeStandInBase(RE::TESNPC* tmpl, const Appearance* look, const std::vector<std::string>& partList) {
-    if (!tmpl) return nullptr;
+void applyLook(RE::TESNPC* npc, const Appearance& look, const std::vector<std::string>& partList) {
     auto want = [&partList](const char* part) {
         for (const auto& p : partList)
             if (p == "all" || p == part) return true;
         return false;
     };
+    if (want("sex") && look.female != npc->IsFemale()) {
+        REX::INFO("co-op: step: sex -> {} (tint layers dropped: they belong to the other sex)",
+                  look.female ? "female" : "male");
+        if (look.female) npc->actorData.actorBaseFlags.set(RE::ACTOR_BASE_DATA::Flag::kFemale);
+        else npc->actorData.actorBaseFlags.reset(RE::ACTOR_BASE_DATA::Flag::kFemale);
+        npc->tintingData = nullptr;
+    }
+    if (want("race"))
+        if (auto* race = formAs<RE::TESRace>(look.race)) {
+            REX::INFO("co-op: step: race {:08X}", look.race);
+            npc->formRace = race;
+        }
+
+    // Fresh containers: the copied pointers still belong to the template.
+    std::vector<RE::BGSHeadPart*> parts;
+    if (want("headparts"))
+        for (auto id : look.headParts)
+            if (auto* p = formAs<RE::BGSHeadPart>(id)) parts.push_back(p);
+    if (!parts.empty()) {
+        REX::INFO("co-op: step: {} head parts", parts.size());
+        auto** arr = RE::calloc<RE::BGSHeadPart*>(parts.size());
+        std::copy(parts.begin(), parts.end(), arr);
+        npc->headParts = arr;
+        npc->numHeadParts = static_cast<std::int8_t>(parts.size());
+    }
+    if (want("colors")) {
+        REX::INFO("co-op: step: hair colours and face details");
+        auto* head = RE::calloc<RE::TESNPC::HeadRelatedData>(1);
+        head->hairColor = formAs<RE::BGSColorForm>(look.hairColor);
+        head->facialHairColor = formAs<RE::BGSColorForm>(look.facialHairColor);
+        head->faceDetails = formAs<RE::BGSTextureSet>(look.faceDetails);
+        npc->headRelatedData = head;
+    }
+    if (want("body")) {
+        REX::INFO("co-op: step: body shape {:.2f}/{:.2f}/{:.2f}, height {:.2f}", look.morphWeight[0],
+                  look.morphWeight[1], look.morphWeight[2], look.height);
+        npc->morphWeight = RE::NiPoint3(look.morphWeight[0], look.morphWeight[1], look.morphWeight[2]);
+        // The player's base may not carry a usable height (0 would shrink the stand-in to nothing).
+        if (look.height > 0.5f && look.height < 2.0f) npc->height = look.height;
+    }
+    if (want("morphs")) {
+        REX::INFO("co-op: step: {} region sliders, {} morph sliders", look.regionSliders.size(),
+                  look.morphSliders.size());
+        auto* regions = new RE::BSTArray<float>();
+        for (float v : look.regionSliders) regions->push_back(v);
+        npc->morphRegionSliderValues = regions;
+
+        using MorphMap = RE::BSTHashMap<std::uint32_t, float>;
+        auto* morphs = gameNew<MorphMap>();
+        for (const auto& [k, v] : look.morphSliders) morphs->insert(MorphMap::value_type(k, v));
+        npc->morphSliderValues = morphs;
+    }
+    if (want("bones")) {
+        REX::INFO("co-op: step: {} face bone sliders", look.boneSliders.size());
+        using BoneMap = RE::BSTHashMap<std::uint32_t, RE::BGSCharacterMorph::Transform>;
+        auto* bones = gameNew<BoneMap>();
+        for (const auto& b : look.boneSliders) {
+            RE::BGSCharacterMorph::Transform t{};
+            t.position = RE::NiPoint3(b.t[0], b.t[1], b.t[2]);
+            t.rotation = RE::NiPoint3(b.t[3], b.t[4], b.t[5]);
+            t.scale = RE::NiPoint3(b.t[6], b.t[7], b.t[8]);
+            bones->insert(BoneMap::value_type(b.key, t));
+        }
+        npc->facialBoneRegionSliderValues = bones;
+    }
+    // Skin tone and makeup (tint layers) still come from the template; next step.
+    }
+
+RE::TESNPC* makeStandInBase(RE::TESNPC* tmpl, const Appearance* look, const std::vector<std::string>& partList) {
+    if (!tmpl) return nullptr;
     // Every step is logged before it runs: the log is flushed per line, so after a
     // crash its last line names the step.
     REX::INFO("co-op: step: create base NPC");
@@ -145,74 +214,7 @@ RE::TESNPC* makeStandInBase(RE::TESNPC* tmpl, const Appearance* look, const std:
     npc->templateForms = nullptr;
     npc->actorData.templateUseFlags.reset();
 
-    if (look) {
-        if (want("sex") && look->female != npc->IsFemale()) {
-            REX::INFO("co-op: step: sex -> {} (tint layers dropped: they belong to the other sex)",
-                      look->female ? "female" : "male");
-            if (look->female) npc->actorData.actorBaseFlags.set(RE::ACTOR_BASE_DATA::Flag::kFemale);
-            else npc->actorData.actorBaseFlags.reset(RE::ACTOR_BASE_DATA::Flag::kFemale);
-            npc->tintingData = nullptr;
-        }
-        if (want("race"))
-            if (auto* race = formAs<RE::TESRace>(look->race)) {
-                REX::INFO("co-op: step: race {:08X}", look->race);
-                npc->formRace = race;
-            }
-
-        // Fresh containers: the copied pointers still belong to the template.
-        std::vector<RE::BGSHeadPart*> parts;
-        if (want("headparts"))
-            for (auto id : look->headParts)
-                if (auto* p = formAs<RE::BGSHeadPart>(id)) parts.push_back(p);
-        if (!parts.empty()) {
-            REX::INFO("co-op: step: {} head parts", parts.size());
-            auto** arr = RE::calloc<RE::BGSHeadPart*>(parts.size());
-            std::copy(parts.begin(), parts.end(), arr);
-            npc->headParts = arr;
-            npc->numHeadParts = static_cast<std::int8_t>(parts.size());
-        }
-        if (want("colors")) {
-            REX::INFO("co-op: step: hair colours and face details");
-            auto* head = RE::calloc<RE::TESNPC::HeadRelatedData>(1);
-            head->hairColor = formAs<RE::BGSColorForm>(look->hairColor);
-            head->facialHairColor = formAs<RE::BGSColorForm>(look->facialHairColor);
-            head->faceDetails = formAs<RE::BGSTextureSet>(look->faceDetails);
-            npc->headRelatedData = head;
-        }
-        if (want("body")) {
-            REX::INFO("co-op: step: body shape {:.2f}/{:.2f}/{:.2f}, height {:.2f}", look->morphWeight[0],
-                      look->morphWeight[1], look->morphWeight[2], look->height);
-            npc->morphWeight = RE::NiPoint3(look->morphWeight[0], look->morphWeight[1], look->morphWeight[2]);
-            // The player's base may not carry a usable height (0 would shrink the stand-in to nothing).
-            if (look->height > 0.5f && look->height < 2.0f) npc->height = look->height;
-        }
-        if (want("morphs")) {
-            REX::INFO("co-op: step: {} region sliders, {} morph sliders", look->regionSliders.size(),
-                      look->morphSliders.size());
-            auto* regions = new RE::BSTArray<float>();
-            for (float v : look->regionSliders) regions->push_back(v);
-            npc->morphRegionSliderValues = regions;
-
-            using MorphMap = RE::BSTHashMap<std::uint32_t, float>;
-            auto* morphs = gameNew<MorphMap>();
-            for (const auto& [k, v] : look->morphSliders) morphs->insert(MorphMap::value_type(k, v));
-            npc->morphSliderValues = morphs;
-        }
-        if (want("bones")) {
-            REX::INFO("co-op: step: {} face bone sliders", look->boneSliders.size());
-            using BoneMap = RE::BSTHashMap<std::uint32_t, RE::BGSCharacterMorph::Transform>;
-            auto* bones = gameNew<BoneMap>();
-            for (const auto& b : look->boneSliders) {
-                RE::BGSCharacterMorph::Transform t{};
-                t.position = RE::NiPoint3(b.t[0], b.t[1], b.t[2]);
-                t.rotation = RE::NiPoint3(b.t[3], b.t[4], b.t[5]);
-                t.scale = RE::NiPoint3(b.t[6], b.t[7], b.t[8]);
-                bones->insert(BoneMap::value_type(b.key, t));
-            }
-            npc->facialBoneRegionSliderValues = bones;
-        }
-        // Skin tone and makeup (tint layers) still come from the template; next step.
-    }
+    if (look) applyLook(npc, *look, partList);
 
     const auto id = g_nextFormID++;
     REX::INFO("co-op: step: assign FormID {:08X}", id);

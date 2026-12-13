@@ -406,11 +406,13 @@ void CoopService::Impl::run(std::stop_token stop) {
             if (!s) continue;
             s->id = id;
             std::string name;
+            PlayerId ownerId = kNoPlayer;
             if (const auto* e = reg.find(id)) {
                 if (auto n = names.find(e->owner); n != names.end()) name = n->second;
                 byOwner[e->owner] = *s;
+                ownerId = e->owner;
             }
-            RemoteView view{*s, std::move(name), nullptr, nullptr};
+            RemoteView view{*s, std::move(name), ownerId, nullptr, nullptr};
             if (const auto* a = host ? host->appearanceOf(id) : guest->appearanceOf(id)) {
                 auto& c = lookCache[id];
                 if (!c.second || c.first != a->revision) c = {a->revision, std::make_shared<const Appearance>(*a)};

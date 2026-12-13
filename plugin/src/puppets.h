@@ -19,6 +19,7 @@ namespace wp::plugin {
 struct RemoteView {
     ActorState  state;
     std::string name;   // shown on the crosshair instead of the base NPC's name
+    PlayerId    owner = kNoPlayer;  // picks this player's stand-in record in WastelandParty.esl
     std::shared_ptr<const Appearance> look;   // null until the player's look arrives
     std::shared_ptr<const Equipment>  gear;   // null until their gear arrives
 };
@@ -81,6 +82,8 @@ private:
         int  pathTicks = 0;
         int  sneakCooldown = 0;
         int  weaponCooldown = 0;
+        int  readyTicks = 0;             // ticks since the body (3D) loaded; gear waits for it
+        int  jobGap = 0;                 // ticks to wait before the next Papyrus call
     };
 
     void spawn(NetId id, const RemoteView& view);
@@ -97,12 +100,17 @@ private:
     bool animSync_ = true;
     bool puppetAi_ = true;
     bool customBase_ = true;
+    bool standinPlugin_ = false;
+    bool warnedNoPlugin_ = false;
     bool nativeSpawn_ = false;
     bool templateFromPlayer_ = true;
     std::vector<std::string> lookParts_;
     bool syncLooks_ = true;
     bool syncGear_ = true;
     bool syncMods_ = true;
+    bool syncWeapons_ = false;
+    std::vector<std::uint32_t> gearSkip_;
+    int gearLimit_ = 0;
     std::vector<RE::BSFixedString> animFloats_;
     std::vector<RE::BSFixedString> animBools_;
 };

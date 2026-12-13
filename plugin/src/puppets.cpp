@@ -169,9 +169,13 @@ void Puppets::configure(const Settings& s) {
     animSync_ = s.animSync;
     puppetAi_ = s.puppetAi;
     customBase_ = s.puppetCustomBase;
+    standinPlugin_ = s.standinPlugin;
     syncLooks_ = s.syncLooks;
     syncGear_ = s.syncGear;
     syncMods_ = s.syncMods;
+    syncWeapons_ = s.syncWeapons;
+    gearSkip_ = s.gearSkip;
+    gearLimit_ = s.gearLimit;
     moveMode_ = s.moveMode == "teleport" ? MoveMode::Teleport : s.moveMode == "path" ? MoveMode::Path : MoveMode::Follow;
     nativeSpawn_ = s.spawnMethod == "engine";
     templateFromPlayer_ = s.standinTemplate != "puppet_base";
@@ -211,6 +215,25 @@ void Puppets::spawn(NetId id, const RemoteView& view) {
         p.lookRevision = look ? look->revision : 0;
     }
     RE::TESNPC* base = p.base ? p.base : tmpl;
+
+    // Preferred: this player's blank stand-in from WastelandParty.esl, a real record the
+    // game loaded itself, with the player's look written onto it.
+    if (standinPlugin_) {
+        auto* dh = RE::TESDataHandler::GetSingleton();
+        const auto slot = static_cast<std::uint32_t>(view.owner == kNoPlayer ? 0 : view.owner % 4);
+        auto* own = dh ? dh->LookupForm<RE::TESNPC>(0x800 + slot, "WastelandParty.esl") : nullptr;
+        if (own) {
+            if (look && p.lookRevision != look->revision) {
+                REX::INFO("co-op: step: writing the player's look onto stand-in record {:08X}", own->GetFormID());
+                looks::applyLook(own, *look, lookParts_);
+            }
+            p.lookRevision = look ? look->revision : 0;
+            base = own;
+        } else if (!warnedNoPlugin_) {
+            warnedNoPlugin_ = true;
+            REX::WARN("co-op: WastelandParty.esl is not active; using {:08X} as the stand-in", base->GetFormID());
+        }
+    }
     const auto gen = ++p.generation;
 
     // Where its player is, or beside us if we don't know yet.
@@ -257,6 +280,8 @@ void Puppets::onSpawned(NetId id, std::uint32_t generation, RE::TESObjectREFR* r
     p.jobs.clear();
     p.jobRunning = false;
     p.pathRunning = false;
+    p.readyTicks = 0;
+    p.jobGap = 0;
     REX::INFO("co-op: stand-in for avatar {} is {:08X}; step: prepare", id, ref->GetFormID());
 
     if (auto* actor = ref->As<RE::Actor>()) prepare(actor, p);
@@ -313,7 +338,7 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
         }
         // A new look needs a new base NPC, so the stand-in is rebuilt (rare: joins, barber).
         const std::uint32_t lookRev = view.look ? view.look->revision : 0;
-        if (customBase_ && syncLooks_ && lookRev != p.lookRevision) {
+        if ((customBase_ || standinPlugin_) && syncLooks_ && lookRev != p.lookRevision) {
             REX::INFO("co-op: look for avatar {} changed, rebuilding its stand-in", s.id);
             remove(p);
             p.handle = {};
@@ -342,7 +367,11 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
         }
         move(actor, p, s);
         animate(actor, p, s);
-        if (syncGear_ && view.gear && view.gear->revision != p.gearRevision) {
+        // Gear goes on only once the body has loaded and settled for two seconds: equipping
+        // onto a stand-in whose 3D is still being built is the prime suspect in the gear crash.
+        if (actor->Get3D()) ++p.readyTicks;
+        else p.readyTicks = 0;
+        if (syncGear_ && p.readyTicks >= 2 * kTickRate && view.gear && view.gear->revision != p.gearRevision) {
             applyGear(p, *view.gear);
             p.gearRevision = view.gear->revision;
         }
@@ -508,16 +537,37 @@ void Puppets::applyGear(Puppet& p, const Equipment& gear) {
         if (has(p.wornItems, item)) continue;
         // Older senders may still list the Pip-Boy or non-playable items: skip them here too.
         auto* itemForm = RE::TESForm::GetFormByID(item.form);
+        const auto* armor = itemForm ? itemForm->As<RE::TESObjectARMO>() : nullptr;
+        const std::string_view name = itemForm ? RE::TESFullName::GetFullName(*itemForm) : std::string_view{};
+        REX::INFO("co-op: gear {:08X} \"{}\" {} slots {:08X}, {} mods", item.form, name,
+                  armor ? "armor" : (itemForm && itemForm->GetFormType() == RE::ENUM_FORM_ID::kWEAP ? "weapon" : "other"),
+                  armor ? armor->bipedModelData.bipedObjectSlots : 0u, item.mods.size());
         if (!looks::canWearOnStandIn(itemForm)) {
             REX::INFO("co-op: skipping gear {:08X} (Pip-Boy, non-playable or unknown)", item.form);
             continue;
         }
+        if (!armor && !syncWeapons_) {
+            REX::INFO("co-op: skipping weapon {:08X} (sync_weapons = 0)", item.form);
+            continue;
+        }
+        if (std::ranges::find(gearSkip_, item.form) != gearSkip_.end()) {
+            REX::INFO("co-op: skipping gear {:08X} (gear_skip)", item.form);
+            continue;
+        }
+        if (gearLimit_ > 0 && added >= gearLimit_) {
+            REX::INFO("co-op: skipping gear {:08X} (gear_limit {})", item.form, gearLimit_);
+            continue;
+        }
         ++added;
         const auto form = item.form;
-        p.jobs.push_back({std::format("AddItem {:08X}", form), [form](RE::Actor* a, CallbackPtr cb) {
-            return callWithItem(a, "AddItem", cb, form, 1, true);  // (Form, aiCount, abSilent)
-        }});
-        if (syncMods_)
+        const bool withMods = syncMods_ && !item.mods.empty();
+        // EquipItem gives the item to the actor first if it doesn't have one, so a separate
+        // AddItem is only needed when mods must be attached to the item before it goes on.
+        if (withMods)
+            p.jobs.push_back({std::format("AddItem {:08X}", form), [form](RE::Actor* a, CallbackPtr cb) {
+                return callWithItem(a, "AddItem", cb, form, 1, true);  // (Form, aiCount, abSilent)
+            }});
+        if (withMods)
             for (const auto modId : item.mods) {
                 p.jobs.push_back({std::format("AttachModToInventoryItem {:08X} {:08X}", form, modId),
                                   [form, modId](RE::Actor* a, CallbackPtr cb) {
@@ -537,6 +587,10 @@ void Puppets::applyGear(Puppet& p, const Equipment& gear) {
 
 void Puppets::pumpJobs(NetId id, Puppet& p) {
     if (p.jobRunning) return;
+    if (p.jobGap > 0) {  // one call at a time, half a second apart, so each one's effect lands alone
+        --p.jobGap;
+        return;
+    }
     auto ref = p.handle.get();
     auto* actor = ref ? ref->As<RE::Actor>() : nullptr;
     while (actor && !p.jobs.empty()) {
@@ -546,6 +600,7 @@ void Puppets::pumpJobs(NetId id, Puppet& p) {
         REX::INFO("co-op: step: {} on avatar {}'s stand-in ({} left)", job.what, id, p.jobs.size());
         if (job.run(actor, cb)) {
             p.jobRunning = true;
+            p.jobGap = kTickRate / 2;
             return;
         }
         // Not dispatched (unknown form, missing handle): skip it and try the next.
@@ -556,7 +611,8 @@ void Puppets::onJobDone(NetId id, std::uint32_t generation) {
     auto it = puppets_.find(id);
     if (it == puppets_.end() || it->second.generation != generation) return;
     it->second.jobRunning = false;
-    pumpJobs(id, it->second);
+    REX::INFO("co-op: step: call done on avatar {}'s stand-in", id);
+    // The next call waits out the gap in the next ticks.
 }
 
 void Puppets::onPathDone(NetId id, std::uint32_t generation) {

@@ -55,8 +55,16 @@ Settings loadSettings(const std::string& path) {
         else if (key == "sync_looks") s.syncLooks = toBool(val);
         else if (key == "look_parts") s.lookParts = splitList(val);
         else if (key == "standin_template") s.standinTemplate = val;
+        else if (key == "standin_plugin") s.standinPlugin = toBool(val);
         else if (key == "sync_gear") s.syncGear = toBool(val);
         else if (key == "sync_mods") s.syncMods = toBool(val);
+        else if (key == "sync_weapons") s.syncWeapons = toBool(val);
+        else if (key == "gear_limit") s.gearLimit = std::stoi(val);
+        else if (key == "gear_skip") {
+            s.gearSkip.clear();
+            for (const auto& id : splitList(val))
+                if (!id.empty()) s.gearSkip.push_back(static_cast<std::uint32_t>(std::stoul(id, nullptr, 16)));
+        }
         else if (key == "overlay") s.overlay = toBool(val);
         else if (key == "menu_key") s.menuKey = static_cast<int>(std::stoul(val, nullptr, 16));
         else if (key == "party_frames") s.partyFrames = toBool(val);

@@ -19,6 +19,10 @@ Equipment readEquipment(RE::Actor* actor);
 // flag 0x4 marks non-playable armor) and weapons, never the Pip-Boy.
 bool canWearOnStandIn(const RE::TESForm* item);
 
+// Writes another player's face and body onto a base NPC: sex, race, head parts, hair
+// colours, body shape, face morphs and bones (each part can be left out for testing).
+void applyLook(RE::TESNPC* npc, const Appearance& look, const std::vector<std::string>& parts);
+
 RE::TESNPC* makeStandInBase(RE::TESNPC* tmpl, const Appearance* look, const std::vector<std::string>& parts);
 
 }  // namespace wp::plugin::looks
