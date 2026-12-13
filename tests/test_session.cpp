@@ -1,0 +1,171 @@
+#include <doctest/doctest.h>
+
+#include "wp/session.h"
+
+using namespace wp;
+
+namespace {
+
+SessionConfig cfg(const std::string& name, std::uint64_t hash = 7) {
+    SessionConfig c;
+    c.playerName = name;
+    c.loadOrderHash = hash;
+    return c;
+}
+
+struct World {
+    std::shared_ptr<LoopbackHub> hub = makeLoopbackHub();
+    std::unique_ptr<ITransport> hostNet = makeLoopbackTransport(hub);
+    HostSession host{*hostNet, cfg("Host")};
+    std::vector<std::unique_ptr<ITransport>> nets;
+    std::vector<std::unique_ptr<ClientSession>> guests;
+    Tick now = 0;
+
+    World() { REQUIRE(host.start(27015)); }
+
+    ClientSession& addGuest(const std::string& name, std::uint64_t hash = 7, SessionCallbacks cb = {}) {
+        nets.push_back(makeLoopbackTransport(hub));
+        guests.push_back(std::make_unique<ClientSession>(*nets.back(), cfg(name, hash), std::move(cb)));
+        guests.back()->join("host");
+        pump();
+        return *guests.back();
+    }
+
+    void pump(int ticks = 3) {
+        for (int i = 0; i < ticks; ++i) {
+            ++now;
+            host.update(now);
+            for (auto& g : guests) g->update(now);
+        }
+    }
+};
+
+}  // namespace
+
+TEST_CASE("guests join, get slots 1..3, and a fifth player is turned away") {
+    World w;
+    auto& a = w.addGuest("A");
+    auto& b = w.addGuest("B");
+    auto& c = w.addGuest("C");
+    CHECK(a.state() == ClientSession::State::InSession);
+    CHECK(a.playerId() == 1);
+    CHECK(b.playerId() == 2);
+    CHECK(c.playerId() == 3);
+    CHECK(w.host.players().size() == 4);
+    CHECK(a.players().size() == 4);  // A learned about B and C as they joined
+
+    RejectReason why{};
+    SessionCallbacks cb;
+    cb.onRejected = [&](const Reject& r) { why = r.reason; };
+    auto& d = w.addGuest("D", 7, cb);
+    CHECK(d.state() == ClientSession::State::Rejected);
+    CHECK((why == RejectReason::SessionFull));
+}
+
+TEST_CASE("a different load order is rejected with a reason") {
+    World w;
+    RejectReason why{};
+    SessionCallbacks cb;
+    cb.onRejected = [&](const Reject& r) { why = r.reason; };
+    auto& g = w.addGuest("Modded", 999, cb);
+    CHECK(g.state() == ClientSession::State::Rejected);
+    CHECK((why == RejectReason::LoadOrderMismatch));
+}
+
+TEST_CASE("avatar snapshots reach other guests and the host") {
+    World w;
+    auto& a = w.addGuest("A");
+    auto& b = w.addGuest("B");
+    ActorState s;
+    s.id = a.avatar();
+    s.tick = w.now;
+    s.pos = {100, 200, 300};
+    CHECK(a.publish(s));
+    w.pump();
+    auto seen = b.sampleRemote(a.avatar(), s.tick);
+    REQUIRE(seen);
+    CHECK(seen->pos.y == doctest::Approx(200));
+}
+
+TEST_CASE("a guest cannot move an actor it does not own") {
+    World w;
+    auto& a = w.addGuest("A");
+    ActorState fake;
+    fake.id = a.avatar();
+    // A modified client: raw transport, valid handshake, then a forged snapshot.
+    auto raw = makeLoopbackTransport(w.hub);
+    ConnId c = raw->connect("host");
+    raw->send(c, encode(Hello{kProtocolVersion, "1.11.240", "0.1.0", 7, "Cheater"}), Channel::Reliable);
+    w.pump();
+    raw->send(c, encode(ActorSnapshot{fake}), Channel::Unreliable);
+    w.pump();
+    CHECK(w.host.droppedSnapshots() == 1);
+    // And the honest client API refuses locally.
+    auto& b = w.addGuest("B");
+    CHECK_FALSE(b.publish(fake));
+}
+
+TEST_CASE("two guests grab the same item: first request wins") {
+    World w;
+    std::vector<InteractResult> results;
+    SessionCallbacks cb;
+    cb.onInteractResult = [&](const InteractResult& r) { results.push_back(r); };
+    auto& a = w.addGuest("A", 7, cb);
+    auto& b = w.addGuest("B", 7, cb);
+    InteractRequest req;
+    req.refForm = 0x0002C5A1;
+    req.action = InteractAction::PickUp;
+    a.requestInteract(req);
+    b.requestInteract(req);
+    w.pump();
+    // Each guest sees both results (they are broadcast): 4 total, exactly 1 winner.
+    int winners = 0;
+    for (auto& r : results) winners += r.accepted ? 1 : 0;
+    CHECK(results.size() == 4);
+    CHECK(winners == 2);  // the same winning result, seen by both guests
+    for (auto& r : results)
+        if (r.accepted) CHECK(r.by == a.playerId());
+}
+
+TEST_CASE("NPC ownership handoff and return on disconnect") {
+    World w;
+    auto& a = w.addGuest("A");
+    NetId raider = w.host.spawnNpc(0x0001A4F2);
+    CHECK(w.host.transferOwnership(raider, a.playerId()));
+    w.pump();
+    CHECK(a.registry().isOwner(raider, a.playerId()));
+    ActorState s;
+    s.id = raider;
+    CHECK(a.publish(s));
+
+    a.leave();
+    w.pump();
+    CHECK(w.host.registry().isOwner(raider, kHostPlayer));
+    CHECK(w.host.players().size() == 1);
+}
+
+TEST_CASE("hits are delivered to the target's owner") {
+    World w;
+    std::vector<HitEvent> aHits;
+    SessionCallbacks cb;
+    cb.onHit = [&](const HitEvent& h) { aHits.push_back(h); };
+    auto& a = w.addGuest("A", 7, cb);
+    auto& b = w.addGuest("B");
+    HitEvent hit{b.avatar(), a.avatar(), 0x0000DF42, 2, 25.0f};
+    b.sendHit(hit);
+    // Spoofed: B claims A's avatar shot A. Host drops it.
+    b.sendHit(HitEvent{a.avatar(), a.avatar(), 0, 0, 999.0f});
+    w.pump();
+    REQUIRE(aHits.size() == 1);
+    CHECK(aHits[0].damage == doctest::Approx(25.0f));
+}
+
+TEST_CASE("a guest whose connection vanishes is removed") {
+    World w;
+    auto& a = w.addGuest("A");
+    (void)a;
+    w.guests.clear();  // guest stops updating, without saying goodbye...
+    w.nets.clear();    // ...and its connection vanishes
+    w.pump(5);
+    CHECK(w.host.players().size() == 1);
+}

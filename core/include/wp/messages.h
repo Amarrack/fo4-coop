@@ -1,0 +1,135 @@
+#pragma once
+// Wire protocol. Every packet = 1 byte MsgType + the message body, bit-packed.
+// Bump kProtocolVersion whenever any layout here changes.
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+#include "wp/types.h"
+
+namespace wp {
+
+inline constexpr std::uint16_t kProtocolVersion = 1;
+
+enum class MsgType : std::uint8_t {
+    Hello = 1,
+    Welcome,
+    Reject,
+    PlayerJoined,
+    PlayerLeft,
+    Heartbeat,
+    ActorSnapshot,
+    OwnershipChange,
+    InteractRequest,
+    InteractResult,
+    HitEvent,
+    Chat,
+};
+
+enum class RejectReason : std::uint8_t {
+    ProtocolMismatch = 1,
+    GameVersionMismatch,
+    ModVersionMismatch,
+    LoadOrderMismatch,
+    SessionFull,
+    Banned,
+    Malformed,
+};
+
+enum class InteractAction : std::uint8_t {
+    OpenDoor = 1,
+    CloseDoor,
+    Unlock,
+    TakeFromContainer,
+    PickUp,
+    ActivateTerminal,
+};
+
+// Guest -> host, first message on a new connection.
+struct Hello {
+    std::uint16_t protocol = kProtocolVersion;
+    std::string   gameVersion;     // e.g. "1.11.240"
+    std::string   modVersion;      // e.g. "0.1.0"
+    std::uint64_t loadOrderHash = 0;
+    std::string   name;
+};
+
+struct PlayerInfo {
+    PlayerId    id = kNoPlayer;
+    std::string name;
+};
+
+// Host -> guest, accepted.
+struct Welcome {
+    PlayerId                yourId = kNoPlayer;
+    NetId                   yourAvatar = kInvalidNetId;
+    Tick                    hostTick = 0;
+    std::vector<PlayerInfo> players;  // everyone already in the session
+};
+
+struct Reject {
+    RejectReason reason = RejectReason::Malformed;
+    std::string  detail;
+};
+
+struct PlayerJoined { PlayerInfo player; NetId avatar = kInvalidNetId; };
+struct PlayerLeft   { PlayerId id = kNoPlayer; };
+struct Heartbeat    { Tick tick = 0; };
+
+// Movement state of one actor, sent by its owner (unreliable channel).
+struct ActorSnapshot { ActorState state; };
+
+// Host -> all: `id` is now simulated by `owner`.
+struct OwnershipChange {
+    NetId    id = kInvalidNetId;
+    PlayerId owner = kNoPlayer;
+};
+
+// Guest -> host: please do `action` on world reference `refForm`.
+// Runtime-created references (FF-prefixed FormIDs) differ per machine and need
+// host-assigned NetIds instead: Phase 1 work, not handled yet.
+struct InteractRequest {
+    std::uint16_t  requestId = 0;
+    std::uint32_t  refForm = 0;    // world reference FormID (same on every machine with the same load order)
+    InteractAction action = InteractAction::OpenDoor;
+    std::uint32_t  itemForm = 0;   // for TakeFromContainer
+    std::uint16_t  count = 0;
+};
+
+// Host -> all: outcome. Only the requester cares about requestId.
+struct InteractResult {
+    std::uint16_t  requestId = 0;
+    std::uint32_t  refForm = 0;
+    InteractAction action = InteractAction::OpenDoor;
+    PlayerId       by = kNoPlayer;
+    bool           accepted = false;
+};
+
+// Attacker -> target's owner (via host): a hit to validate and apply.
+struct HitEvent {
+    NetId         attacker = kInvalidNetId;
+    NetId         target = kInvalidNetId;
+    std::uint32_t weaponForm = 0;
+    std::uint8_t  limb = 0;
+    float         damage = 0;
+};
+
+struct Chat {
+    PlayerId    from = kNoPlayer;
+    std::string text;
+};
+
+using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat,
+                             ActorSnapshot, OwnershipChange, InteractRequest, InteractResult,
+                             HitEvent, Chat>;
+
+std::vector<std::uint8_t> encode(const Message& msg);
+// Returns nullopt for unknown types, truncated or malformed packets.
+std::optional<Message> decode(const std::vector<std::uint8_t>& bytes);
+
+// Whether a message must arrive (reliable, ordered) or may be dropped.
+bool isReliable(const Message& msg);
+
+}  // namespace wp

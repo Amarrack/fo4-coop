@@ -1,0 +1,10 @@
+add_executable(wp_tests
+  test_main.cpp
+  test_bitstream.cpp
+  test_messages.cpp
+  test_registry.cpp
+  test_interpolation.cpp
+  test_session.cpp
+  test_enet.cpp)
+target_link_libraries(wp_tests PRIVATE wp_core doctest::doctest)
+add_test(NAME wp_tests COMMAND wp_tests)
