@@ -172,7 +172,7 @@ void Puppets::configure(const Settings& s) {
     syncLooks_ = s.syncLooks;
     syncGear_ = s.syncGear;
     syncMods_ = s.syncMods;
-    moveMode_ = s.moveMode == "teleport" ? MoveMode::Teleport : MoveMode::Path;
+    moveMode_ = s.moveMode == "teleport" ? MoveMode::Teleport : s.moveMode == "path" ? MoveMode::Path : MoveMode::Follow;
     nativeSpawn_ = s.spawnMethod == "engine";
     templateFromPlayer_ = s.standinTemplate != "puppet_base";
     lookParts_ = s.lookParts;
@@ -269,6 +269,7 @@ void Puppets::prepare(RE::Actor* actor, Puppet& p) {
     fire(actor, "IgnoreFriendlyHits", true);
     fire(actor, "BlockActivation", true, true);  // no talk, trade, recruit or pickpocket prompt
     // Path mode needs the AI to walk; the stand-in's base has no packages, so it does nothing else.
+    // Follow and Path modes need the AI to walk; puppet_ai = 0 only applies to exact placement.
     if (!puppetAi_ && moveMode_ == MoveMode::Teleport) fire(actor, "EnableAI", false, false);
     if (customBase_ && syncGear_)
         p.jobs.push_back({"RemoveAllItems", [](RE::Actor* a, CallbackPtr cb) {  // start from nothing; gear follows
@@ -361,7 +362,58 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
     const RE::NiPoint3 cur = actor->GetPosition();
     const float off = dist2d(cur, s.pos);
     const bool teleported = (s.flags & ActorFlags::kTeleported) != 0;
-    if (moveMode_ == MoveMode::Path && !p.marker.get() && !p.markerFailed) {
+    const MoveMode mode = moveMode_;
+    // Walking needs the stand-in's 3D and AI to be up; asking an actor to walk before
+    // that crashed the game in testing. Until then, place it exactly.
+    const bool ready = actor->Get3D() != nullptr;
+    const bool walk = ready && mode != MoveMode::Teleport;
+
+    if (!p.loggedMove && ready) {
+        REX::INFO("co-op: step: first {} move for avatar {}",
+                  mode == MoveMode::Follow ? "follow" : mode == MoveMode::Path ? "path" : "exact", s.id);
+        p.loggedMove = true;
+    }
+    if (!walk || teleported || off > kSnapDistance) {
+        // Exact placement. Keep the game's own height unless it is far off, so the
+        // stand-in sits on the ground instead of fighting the terrain.
+        float z = cur.z;
+        if (std::abs(s.pos.z - cur.z) > kHeightSlack || teleported || off > kSnapDistance) z = s.pos.z;
+        actor->SetPosition(RE::NiPoint3(s.pos.x, s.pos.y, z), true);
+        actor->SetHeading(s.yaw);
+        p.followTicks = 1000;  // re-aim at once after a jump
+        if (!walk) return;
+    }
+    const float speed = std::sqrt(s.vel.x * s.vel.x + s.vel.y * s.vel.y);
+
+    if (mode == MoveMode::Follow) {
+        // The game keeps the stand-in at an offset from *our* character, walking or running
+        // there with its own locomotion. We re-aim that offset several times a second.
+        auto* me = RE::PlayerCharacter::GetSingleton();
+        if (!me || ++p.followTicks < 6) return;
+        p.followTicks = 0;
+        const RE::NiPoint3 mine = me->GetPosition();
+        const float myYaw = me->data.angle.z;
+        // Lead a little, so it doesn't trail behind a moving player.
+        const float tx = s.pos.x + s.vel.x * 0.2f - mine.x;
+        const float ty = s.pos.y + s.vel.y * 0.2f - mine.y;
+        // Into our local frame: heading 0 = north (+y), clockwise.
+        const float fwdX = std::sin(myYaw), fwdY = std::cos(myYaw);
+        const float ox = tx * fwdY - ty * fwdX;   // right
+        const float oy = tx * fwdX + ty * fwdY;   // forward
+        float angle = (s.yaw - myYaw) * 57.29578f;
+        while (angle > 180.f) angle -= 360.f;
+        while (angle < -180.f) angle += 360.f;
+        // Farther than catchUp from the spot: run. Within follow: stand still.
+        const float catchUp = speed > 250.f ? 40.f : 250.f;
+        // Actor.KeepOffsetFromActor(Actor arTarget, float afOffsetX, afOffsetY, afOffsetZ,
+        //   afOffsetAngleX, afOffsetAngleY, afOffsetAngleZ, afCatchUpRadius, afFollowRadius)
+        fire(actor, "KeepOffsetFromActor", static_cast<RE::Actor*>(me), ox, oy, 0.0f, 0.0f, 0.0f, angle, catchUp, 15.0f);
+        p.following = true;
+        return;
+    }
+
+    // Path mode: the stand-in walks after a marker that runs slightly ahead of its player.
+    if (!p.marker.get() && !p.markerFailed) {
         auto* markerForm = RE::TESForm::GetFormByID(kXMarker);
         auto* markerBase = markerForm ? markerForm->As<RE::TESBoundObject>() : nullptr;
         REX::INFO("co-op: step: placing the path marker");
@@ -373,25 +425,11 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
         }
     }
     auto* marker = p.marker.get().get();
-    const bool path = moveMode_ == MoveMode::Path && marker;
-
-    if (!p.loggedMove && !path) {
-        REX::INFO("co-op: step: first exact placement for avatar {}", s.id);
-        p.loggedMove = true;
-    }
-    if (!path || teleported || off > kSnapDistance) {
-        // Exact placement. Keep the game's own height unless it is far off, so the
-        // stand-in sits on the ground instead of fighting the terrain.
-        float z = cur.z;
-        if (std::abs(s.pos.z - cur.z) > kHeightSlack || teleported || off > kSnapDistance) z = s.pos.z;
-        actor->SetPosition(RE::NiPoint3(s.pos.x, s.pos.y, z), true);
+    if (!marker) {
+        actor->SetPosition(RE::NiPoint3(s.pos.x, s.pos.y, cur.z), true);
         actor->SetHeading(s.yaw);
-        if (!path) return;
+        return;
     }
-
-    // Path mode: the stand-in walks after a marker that runs slightly ahead of its
-    // player, so the game's own locomotion plays (walk, run, turn, stairs, ground).
-    const float speed = std::sqrt(s.vel.x * s.vel.x + s.vel.y * s.vel.y);
     // Move the marker through Papyrus (which keeps its cell right), a few times a second.
     const RE::NiPoint3 lead(s.pos.x + s.vel.x * 0.35f, s.pos.y + s.vel.y * 0.35f, s.pos.z);
     if (++p.markerTicks >= 5) {
@@ -406,14 +444,10 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
     ++p.pathTicks;
     const bool moving = speed > 20.f || off > kArriveDistance;
     if (moving && (!p.pathRunning || p.pathTicks > 5 * kTickRate)) {
-        // ObjectReference/Actor.PathToReference(ObjectReference aTarget, float afWalkRunPercent)
+        // Actor.PathToReference(ObjectReference aTarget, float afWalkRunPercent)
         float walkRun = std::clamp((speed - 100.f) / 250.f, 0.f, 1.f);
         if (off > 300.f) walkRun = 1.f;  // catch up
         CallbackPtr cb{new DoneCallback(s.id, p.generation, DoneCallback::Kind::Path)};
-        if (!p.loggedMove) {
-            REX::INFO("co-op: step: first PathToReference for avatar {}", s.id);
-            p.loggedMove = true;
-        }
         if (callOn(actor, "PathToReference", cb, marker, walkRun)) {
             p.pathRunning = true;
             p.pathTicks = 0;
@@ -427,7 +461,7 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
 // stand-in is placed exactly (in Path mode its own movement drives Speed and Direction).
 void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
     if (animSync_) {
-        if (moveMode_ == MoveMode::Teleport) {
+        if (moveMode_ == MoveMode::Teleport || !actor->Get3D()) {
             const auto floats = std::min<std::size_t>(s.animCount, animFloats_.size());
             for (std::size_t i = 0; i < floats; ++i) actor->SetGraphVariableFloat(animFloats_[i], s.anim[i]);
         }
@@ -472,6 +506,12 @@ void Puppets::applyGear(Puppet& p, const Equipment& gear) {
     }
     for (const auto& item : gear.items) {
         if (has(p.wornItems, item)) continue;
+        // Older senders may still list the Pip-Boy or non-playable items: skip them here too.
+        auto* itemForm = RE::TESForm::GetFormByID(item.form);
+        if (!looks::canWearOnStandIn(itemForm)) {
+            REX::INFO("co-op: skipping gear {:08X} (Pip-Boy, non-playable or unknown)", item.form);
+            continue;
+        }
         ++added;
         const auto form = item.form;
         p.jobs.push_back({std::format("AddItem {:08X}", form), [form](RE::Actor* a, CallbackPtr cb) {
@@ -528,6 +568,8 @@ void Puppets::onPathDone(NetId id, std::uint32_t generation) {
 void Puppets::remove(Puppet& p) {
     ++p.generation;  // ignore callbacks for the old one
     if (auto ref = p.handle.get()) {
+        if (p.following) fire(ref.get(), "ClearKeepOffsetFromActor");
+        p.following = false;
         fire(ref.get(), "Disable");
         fire(ref.get(), "Delete");
     }

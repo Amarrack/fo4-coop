@@ -5,6 +5,8 @@
 namespace wp::plugin::looks {
 namespace {
 
+constexpr std::uint32_t kPipBoy = 0x00021B3B;
+
 std::uint32_t idOf(const RE::TESForm* f) { return f ? f->GetFormID() : 0; }
 
 template <class T>
@@ -25,6 +27,12 @@ T* gameNew(Args&&... args) {
 std::uint32_t g_nextFormID = 0xFFF00000;
 
 }  // namespace
+
+bool canWearOnStandIn(const RE::TESForm* item) {
+    if (!item || item->GetFormID() == kPipBoy) return false;
+    if (item->GetFormType() == RE::ENUM_FORM_ID::kARMO) return (item->GetFormFlags() & 0x4) == 0;
+    return item->GetFormType() == RE::ENUM_FORM_ID::kWEAP;
+}
 
 Appearance readAppearance(RE::PlayerCharacter* player) {
     Appearance a;
@@ -73,6 +81,8 @@ Equipment readEquipment(RE::Actor* actor) {
         if (!obj) continue;
         const auto type = obj->GetFormType();
         if (type != RE::ENUM_FORM_ID::kARMO && type != RE::ENUM_FORM_ID::kWEAP) continue;
+        // Not the Pip-Boy or other non-playable items: equipping those on an NPC is unsafe.
+        if (!canWearOnStandIn(obj)) continue;
         for (auto* stack = item.stackData.get(); stack; stack = stack->nextStack.get()) {
             if (!stack->IsEquipped()) continue;
             EquippedItem eq;

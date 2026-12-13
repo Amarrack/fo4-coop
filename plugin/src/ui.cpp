@@ -130,7 +130,9 @@ void drawCoopWindow(const CoopStatus& st, float scale) {
         int mode = static_cast<int>(Puppets::get().moveMode());
         ImGui::TextUnformatted("Stand-in movement:");
         ImGui::SameLine();
-        bool changed = ImGui::RadioButton("Walk (animated)", &mode, static_cast<int>(MoveMode::Path));
+        bool changed = ImGui::RadioButton("Follow (animated)", &mode, static_cast<int>(MoveMode::Follow));
+        ImGui::SameLine();
+        changed |= ImGui::RadioButton("Path", &mode, static_cast<int>(MoveMode::Path));
         ImGui::SameLine();
         changed |= ImGui::RadioButton("Exact (slides)", &mode, static_cast<int>(MoveMode::Teleport));
         if (changed) Puppets::get().setMoveMode(static_cast<MoveMode>(mode));

@@ -19,7 +19,7 @@ struct Settings {
     std::vector<std::string> animFloats = {"Speed", "Direction"};  // at most 6 sent
     std::vector<std::string> animBools;                            // at most 16 sent
     bool                     puppetAi = true;  // false: EnableAI(false) on stand-ins (teleport mode only)
-    std::string              moveMode = "path";   // path | teleport
+    std::string              moveMode = "follow";   // follow | path | teleport
     std::string              spawnMethod = "papyrus";  // papyrus (PlaceActorAtMe) | engine
     bool                     puppetCustomBase = false;  // experimental: own NPC-free base per stand-in
     // What the custom base is copied from: player (your own base: a complete,
@@ -30,7 +30,7 @@ struct Settings {
     // sex, race, headparts, colors, body, morphs, bones (or all).
     std::vector<std::string> lookParts = {"all"};
     bool                     syncGear = true;     // equipped armor, clothes and weapons
-    bool                     syncMods = true;     // and the mods attached to them
+    bool                     syncMods = false;    // experimental: and the mods attached to them
 
     // In-game UI (drawn with Dear ImGui over the game).
     bool          overlay = true;       // Co-op window and party frames

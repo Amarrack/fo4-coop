@@ -24,8 +24,9 @@ struct RemoteView {
 };
 
 enum class MoveMode : int {
-    Path = 0,      // the stand-in walks to where its player is (real animations)
+    Path = 0,      // walks after a marker (crashed in testing before its 3D loaded; guarded now)
     Teleport = 1,  // placed exactly every frame (precise, but it slides)
+    Follow = 2,    // the game keeps it at an offset from our character, walking or running there
 };
 
 class Puppets {
@@ -59,6 +60,8 @@ private:
         bool markerFailed = false;
         int  aliveTicks = 0;
         int  markerTicks = 0;
+        int  followTicks = 1000;
+        bool following = false;
         bool loggedMove = false;
         RE::NiPoint3 markerPos{};
         bool checked3D = false;
@@ -90,7 +93,7 @@ private:
 
     std::uint32_t baseForm_ = 0x00020593;  // generic settler: the template for stand-ins
     std::unordered_map<NetId, Puppet> puppets_;
-    std::atomic<MoveMode> moveMode_ = MoveMode::Path;
+    std::atomic<MoveMode> moveMode_ = MoveMode::Follow;
     bool animSync_ = true;
     bool puppetAi_ = true;
     bool customBase_ = true;

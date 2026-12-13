@@ -15,6 +15,10 @@ Equipment readEquipment(RE::Actor* actor);
 // A private copy of `tmpl` for one stand-in: no AI packages, voice, outfit or
 // templates, so it never acts or talks like an NPC. If `look` is given, the copy
 // gets that face and body. Returns nullptr if the game refused to make the form.
+// Whether another player's item may be put on a stand-in: armor that is playable (record
+// flag 0x4 marks non-playable armor) and weapons, never the Pip-Boy.
+bool canWearOnStandIn(const RE::TESForm* item);
+
 RE::TESNPC* makeStandInBase(RE::TESNPC* tmpl, const Appearance* look, const std::vector<std::string>& parts);
 
 }  // namespace wp::plugin::looks
