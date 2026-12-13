@@ -277,17 +277,6 @@ void Puppets::spawn(NetId id, const RemoteView& view) {
     if (view.state.pos.x != 0.f || view.state.pos.y != 0.f) pos = RE::NiPoint3(view.state.pos.x, view.state.pos.y, view.state.pos.z);
     else pos.x += 100.f;
 
-    REX::INFO("co-op: spawning stand-in for avatar {} from base {:08X} ({}), attempt {}", id, base->GetFormID(),
-              nativeSpawn_ ? "engine" : "PlaceActorAtMe", p.attempts);
-    if (nativeSpawn_) {
-        if (auto handle = placeNative(base, pos, view.state.yaw); handle.get()) {
-            onSpawned(id, gen, handle.get().get());
-            return;
-        }
-        REX::WARN("co-op: engine placement failed; trying PlaceActorAtMe");
-    }
-    // Papyrus PlaceActorAtMe(ActorBase, int aiLevelMod, EncounterZone akZone).
-    CallbackPtr cb{new SpawnCallback(id, gen)};
     // Our own records (from the ESL or made at runtime) have no face file from the
     // Creation Kit; as face presets, the game builds their head itself.
     const bool ours = base != tmpl && !(standinPlugin_ && standinTraits_);
@@ -296,6 +285,26 @@ void Puppets::spawn(NetId id, const RemoteView& view) {
         base->actorData.actorBaseFlags.set(RE::ACTOR_BASE_DATA::Flag::kIsChargenFacePreset);
     }
     REX::INFO("co-op: base {}", looks::describeBase(base));
+    // Papyrus can't take our own records as an argument: the game crashed packing them
+    // for PlaceActorAtMe (crash report, 72f7e64). They are always placed by the engine.
+    const bool ownRecord = base != tmpl;  // from the ESL (either set) or made at runtime
+    const bool engine = nativeSpawn_ || ownRecord;
+    REX::INFO("co-op: spawning stand-in for avatar {} from base {:08X} ({}), attempt {}", id, base->GetFormID(),
+              engine ? "engine" : "PlaceActorAtMe", p.attempts);
+    if (engine) {
+        REX::INFO("co-op: step: CreateReferenceAtLocation({:08X})", base->GetFormID());
+        if (auto handle = placeNative(base, pos, view.state.yaw); handle.get()) {
+            onSpawned(id, gen, handle.get().get());
+            return;
+        }
+        if (ownRecord) {
+            REX::WARN("co-op: engine placement of {:08X} failed; retrying later", base->GetFormID());
+            return;
+        }
+        REX::WARN("co-op: engine placement failed; trying PlaceActorAtMe");
+    }
+    // Papyrus PlaceActorAtMe(ActorBase, int aiLevelMod, EncounterZone akZone).
+    CallbackPtr cb{new SpawnCallback(id, gen)};
     REX::INFO("co-op: step: PlaceActorAtMe({:08X})", base->GetFormID());
     if (callOn(player, "PlaceActorAtMe", cb, base, 4, static_cast<RE::BGSEncounterZone*>(nullptr))) p.pending = true;
 }
