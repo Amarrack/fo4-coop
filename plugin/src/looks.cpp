@@ -99,6 +99,13 @@ RE::TESNPC* makeStandInBase(RE::TESNPC* tmpl, const Appearance* look) {
         return nullptr;
     }
     npc->Copy(tmpl);
+    REX::INFO("co-op: copied {:08X}: race {:08X}, skin {:08X}, height {:.2f}, {} head parts", tmpl->GetFormID(),
+              idOf(npc->formRace), idOf(npc->formSkin), npc->height, static_cast<int>(npc->numHeadParts));
+    if (!npc->formRace) {
+        REX::WARN("co-op: copying the template base failed (no race); using the template itself");
+        return nullptr;
+    }
+    if (!(npc->height > 0.5f && npc->height < 2.0f)) npc->height = 1.0f;
 
     // Never an NPC: no packages, no voice (so no greetings or chatter), no outfit,
     // no templates (which would replace the face), nothing to give or steal.
@@ -135,7 +142,8 @@ RE::TESNPC* makeStandInBase(RE::TESNPC* tmpl, const Appearance* look) {
         head->faceDetails = formAs<RE::BGSTextureSet>(look->faceDetails);
         npc->headRelatedData = head;
         npc->morphWeight = RE::NiPoint3(look->morphWeight[0], look->morphWeight[1], look->morphWeight[2]);
-        npc->height = look->height;
+        // The player's base may not carry a usable height (0 would shrink the stand-in to nothing).
+        if (look->height > 0.5f && look->height < 2.0f) npc->height = look->height;
 
         auto* regions = new RE::BSTArray<float>();
         for (float v : look->regionSliders) regions->push_back(v);

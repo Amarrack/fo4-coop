@@ -50,6 +50,7 @@ Settings loadSettings(const std::string& path) {
         else if (key == "anim_bools") s.animBools = splitList(val);
         else if (key == "puppet_ai") s.puppetAi = toBool(val);
         else if (key == "move_mode") s.moveMode = val;
+        else if (key == "spawn_method") s.spawnMethod = val;
         else if (key == "puppet_custom_base") s.puppetCustomBase = toBool(val);
         else if (key == "sync_looks") s.syncLooks = toBool(val);
         else if (key == "sync_gear") s.syncGear = toBool(val);

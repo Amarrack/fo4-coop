@@ -146,6 +146,7 @@ RE::ObjectRefHandle placeNative(RE::TESBoundObject* object, const RE::NiPoint3& 
     data.location = pos;
     data.direction = RE::NiPoint3(0.0f, 0.0f, yaw);
     data.object = object;
+    data.clearStillLoadingFlag = true;
     if (cell->IsInterior()) data.interior = cell;
     else data.world = cell->worldSpace;
     return dh->CreateReferenceAtLocation(data);
@@ -171,6 +172,7 @@ void Puppets::configure(const Settings& s) {
     syncLooks_ = s.syncLooks;
     syncGear_ = s.syncGear;
     moveMode_ = s.moveMode == "teleport" ? MoveMode::Teleport : MoveMode::Path;
+    nativeSpawn_ = s.spawnMethod == "engine";
     animFloats_.clear();
     animBools_.clear();
     for (const auto& n : s.animFloats)
@@ -208,13 +210,16 @@ void Puppets::spawn(NetId id, const RemoteView& view) {
     if (view.state.pos.x != 0.f || view.state.pos.y != 0.f) pos = RE::NiPoint3(view.state.pos.x, view.state.pos.y, view.state.pos.z);
     else pos.x += 100.f;
 
-    REX::INFO("co-op: spawning stand-in for avatar {} from base {:08X}, attempt {}", id, base->GetFormID(), p.attempts);
-    if (auto handle = placeNative(base, pos, view.state.yaw); handle.get()) {
-        onSpawned(id, gen, handle.get().get());
-        return;
+    REX::INFO("co-op: spawning stand-in for avatar {} from base {:08X} ({}), attempt {}", id, base->GetFormID(),
+              nativeSpawn_ ? "engine" : "PlaceActorAtMe", p.attempts);
+    if (nativeSpawn_) {
+        if (auto handle = placeNative(base, pos, view.state.yaw); handle.get()) {
+            onSpawned(id, gen, handle.get().get());
+            return;
+        }
+        REX::WARN("co-op: engine placement failed; trying PlaceActorAtMe");
     }
-    // Fallback: Papyrus PlaceActorAtMe(ActorBase, int aiLevelMod, EncounterZone akZone).
-    REX::WARN("co-op: native placement failed; trying PlaceActorAtMe");
+    // Papyrus PlaceActorAtMe(ActorBase, int aiLevelMod, EncounterZone akZone).
     CallbackPtr cb{new SpawnCallback(id, gen)};
     if (callOn(player, "PlaceActorAtMe", cb, base, 4, static_cast<RE::BGSEncounterZone*>(nullptr))) p.pending = true;
 }
@@ -235,6 +240,8 @@ void Puppets::onSpawned(NetId id, std::uint32_t generation, RE::TESObjectREFR* r
         return;  // retried after the cooldown
     }
     p.handle = ref->GetHandle();
+    p.aliveTicks = 0;
+    p.checked3D = false;
     p.appliedName.clear();
     p.gearRevision = 0;
     p.wornItems.clear();
@@ -302,6 +309,20 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
             p.attempts = 0;
             spawn(s.id, view);
             continue;
+        }
+        // Three seconds in, say whether the stand-in has a body to draw; if not, reload it once.
+        if (!p.checked3D && ++p.aliveTicks >= 3 * kTickRate) {
+            p.checked3D = true;
+            auto* obj = actor->Get3D();
+            const auto* npc = actor->GetNPC();
+            REX::INFO("co-op: stand-in {:08X} 3D {}, culled {}, scale {:.2f}, base height {:.2f}, disabled {}",
+                      actor->GetFormID(), obj ? "loaded" : "MISSING", obj && obj->GetAppCulled(),
+                      obj ? obj->GetWorldTransform().scale : 0.f, npc ? npc->height : 0.f, actor->IsDisabled());
+            if (!obj) {
+                REX::WARN("co-op: stand-in has no 3D; disabling and enabling it to reload");
+                p.jobs.push_front([](RE::Actor* a, CallbackPtr cb) { return callOn(a, "Enable", cb, false); });
+                p.jobs.push_front([](RE::Actor* a, CallbackPtr cb) { return callOn(a, "Disable", cb, false); });
+            }
         }
         if (p.appliedName != p.name) {
             setDisplayName(actor, p.name);

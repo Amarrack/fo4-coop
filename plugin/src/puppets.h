@@ -54,6 +54,8 @@ private:
         RE::ObjectRefHandle handle;
         RE::ObjectRefHandle marker;      // where Path mode walks to
         bool markerFailed = false;
+        int  aliveTicks = 0;
+        bool checked3D = false;
         RE::TESNPC*   base = nullptr;    // this stand-in's own base NPC
         std::uint32_t generation = 0;    // bumps on every respawn; stale callbacks are ignored
         bool pending = false;
@@ -86,6 +88,7 @@ private:
     bool animSync_ = true;
     bool puppetAi_ = true;
     bool customBase_ = true;
+    bool nativeSpawn_ = false;
     bool syncLooks_ = true;
     bool syncGear_ = true;
     std::vector<RE::BSFixedString> animFloats_;
