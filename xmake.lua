@@ -12,6 +12,7 @@ add_rules("mode.debug", "mode.releasedbg")
 add_rules("plugin.vsxmake.autoupdate")
 
 add_requires("enet")
+add_requires("imgui v1.91.9", { configs = { dx11 = true, win32 = true } })
 
 target("wp_core")
     set_kind("static")
@@ -27,7 +28,8 @@ target("WastelandParty")
         description = "2-4 player co-op for Fallout 4"
     })
     add_deps("wp_core")
-    add_packages("enet")
+    add_packages("enet", "imgui")
+    add_syslinks("d3d11", "dxgi", "user32")
     add_files("plugin/src/**.cpp")
     add_headerfiles("plugin/src/**.h")
     add_includedirs("plugin/src")

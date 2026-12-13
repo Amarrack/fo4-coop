@@ -64,6 +64,8 @@ public:
     NetId avatar() const { return avatar_; }
     const EntityRegistry& registry() const { return registry_; }
     std::vector<PlayerInfo> players() const;
+    // The host's difficulty, sent to every guest that joins from now on.
+    void setDifficulty(std::uint8_t d) { cfg_.difficulty = d; }
     std::size_t droppedSnapshots() const { return droppedSnapshots_; }
     // Smoothed state of an actor owned by a guest.
     std::optional<ActorState> sampleRemote(NetId id, double renderTick) const;

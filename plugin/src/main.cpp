@@ -1,20 +1,28 @@
 // WastelandParty F4SE plugin entry point.
 #include "coop_service.h"
 #include "main_thread.h"
+#include "overlay.h"
 #include "settings.h"
 
 namespace {
 
+constexpr const char* kIniPath = "Data/F4SE/Plugins/WastelandParty.ini";
+
 void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
     switch (msg->type) {
-        case F4SE::MessagingInterface::kGameDataReady:
+        case F4SE::MessagingInterface::kGameDataReady: {
             REX::INFO("WastelandParty: game data ready");
+            const auto settings = wp::plugin::loadSettings(kIniPath);
+            wp::plugin::CoopService::get().configure(settings);
+            if (settings.overlay) wp::plugin::overlay::install(settings.menuKey);
             break;
+        }
         case F4SE::MessagingInterface::kPostLoadGame:
         case F4SE::MessagingInterface::kNewGame: {
-            // Phase 0: session mode comes from the INI. Phase 1: the Co-op menu.
-            const auto settings = wp::plugin::loadSettings("Data/F4SE/Plugins/WastelandParty.ini");
-            wp::plugin::CoopService::get().start(settings);
+            // The Co-op window (F6) starts sessions. mode = host/join in the INI still
+            // auto-starts one on load, for the test bot.
+            auto& coop = wp::plugin::CoopService::get();
+            if (!coop.running()) coop.start(wp::plugin::loadSettings(kIniPath));
             break;
         }
         default: break;

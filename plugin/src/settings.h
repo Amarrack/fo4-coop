@@ -19,6 +19,11 @@ struct Settings {
     std::vector<std::string> animFloats = {"Speed", "Direction"};  // at most 6 sent
     std::vector<std::string> animBools;                            // at most 16 sent
     bool                     puppetAi = true;  // false: EnableAI(false) on stand-ins
+
+    // In-game UI (drawn with Dear ImGui over the game).
+    bool          overlay = true;       // Co-op window and party frames
+    int           menuKey = 0x75;       // virtual-key code; 0x75 = F6
+    bool          partyFrames = true;
 };
 
 Settings loadSettings(const std::string& path);

@@ -185,6 +185,9 @@ void Puppets::prepare(RE::Actor* actor, Puppet& p) {
 }
 
 void Puppets::sync(const std::vector<RemoteView>& remotes) {
+    // At the main menu or on a loading screen there is no world to place stand-ins in.
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    if (!player || !player->parentCell) return;
     std::unordered_set<NetId> seen;
     for (const auto& view : remotes) {
         const auto& s = view.state;

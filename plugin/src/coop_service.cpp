@@ -2,12 +2,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <format>
-#include <chrono>
-#include <mutex>
 #include <optional>
 #include <thread>
+#include <unordered_map>
+#include <utility>
 
 #include "main_thread.h"
 #include "puppets.h"
@@ -15,23 +16,139 @@
 
 namespace wp::plugin {
 
+const char* difficultyName(std::uint8_t d) {
+    static constexpr const char* names[] = {"Very Easy", "Easy",     "Normal", "Hard",
+                                            "Very Hard", "Survival (legacy)", "Survival"};
+    return d < std::size(names) ? names[d] : "Unknown";
+}
+
 struct CoopService::Impl {
+    CoopService&      owner;
     Settings          settings;
     std::jthread      worker;
     std::mutex        mtx;
     ActorState        local;          // written by the game thread, read by the worker
     std::atomic<bool> localFresh = false;
-    // Game-thread only: the previous sample, for velocity and teleport detection.
-    std::optional<ActorState> lastLocal;
-    std::vector<RE::BSFixedString> animFloats, animBools;  // names from the INI
-    bool              animLogged = false;
-    std::uint8_t      ownDifficulty = kDifficultyNormal;  // read on the game thread at start
-    bool              difficultyChecked = false;          // worker only
+    // Read on the game thread with every sample; 255 until the player is loaded.
+    std::atomic<std::uint8_t> ownDifficulty = 255;
 
+    // Game-thread only.
+    std::optional<ActorState>      lastLocal;
+    std::vector<RE::BSFixedString> animFloats, animBools;  // names from the INI
+    bool                           animLogged = false;
+
+    // Worker only.
+    bool difficultyWarned = false;
+
+    explicit Impl(CoopService& o) : owner(o) {}
     void run(std::stop_token stop);
     void requestLocalSample(NetId avatar, Tick tick);
     void sampleAnimation(RE::PlayerCharacter* player, ActorState& s);
 };
+
+// ---------------------------------------------------------------------------------------
+// Lifecycle
+
+CoopService& CoopService::get() {
+    static CoopService s;
+    return s;
+}
+
+CoopService::~CoopService() { stop(); }
+
+void CoopService::configure(const Settings& s) {
+    std::scoped_lock lock(lifecycle_);
+    base_ = s;
+    Puppets::get().configure(s);
+}
+
+void CoopService::start(const Settings& s) {
+    if (s.mode != "host" && s.mode != "join") return;
+    stop();
+    std::scoped_lock lock(lifecycle_);
+    Puppets::get().configure(s);
+    {
+        std::scoped_lock l2(shared_);
+        status_ = {};
+        status_.mode = s.mode == "host" ? CoopStatus::Mode::Hosting : CoopStatus::Mode::Connecting;
+        outbox_.clear();
+    }
+    impl_ = std::make_unique<Impl>(*this);
+    impl_->settings = s;
+    impl_->worker = std::jthread([impl = impl_.get()](std::stop_token st) { impl->run(st); });
+    REX::INFO("co-op: started in {} mode", s.mode);
+}
+
+void CoopService::host(std::uint16_t port, const std::string& name) {
+    Settings s = settings();
+    s.mode = "host";
+    s.port = port;
+    if (!name.empty()) s.name = name.substr(0, 32);
+    start(s);
+}
+
+void CoopService::join(const std::string& address, const std::string& name) {
+    Settings s = settings();
+    s.mode = "join";
+    s.address = address;
+    if (!name.empty()) s.name = name.substr(0, 32);
+    start(s);
+}
+
+void CoopService::stop() {
+    std::unique_ptr<Impl> old;
+    {
+        std::scoped_lock lock(lifecycle_);
+        old = std::move(impl_);
+    }
+    if (!old) return;
+    old->worker.request_stop();
+    if (old->worker.joinable()) old->worker.join();
+    {
+        std::scoped_lock l2(shared_);
+        status_.mode = CoopStatus::Mode::Off;
+        status_.party.clear();
+    }
+    REX::INFO("co-op: stopped");
+}
+
+bool CoopService::running() const {
+    std::scoped_lock lock(lifecycle_);
+    return impl_ != nullptr;
+}
+
+void CoopService::sendChat(const std::string& text) {
+    if (text.empty()) return;
+    std::scoped_lock lock(shared_);
+    outbox_.push_back(text.substr(0, 200));
+}
+
+CoopStatus CoopService::status() const {
+    std::scoped_lock lock(shared_);
+    CoopStatus s = status_;
+    s.chat = chatLog_;
+    return s;
+}
+
+void CoopService::publishStatus(CoopStatus s) {
+    std::scoped_lock lock(shared_);
+    s.chat.clear();
+    status_ = std::move(s);
+}
+
+void CoopService::addChatLine(std::string line) {
+    std::scoped_lock lock(shared_);
+    chatLog_.push_back(std::move(line));
+    if (chatLog_.size() > 100) chatLog_.erase(chatLog_.begin(), chatLog_.begin() + 20);
+}
+
+std::vector<std::string> CoopService::takeOutgoingChat() {
+    std::scoped_lock lock(shared_);
+    return std::exchange(outbox_, {});
+}
+
+// ---------------------------------------------------------------------------------------
+// Game thread: reading the local player
 
 // Reads the configured behavior graph variables from the player. Names that the graph
 // lacks read as 0. The first call logs which names exist, to help pick the right ones.
@@ -58,36 +175,12 @@ void CoopService::Impl::sampleAnimation(RE::PlayerCharacter* player, ActorState&
     animLogged = true;
 }
 
-CoopService& CoopService::get() {
-    static CoopService s;
-    return s;
-}
-
-CoopService::~CoopService() { stop(); }
-
-void CoopService::start(const Settings& s) {
-    if (impl_ || s.mode == "off") return;
-    impl_ = std::make_unique<Impl>();
-    impl_->settings = s;
-    if (auto* player = RE::PlayerCharacter::GetSingleton())  // start() runs on the game thread
-        impl_->ownDifficulty = static_cast<std::uint8_t>(player->GetDifficultyLevel());
-    Puppets::get().configure(s);
-    impl_->worker = std::jthread([impl = impl_.get()](std::stop_token st) { impl->run(st); });
-    REX::INFO("co-op: started in {} mode", s.mode);
-}
-
-void CoopService::stop() {
-    if (!impl_) return;
-    impl_->worker.request_stop();
-    if (impl_->worker.joinable()) impl_->worker.join();
-    impl_.reset();
-}
-
 // Queues a read of the player's state on the game thread.
 void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
     main_thread::post([this, avatar, tick] {
         auto* player = RE::PlayerCharacter::GetSingleton();
-        if (!player) return;
+        if (!player || !player->parentCell) return;  // main menu or loading
+        ownDifficulty = static_cast<std::uint8_t>(player->GetDifficultyLevel());
         const auto p = player->GetPosition();
 
         ActorState s;
@@ -126,40 +219,57 @@ void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
     });
 }
 
-namespace {
-const char* difficultyName(std::uint8_t d) {
-    static constexpr const char* names[] = {"Very Easy", "Easy", "Normal", "Hard", "Very Hard", "Survival (legacy)", "Survival"};
-    return d < std::size(names) ? names[d] : "Unknown";
-}
-}  // namespace
+// ---------------------------------------------------------------------------------------
+// Worker thread: the session
 
 void CoopService::Impl::run(std::stop_token stop) {
     auto net = makeEnetTransport();
     SessionConfig cfg;
     cfg.playerName = settings.name;
-    cfg.difficulty = ownDifficulty;  // only used when hosting: the host's difficulty owns the session
-    // Phase 1: fill gameVersion from REL::Module and loadOrderHash from the data handler.
+    if (const auto d = ownDifficulty.load(); d != 255) cfg.difficulty = d;
+    // Later: fill gameVersion from REL::Module and loadOrderHash from the data handler.
 
+    std::unordered_map<PlayerId, std::string> names;  // for chat lines
     SessionCallbacks cb;
-    cb.onPlayerJoined = [](const PlayerInfo& p, NetId av) {
+    cb.onPlayerJoined = [this](const PlayerInfo& p, NetId av) {
         REX::INFO("co-op: {} joined as player {} (avatar {})", p.name, static_cast<int>(p.id), av);
+        owner.addChatLine(std::format("* {} joined", p.name));
     };
-    cb.onPlayerLeft = [](PlayerId id) { REX::INFO("co-op: player {} left", static_cast<int>(id)); };
-    cb.onRejected = [](const Reject& r) { REX::WARN("co-op: rejected: {} {}", toString(r.reason), r.detail); };
-    cb.onChat = [](const Chat& c) { REX::INFO("co-op chat {}: {}", static_cast<int>(c.from), c.text); };
+    cb.onPlayerLeft = [this](PlayerId id) {
+        REX::INFO("co-op: player {} left", static_cast<int>(id));
+        owner.addChatLine(std::format("* player {} left", static_cast<int>(id)));
+    };
+    std::string rejectText;
+    cb.onRejected = [&rejectText](const Reject& r) {
+        rejectText = std::format("{} {}", toString(r.reason), r.detail);
+        REX::WARN("co-op: rejected: {}", rejectText);
+    };
+    cb.onChat = [this, &names](const Chat& c) {
+        const auto it = names.find(c.from);
+        const std::string who = it != names.end() ? it->second : std::format("player {}", static_cast<int>(c.from));
+        REX::INFO("co-op chat {}: {}", who, c.text);
+        owner.addChatLine(std::format("{}: {}", who, c.text));
+    };
 
     std::optional<HostSession> host;
     std::optional<ClientSession> guest;
+    CoopStatus st;
     if (settings.mode == "host") {
         host.emplace(*net, cfg, cb);
         if (!host->start(settings.port)) {
             REX::ERROR("co-op: could not listen on UDP {}", settings.port);
+            st.mode = CoopStatus::Mode::Disconnected;
+            st.detail = std::format("Could not listen on UDP port {}. Is another game using it?", settings.port);
+            owner.publishStatus(st);
             return;
         }
     } else {
         guest.emplace(*net, cfg, cb);
         if (!guest->join(settings.address)) {
             REX::ERROR("co-op: bad address {}", settings.address);
+            st.mode = CoopStatus::Mode::Disconnected;
+            st.detail = "Bad address. Use host:port, for example 203.0.113.5:27015.";
+            owner.publishStatus(st);
             return;
         }
     }
@@ -168,26 +278,40 @@ void CoopService::Impl::run(std::stop_token stop) {
     const auto t0 = clock::now();
     const auto period = std::chrono::milliseconds(1000 / kTickRate);
     auto next = t0;
+    float localHealth = 1.0f;
+    bool localSneak = false;
     while (!stop.stop_requested()) {
         const Tick tick = static_cast<Tick>((clock::now() - t0) / period) + 1;
         const NetId avatar = host ? host->avatar() : guest->avatar();
+        const auto ownD = ownDifficulty.load();
 
-        if (host) host->update(tick);
-        else guest->update(tick);
+        if (host) {
+            if (ownD != 255) host->setDifficulty(ownD);
+            host->update(tick);
+        } else {
+            guest->update(tick);
+        }
 
-        // The host's difficulty owns the session. Phase 1 detects and warns; switching the
-        // guest's game automatically needs the engine's difficulty setter, still being located.
-        if (guest && !difficultyChecked && guest->state() == ClientSession::State::InSession) {
-            difficultyChecked = true;
+        // Names for chat lines and party frames.
+        names.clear();
+        if (host) {
+            for (const auto& p : host->players()) names[p.id] = p.name;
+        } else {
+            for (const auto& [id, n] : guest->players()) names[id] = n;
+        }
+
+        // The host's difficulty owns the session. This build detects and warns; switching
+        // the guest's game automatically needs the engine's difficulty setter.
+        if (guest && !difficultyWarned && guest->state() == ClientSession::State::InSession && ownD != 255) {
+            difficultyWarned = true;
             const auto hostD = guest->hostDifficulty();
-            REX::INFO("co-op: host difficulty {} ({}), ours {} ({})", hostD, difficultyName(hostD), ownDifficulty,
-                      difficultyName(ownDifficulty));
-            if (hostD != ownDifficulty) {
-                main_thread::post([hostD] {
-                    const auto msg = std::format("Co-op: the host plays on {}. Their difficulty applies to this session.",
-                                                 difficultyName(hostD));
-                    RE::SendHUDMessage::ShowHUDMessage(msg.c_str(), nullptr, false, true);
-                });
+            REX::INFO("co-op: host difficulty {} ({}), ours {} ({})", hostD, difficultyName(hostD), ownD,
+                      difficultyName(ownD));
+            if (hostD != ownD) {
+                const auto msg = std::format("Co-op: the host plays on {}. Their difficulty applies to this session.",
+                                             difficultyName(hostD));
+                owner.addChatLine("* " + msg);
+                main_thread::post([msg] { RE::SendHUDMessage::ShowHUDMessage(msg.c_str(), nullptr, false, true); });
             }
         }
 
@@ -197,14 +321,23 @@ void CoopService::Impl::run(std::stop_token stop) {
                 std::scoped_lock lock(mtx);
                 s = local;
             }
+            localHealth = s.health;
+            localSneak = (s.flags & ActorFlags::kSneaking) != 0;
             if (host) host->publish(s);
             else guest->publish(s);
         }
         if (avatar != kInvalidNetId) requestLocalSample(avatar, tick);
 
+        for (const auto& text : owner.takeOutgoingChat()) {
+            if (host) host->sendChat(text);
+            else guest->sendChat(text);
+            owner.addChatLine(std::format("{}: {}", settings.name, text));
+        }
+
         // Draw other players a little in the past (the delay adapts to each sender's jitter)
         // so there are always two snapshots to blend.
         std::vector<RemoteView> remotes;
+        std::unordered_map<PlayerId, ActorState> byOwner;
         const auto& reg = host ? host->registry() : guest->registry();
         for (NetId id : host ? host->remoteAvatars() : guest->remoteAvatars()) {
             auto s = host ? host->sampleRemoteNow(id, tick) : guest->sampleRemoteNow(id, tick);
@@ -212,16 +345,45 @@ void CoopService::Impl::run(std::stop_token stop) {
             s->id = id;
             std::string name;
             if (const auto* e = reg.find(id)) {
-                if (host) {
-                    for (const auto& p : host->players())
-                        if (p.id == e->owner) name = p.name;
-                } else if (auto n = guest->players().find(e->owner); n != guest->players().end()) {
-                    name = n->second;
-                }
+                if (auto n = names.find(e->owner); n != names.end()) name = n->second;
+                byOwner[e->owner] = *s;
             }
             remotes.push_back({*s, std::move(name)});
         }
         main_thread::post([remotes = std::move(remotes)] { Puppets::get().sync(remotes); });
+
+        // Status for the Co-op window and party frames.
+        st = {};
+        st.ownDifficulty = ownD;
+        if (host) {
+            st.mode = CoopStatus::Mode::Hosting;
+            st.hostDifficulty = ownD;
+        } else {
+            switch (guest->state()) {
+                case ClientSession::State::InSession: st.mode = CoopStatus::Mode::InSession; break;
+                case ClientSession::State::Rejected: st.mode = CoopStatus::Mode::Rejected; break;
+                case ClientSession::State::Disconnected: st.mode = CoopStatus::Mode::Disconnected; break;
+                default: st.mode = CoopStatus::Mode::Connecting; break;
+            }
+            if (st.mode == CoopStatus::Mode::InSession) st.hostDifficulty = guest->hostDifficulty();
+        }
+        st.detail = rejectText;
+        const PlayerId me = host ? kHostPlayer : guest->playerId();
+        if (st.mode == CoopStatus::Mode::Hosting || st.mode == CoopStatus::Mode::InSession) {
+            st.party.push_back({me, settings.name, localHealth, me == kHostPlayer, true, localSneak});
+            for (const auto& [id, n] : names) {
+                if (id == me) continue;
+                PartyMember m{id, n, 1.0f, id == kHostPlayer, false, false};
+                if (auto it = byOwner.find(id); it != byOwner.end()) {
+                    m.health = it->second.health;
+                    m.sneaking = (it->second.flags & ActorFlags::kSneaking) != 0;
+                }
+                st.party.push_back(std::move(m));
+            }
+            std::sort(st.party.begin() + 1, st.party.end(),
+                      [](const PartyMember& a, const PartyMember& b) { return a.id < b.id; });
+        }
+        owner.publishStatus(st);
 
         next += period;
         std::this_thread::sleep_until(next);
