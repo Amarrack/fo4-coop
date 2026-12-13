@@ -21,6 +21,7 @@ using CallbackPtr = RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>;
 constexpr std::uint32_t kXMarker = 0x0000003B;
 constexpr float kSnapDistance = 600.0f;    // farther than this: jump instead of walking
 constexpr float kHeightSlack = 150.0f;     // teleport mode keeps the game's own height within this
+constexpr float kFollowSnapDistance = 1500.0f;  // walking modes: jump only when this far behind
 constexpr float kMinFollowGap = 100.0f;  // follow mode never aims closer than this to us
 constexpr float kArriveDistance = 80.0f;   // closer than this and not moving: stand still
 
@@ -535,11 +536,13 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
                   mode == MoveMode::Follow ? "follow" : mode == MoveMode::Path ? "path" : "exact", s.id);
         p.loggedMove = true;
     }
-    if (!walk || teleported || off > kSnapDistance) {
+    // Walking stand-ins get more room before they jump: a jump looks like vanishing.
+    const float snap = walk ? kFollowSnapDistance : kSnapDistance;
+    if (!walk || teleported || off > snap) {
         // Exact placement. Keep the game's own height unless it is far off, so the
         // stand-in sits on the ground instead of fighting the terrain.
         float z = cur.z;
-        if (std::abs(s.pos.z - cur.z) > kHeightSlack || teleported || off > kSnapDistance) z = s.pos.z;
+        if (std::abs(s.pos.z - cur.z) > kHeightSlack || teleported || off > snap) z = s.pos.z;
         if (walk) REX::INFO("co-op: step: exact placement of avatar {} ({:.0f} off, teleport flag {})", s.id, off, teleported);
         actor->SetPosition(RE::NiPoint3(s.pos.x, s.pos.y, z), true);
         actor->SetHeading(s.yaw);
@@ -576,7 +579,8 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
             else { ox2 = ox * kMinFollowGap / gap; oy2 = oy * kMinFollowGap / gap; }
         }
         // Farther than catchUp from the spot: run. Within follow: stand still.
-        const float catchUp = speed > 250.f ? 40.f : 250.f;
+        // Fallen behind (more than 3 m from its player): run to catch up.
+        const float catchUp = (speed > 250.f || off > 300.f) ? 40.f : 250.f;
         // Follow mode works as it is (tested): keep re-aiming at the same pace, and log
         // what we ask for every two seconds so a later problem can be traced.
         p.sentAge += 6;
