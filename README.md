@@ -46,24 +46,35 @@ xmake build WastelandParty
 Set `XSE_FO4_MODS_PATH` to your Mod Organizer 2 `mods` folder (or `XSE_FO4_GAME_PATH`
 to the game folder) and xmake copies the DLL there.
 
-## Phase 0 in-game test
+## In-game test
 
 Requirements: Steam Fallout 4 1.11.240, F4SE 0.7.9, Address Library for F4SE Plugins.
+Set `bAlwaysActive=1` under `[General]` in `Fallout4Custom.ini` so the game keeps
+running when you alt-tab to start the bot.
 
-1. Install the built `WastelandParty.dll` into `Data/F4SE/Plugins/` and copy
-   `dist/WastelandParty.ini` next to it. Set `mode = host`.
-2. Launch through F4SE and load a save.
-3. On the same or another PC run `wp_bot join <your-ip>:27015 --name Bot`.
-4. A settler should appear next to you and walk circles around you: that is the bot.
-   Check `Documents/My Games/Fallout4/F4SE/WastelandParty.log` for "spawning puppet" and
-   "puppet for avatar" lines. If no settler appears, send that log.
+1. Install `WastelandParty.dll` into `Data/F4SE/Plugins/` and copy
+   `dist/WastelandParty.ini` next to it (leave `mode = off`).
+2. Launch through F4SE, load a save, press **F6**, and click **Host game**.
+3. Run `wp_bot join 127.0.0.1:27015 --name Bot --pattern tour` (same PC), or with
+   your IP from another PC. The bot announces each pattern in the chat.
+4. A stand-in named "Bot" should appear and move around you; its health shows in
+   the party frames on the left.
 
-This is the Phase 0 gate (over ENet/UDP; the Steam transport comes in Phase 1).
+Bot options: `--pattern circle|follow|wander|sneak|combat|teleport|tour` and
+`--lag MS --jitter MS --loss PERCENT` for a bad connection.
+
+The log is `Documents/My Games/Fallout4/F4SE/WastelandParty.log`. It lists which
+animation variables the game has (`anim float ... found/MISSING`) and what the
+game's Steam DLL supports (`co-op steam:` lines).
+
+`mode = host` or `mode = join` in the INI still starts a session automatically
+when a save loads.
 
 ## What's next (Phase 1)
 
-- Steam lobby, invites and Steam Networking Sockets transport
-- Puppets: animation, equipment and the player's own face (currently a generic settler)
+- Steam lobby, invites and Steam relay transport (shaped by the `co-op steam:` log)
+- Guests switched to the host's difficulty automatically (now a warning)
+- Puppets: equipment and the player's own face (currently a generic settler)
 - Real game version and load-order hash in the handshake
 - NPC snapshots, hit and death events wired to the game
 - Host-assigned ids for runtime-created references
