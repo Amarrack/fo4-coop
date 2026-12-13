@@ -8,6 +8,7 @@
 #include <imgui.h>
 
 #include "coop_service.h"
+#include "steam_probe.h"
 
 namespace wp::plugin::ui {
 namespace {
@@ -94,7 +95,14 @@ void drawCoopWindow(const CoopStatus& st, float scale) {
         ImGui::InputText("Address", g_address, sizeof(g_address));
         if (ImGui::Button("Join game", ImVec2(160 * scale, 0))) coop.join(g_address, g_name);
         ImGui::Spacing();
-        ImGui::TextDisabled("Steam invites and the friends list arrive in a later build.");
+        const auto& steamInfo = steam::probe();
+        if (!steamInfo.loaded) {
+            ImGui::TextDisabled("Steam not found: direct IP only.");
+        } else {
+            ImGui::TextDisabled("Steam %s: lobbies %s, relay %s. Invites arrive in a later build.",
+                                steamInfo.dllVersion.c_str(), steamInfo.lobbies ? "yes" : "no",
+                                steamInfo.relay ? "yes" : "no");
+        }
     } else {
         if (ImGui::Button("Leave session", ImVec2(160 * scale, 0))) coop.stop();
     }

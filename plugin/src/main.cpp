@@ -3,6 +3,7 @@
 #include "main_thread.h"
 #include "overlay.h"
 #include "settings.h"
+#include "steam_probe.h"
 
 namespace {
 
@@ -12,7 +13,11 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
     switch (msg->type) {
         case F4SE::MessagingInterface::kGameDataReady: {
             REX::INFO("WastelandParty: game data ready");
-            const auto settings = wp::plugin::loadSettings(kIniPath);
+            auto settings = wp::plugin::loadSettings(kIniPath);
+            // Use the Steam name unless the INI sets one.
+            const auto& steamInfo = wp::plugin::steam::probe();
+            if (settings.name == wp::plugin::Settings{}.name && !steamInfo.personaName.empty())
+                settings.name = steamInfo.personaName.substr(0, 32);
             wp::plugin::CoopService::get().configure(settings);
             if (settings.overlay) wp::plugin::overlay::install(settings.menuKey);
             break;
