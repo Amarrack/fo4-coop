@@ -65,11 +65,29 @@ private:
     NetId id_;
 };
 
-void callOn(RE::TESObjectREFR* ref, const char* fn) {
+template <class... Args>
+void callOn(RE::TESObjectREFR* ref, const char* fn, Args... args) {
     auto v = vm();
     const auto h = handleFor(ref);
     if (!v || !h) return;
-    v->DispatchMethodCall(h, scriptName(ref), fn, RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>{});
+    v->DispatchMethodCall(h, scriptName(ref), fn, RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>{},
+                          args...);
+}
+
+// Gives one reference its own display name (what the crosshair shows), without
+// renaming the shared base NPC. Uses the same extra data the game uses for renamed items.
+void setDisplayName(RE::TESObjectREFR* ref, const std::string& name) {
+    if (!ref || !ref->extraList || name.empty()) return;
+    auto* extra = ref->extraList->GetByType<RE::ExtraTextDisplayData>();
+    if (!extra) {
+        extra = new RE::ExtraTextDisplayData();  // value-initialized: pointers and counts are zero
+        REX::EMPLACE_VTABLE(extra);
+        extra->type = RE::ExtraTextDisplayData::TYPE;
+        ref->extraList->AddExtra(extra);
+    }
+    extra->displayName = name.c_str();
+    extra->ownerInstance = RE::ExtraTextDisplayData::DisplayDataType::kCustomName;
+    extra->customNameLength = static_cast<std::uint16_t>(name.size());
 }
 
 }  // namespace
@@ -136,15 +154,30 @@ void Puppets::onSpawned(NetId id, RE::TESObjectREFR* ref) {
     }
     it->second.handle = ref->GetHandle();
     it->second.pending = false;
+    it->second.appliedName.clear();
     REX::INFO("co-op: puppet for avatar {} is {:08X}", id, ref->GetFormID());
+    if (auto* actor = ref->As<RE::Actor>()) prepare(actor, it->second);
 }
 
-void Puppets::sync(const std::vector<ActorState>& remotes) {
+// A puppet is someone else's character: it can't be shot (friendly fire comes with
+// real combat sync in a later step) and doesn't react to hits.
+void Puppets::prepare(RE::Actor* actor, Puppet& p) {
+    callOn(actor, "SetGhost", true);
+    callOn(actor, "IgnoreFriendlyHits", true);
+    if (!p.name.empty()) {
+        setDisplayName(actor, p.name);
+        p.appliedName = p.name;
+    }
+}
+
+void Puppets::sync(const std::vector<RemoteView>& remotes) {
     std::unordered_set<NetId> seen;
-    for (const auto& s : remotes) {
+    for (const auto& view : remotes) {
+        const auto& s = view.state;
         seen.insert(s.id);
+        puppets_[s.id].name = view.name;
         auto it = puppets_.find(s.id);
-        if (it == puppets_.end()) {
+        if (!it->second.handle && !it->second.pending && it->second.attempts == 0) {
             spawn(s.id);
             continue;
         }
@@ -154,6 +187,17 @@ void Puppets::sync(const std::vector<ActorState>& remotes) {
         if (!actor) {
             if (--it->second.cooldown <= 0) spawn(s.id);
             continue;
+        }
+        if (actor->IsDead(false)) {  // killed anyway (e.g. a mod ignored ghost): replace it
+            REX::INFO("co-op: puppet for avatar {} died, respawning", s.id);
+            remove(it->second);
+            it->second = Puppet{};
+            it->second.name = view.name;
+            continue;
+        }
+        if (it->second.appliedName != it->second.name) {
+            setDisplayName(actor, it->second.name);
+            it->second.appliedName = it->second.name;
         }
         actor->SetPosition(RE::NiPoint3(s.pos.x, s.pos.y, s.pos.z), true);
         actor->SetHeading(s.yaw);

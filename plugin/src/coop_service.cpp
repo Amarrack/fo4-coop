@@ -115,14 +115,23 @@ void CoopService::Impl::run(std::stop_token stop) {
         if (avatar != kInvalidNetId) requestLocalSample(avatar, tick);
 
         // Draw other players 100 ms in the past so there are always two snapshots to blend.
-        std::vector<ActorState> remotes;
+        std::vector<RemoteView> remotes;
         const double renderTick = tick - 3.0;
+        const auto& reg = host ? host->registry() : guest->registry();
         for (NetId id : host ? host->remoteAvatars() : guest->remoteAvatars()) {
             auto s = host ? host->sampleRemote(id, renderTick) : guest->sampleRemote(id, renderTick);
-            if (s) {
-                s->id = id;
-                remotes.push_back(*s);
+            if (!s) continue;
+            s->id = id;
+            std::string name;
+            if (const auto* e = reg.find(id)) {
+                if (host) {
+                    for (const auto& p : host->players())
+                        if (p.id == e->owner) name = p.name;
+                } else if (auto n = guest->players().find(e->owner); n != guest->players().end()) {
+                    name = n->second;
+                }
             }
+            remotes.push_back({*s, std::move(name)});
         }
         main_thread::post([remotes = std::move(remotes)] { Puppets::get().sync(remotes); });
 
