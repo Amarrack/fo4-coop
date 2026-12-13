@@ -47,13 +47,13 @@ struct Settings {
     int                      gearLimit = 0;
     // Hats, helmets, masks and other items that cover the hair or face. Putting one on a
     // stand-in crashed the game in testing (the game rebuilds the head), so off for now.
-    bool                     gearHead = false;
+    bool                     gearHead = true;
     // Hide the stand-in (Disable) while its gear changes, then show it again (Enable),
     // so the game builds the body once with everything on instead of while it is drawn.
     bool                     gearHidden = true;
     // How gear is put on: papyrus (EquipItem) or native (the engine's equip manager,
     // no Papyrus; ignores weapon and armor mods for now).
-    std::string              gearMethod = "papyrus";
+    std::string              gearMethod = "native";
     // Engine detail, only to change if a crash report points at it: the vtable slot of
     // the Papyrus VM's CreateObject(name, object). 0x17 on 1.11.240.
     std::size_t              papyrusCreateSlot = 0x17;

@@ -402,6 +402,9 @@ void Puppets::onSpawned(NetId id, std::uint32_t generation, RE::TESObjectREFR* r
     p.pathRunning = false;
     p.readyTicks = 0;
     p.jobGap = 0;
+    p.sneakWant = -1;
+    p.sneakTries = 0;
+    p.strippedOutfit = false;
     REX::INFO("co-op: stand-in for avatar {} is {:08X}; step: prepare", id, ref->GetFormID());
 
     if (auto* actor = ref->As<RE::Actor>()) prepare(actor, p);
@@ -498,7 +501,7 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
         if (actor->Get3D()) ++p.readyTicks;
         else p.readyTicks = 0;
         if (syncGear_ && p.readyTicks >= 2 * kTickRate && view.gear && view.gear->revision != p.gearRevision) {
-            applyGear(p, *view.gear);
+            applyGear(p, actor, *view.gear);
             p.gearRevision = view.gear->revision;
         }
         pumpJobs(s.id, p);
@@ -658,7 +661,14 @@ void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
     // Papyrus only has StartSneaking, which toggles like the sneak key.
     if (p.sneakCooldown > 0) --p.sneakCooldown;
     const bool wantSneak = (s.flags & ActorFlags::kSneaking) != 0;
-    if (wantSneak != actor->IsSneaking() && p.sneakCooldown == 0) {
+    // StartSneaking toggles. If the game doesn't report the change on this actor, toggling
+    // again every second left it stuck half-crouched (a47ba4e test): two tries per change.
+    if (static_cast<int>(wantSneak) != p.sneakWant) {
+        p.sneakWant = wantSneak;
+        p.sneakTries = 0;
+    }
+    if (wantSneak != actor->IsSneaking() && p.sneakCooldown == 0 && p.sneakTries < 2) {
+        ++p.sneakTries;
         REX::INFO("co-op: step: StartSneaking (want {})", wantSneak);
         fire(actor, "StartSneaking");
         p.sneakCooldown = kTickRate;
@@ -699,12 +709,26 @@ bool runNative(RE::Actor* a, CallbackPtr cb, std::uint32_t formId, bool equip) {
 }  // namespace
 
 // Queues the calls that turn what the stand-in wears into what its player wears.
-void Puppets::applyGear(Puppet& p, const Equipment& gear) {
+void Puppets::applyGear(Puppet& p, RE::Actor* actor, const Equipment& gear) {
     auto has = [](const std::vector<EquippedItem>& list, const EquippedItem& it) {
         return std::find(list.begin(), list.end(), it) != list.end();
     };
     int removed = 0, added = 0;
     const auto firstJob = p.jobs.size();
+    // First time: take off what the stand-in came with (the settler's outfit, its hat),
+    // except what its player also wears.
+    if (nativeGear_ && !p.strippedOutfit && actor) {
+        p.strippedOutfit = true;
+        for (const auto& own : looks::readEquipment(actor).items) {
+            const bool keep = std::ranges::any_of(gear.items, [&](const EquippedItem& g) { return g.form == own.form; });
+            if (keep) continue;
+            const auto form = own.form;
+            REX::INFO("co-op: taking off the stand-in's own {:08X}", form);
+            p.jobs.push_back({std::format("native unequip {:08X} (own outfit)", form), [form](RE::Actor* a, CallbackPtr cb) {
+                return runNative(a, cb, form, false);
+            }});
+        }
+    }
     for (const auto& old : p.wornItems) {
         if (has(gear.items, old)) continue;
         ++removed;

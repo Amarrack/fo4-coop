@@ -81,6 +81,9 @@ private:
         bool pathRunning = false;
         int  pathTicks = 0;
         int  sneakCooldown = 0;
+        int  sneakWant = -1;             // last sneak state its player reported
+        int  sneakTries = 0;             // toggles tried since then
+        bool strippedOutfit = false;     // its own starting clothes taken off
         int  weaponCooldown = 0;
         int  readyTicks = 0;             // ticks since the body (3D) loaded; gear waits for it
         int  jobGap = 0;                 // ticks to wait before the next Papyrus call
@@ -94,7 +97,7 @@ private:
     void remove(Puppet& p);
     void move(RE::Actor* actor, Puppet& p, const ActorState& s);
     void animate(RE::Actor* actor, Puppet& p, const ActorState& s);
-    void applyGear(Puppet& p, const Equipment& gear);
+    void applyGear(Puppet& p, RE::Actor* actor, const Equipment& gear);
     void pumpJobs(NetId id, Puppet& p);
 
     std::uint32_t baseForm_ = 0x00020593;  // generic settler: the template for stand-ins
