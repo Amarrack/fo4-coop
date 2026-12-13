@@ -99,10 +99,25 @@ void Puppets::spawn(NetId id) {
         return;
     }
     RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb{ new SpawnCallback(id) };
-    // ObjectReference.PlaceAtMe(Form akFormToPlace, int aiCount, bool abForcePersist,
-    //                           bool abInitiallyDisabled, bool abDeleteWhenAble)
-    REX::INFO("co-op: placing base form {:08X} (form type {})", baseForm_, static_cast<int>(base->GetFormType()));
-    if (v->DispatchMethodCall(h, scriptName(player), "PlaceAtMe", cb, base, 1, true, false, false)) {
+    // Pack the base by its real type (ActorBase for an NPC). Packed as plain TESForm it gets
+    // a Form-typed handle, the same mismatch that broke the player handle, and likely
+    // reaches Papyrus as None.
+    auto* npc = base->As<RE::TESNPC>();
+    const bool useActorCall = npc && (entry.attempts % 2 == 0);  // alternate the two Papyrus calls
+    REX::INFO("co-op: placing base form {:08X} (form type {}) with {}, attempt {}", baseForm_,
+              static_cast<int>(base->GetFormType()), useActorCall ? "PlaceActorAtMe" : "PlaceAtMe", entry.attempts);
+    bool dispatched = false;
+    if (useActorCall) {
+        // ObjectReference.PlaceActorAtMe(ActorBase akActorToPlace, int aiLevelMod, EncounterZone akZone)
+        dispatched = v->DispatchMethodCall(h, scriptName(player), "PlaceActorAtMe", cb, npc, 4,
+                                           static_cast<RE::BGSEncounterZone*>(nullptr));
+    } else if (npc) {
+        // ObjectReference.PlaceAtMe(Form, int aiCount, bool abForcePersist, bool abInitiallyDisabled, bool abDeleteWhenAble)
+        dispatched = v->DispatchMethodCall(h, scriptName(player), "PlaceAtMe", cb, npc, 1, false, false, false);
+    } else {
+        dispatched = v->DispatchMethodCall(h, scriptName(player), "PlaceAtMe", cb, base, 1, false, false, false);
+    }
+    if (dispatched) {
         entry.pending = true;
         REX::INFO("co-op: spawning puppet for avatar {}", id);
     }
