@@ -51,6 +51,12 @@ struct Settings {
     // Hide the stand-in (Disable) while its gear changes, then show it again (Enable),
     // so the game builds the body once with everything on instead of while it is drawn.
     bool                     gearHidden = true;
+    // How gear is put on: papyrus (EquipItem) or native (the engine's equip manager,
+    // no Papyrus; ignores weapon and armor mods for now).
+    std::string              gearMethod = "papyrus";
+    // Engine detail, only to change if a crash report points at it: the vtable slot of
+    // the Papyrus VM's CreateObject(name, object). 0x17 on 1.11.240.
+    std::size_t              papyrusCreateSlot = 0x17;
 
     // In-game UI (drawn with Dear ImGui over the game).
     bool          overlay = true;       // Co-op window and party frames

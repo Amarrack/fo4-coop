@@ -116,6 +116,7 @@ private:
     int gearLimit_ = 0;
     bool gearHead_ = false;
     bool gearHidden_ = true;
+    bool nativeGear_ = false;
     bool standinTraits_ = false;
     bool runtimeHead_ = true;
     std::vector<RE::BSFixedString> animFloats_;

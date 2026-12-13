@@ -59,6 +59,8 @@ Settings loadSettings(const std::string& path) {
         else if (key == "standin_traits") s.standinTraits = toBool(val);
         else if (key == "standin_runtime_head") s.standinRuntimeHead = toBool(val);
         else if (key == "gear_hidden") s.gearHidden = toBool(val);
+        else if (key == "gear_method") s.gearMethod = val;
+        else if (key == "papyrus_create_slot") s.papyrusCreateSlot = std::stoul(val, nullptr, 16);
         else if (key == "sync_gear") s.syncGear = toBool(val);
         else if (key == "sync_mods") s.syncMods = toBool(val);
         else if (key == "sync_weapons") s.syncWeapons = toBool(val);

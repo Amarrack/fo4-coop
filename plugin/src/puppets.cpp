@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <type_traits>
 #include <unordered_set>
 
 #include "looks.h"
@@ -42,11 +43,53 @@ std::size_t handleFor(RE::TESObjectREFR* ref) {
     return h == handles.EmptyHandle() ? 0 : h;
 }
 
+// Papyrus passes a form as a script object bound to it. When the form has none yet,
+// CommonLibF4's packing creates one through IVirtualMachine::CreateObject, but it calls
+// the wrong one of the two CreateObject overloads (their declaration order doesn't match
+// the game's vtable), which crashed the game (crash reports from 72f7e64: our ESL NPC,
+// a Leather Chest Piece). So we create and bind the object first, through the right
+// slot; the packing then finds it and never reaches the broken call.
+std::size_t g_createObjectSlot = 0x17;  // CreateObject(name, out object); INI papyrus_create_slot
+
+bool ensureBound(const RE::TESForm* form, std::uint32_t typeId) {
+    auto v = vm();
+    if (!v || !form) return false;
+    RE::BSTSmartPointer<RE::BSScript::ObjectTypeInfo> typeInfo;
+    if (!v->GetScriptObjectType(typeId, typeInfo) || !typeInfo) return false;
+    auto& handles = v->GetObjectHandlePolicy();
+    const auto handle = handles.GetHandleForObject(typeId, form);
+    if (handle == handles.EmptyHandle()) return false;
+    RE::BSTSmartPointer<RE::BSScript::Object> object;
+    if (v->FindBoundObject(handle, typeInfo->name.c_str(), false, object, false) && object) return true;
+    REX::INFO("co-op: step: binding a script object to {:08X} (type {}, slot {:X})", form->GetFormID(), typeId,
+              g_createObjectSlot);
+    using create_t = bool (*)(RE::BSScript::IVirtualMachine*, const RE::BSFixedString&,
+                              RE::BSTSmartPointer<RE::BSScript::Object>&);
+    auto* vtable = *reinterpret_cast<std::uintptr_t* const*>(v.get());
+    const auto create = reinterpret_cast<create_t>(vtable[g_createObjectSlot]);
+    if (!create(v.get(), typeInfo->name, object) || !object) {
+        REX::WARN("co-op: could not make a script object for {:08X}", form->GetFormID());
+        return false;
+    }
+    v->GetObjectBindPolicy().BindObject(object, handle);
+    return true;
+}
+
+template <class A>
+void prebind(A a) {
+    if constexpr (std::is_pointer_v<A>) {
+        using T = std::remove_cv_t<std::remove_pointer_t<A>>;
+        if constexpr (std::is_base_of_v<RE::TESForm, T> && requires { T::TYPE_ID; })
+            if (a) ensureBound(a, static_cast<std::uint32_t>(T::TYPE_ID));
+    }
+}
+
 template <class... Args>
 bool callOn(RE::TESObjectREFR* ref, const char* fn, CallbackPtr cb, Args... args) {
     auto v = vm();
     const auto h = handleFor(ref);
     if (!v || !h) return false;
+    (prebind(args), ...);
     return v->DispatchMethodCall(h, scriptName(ref), fn, cb, args...);
 }
 
@@ -179,6 +222,8 @@ void Puppets::configure(const Settings& s) {
     gearLimit_ = s.gearLimit;
     gearHead_ = s.gearHead;
     gearHidden_ = s.gearHidden;
+    g_createObjectSlot = s.papyrusCreateSlot;
+    nativeGear_ = s.gearMethod == "native";
     standinTraits_ = s.standinTraits;
     runtimeHead_ = s.standinRuntimeHead;
     // Say whether the stand-in plugin is loaded, whatever standin_plugin is set to.
@@ -596,7 +641,33 @@ void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
     }
 }
 
-// Queues the Papyrus calls that turn what the stand-in wears into what its player wears.
+namespace {
+
+// The engine's own equip, without Papyrus: gives the actor the item, then equips it at once.
+bool nativeEquip(RE::Actor* a, std::uint32_t formId, bool equip) {
+    auto* form = RE::TESForm::GetFormByID(formId);
+    auto* obj = form ? form->As<RE::TESBoundObject>() : nullptr;
+    auto* mgr = RE::ActorEquipManager::GetSingleton();
+    if (!a || !obj || !mgr) return false;
+    RE::BGSObjectInstance instance(obj, nullptr);
+    if (!equip)
+        return mgr->UnequipObject(a, &instance, 1, nullptr, 0, false, true, false, true, nullptr);
+    a->AddObjectToContainer(obj, RE::BSTSmartPointer<RE::ExtraDataList>{}, 1, nullptr, RE::ITEM_REMOVE_REASON::kNone);
+    return mgr->EquipObject(a, instance, 0, 1, nullptr, false, true, false, true, false);
+}
+
+// Runs a native job and reports it done the same way a Papyrus call does, so the
+// queue keeps its pacing.
+bool runNative(RE::Actor* a, CallbackPtr cb, std::uint32_t formId, bool equip) {
+    const bool ok = nativeEquip(a, formId, equip);
+    REX::INFO("co-op: step: native {} {:08X} {}", equip ? "equip" : "unequip", formId, ok ? "done" : "refused");
+    if (cb) (*cb)(RE::BSScript::Variable{});
+    return true;
+}
+
+}  // namespace
+
+// Queues the calls that turn what the stand-in wears into what its player wears.
 void Puppets::applyGear(Puppet& p, const Equipment& gear) {
     auto has = [](const std::vector<EquippedItem>& list, const EquippedItem& it) {
         return std::find(list.begin(), list.end(), it) != list.end();
@@ -607,6 +678,12 @@ void Puppets::applyGear(Puppet& p, const Equipment& gear) {
         if (has(gear.items, old)) continue;
         ++removed;
         const auto form = old.form;
+        if (nativeGear_) {
+            p.jobs.push_back({std::format("native unequip {:08X}", form), [form](RE::Actor* a, CallbackPtr cb) {
+                return runNative(a, cb, form, false);
+            }});
+            continue;
+        }
         p.jobs.push_back({std::format("UnequipItem {:08X}", form), [form](RE::Actor* a, CallbackPtr cb) {
             return callWithItem(a, "UnequipItem", cb, form, false, true);  // (Form, abPreventEquip, abSilent)
         }});
@@ -647,6 +724,12 @@ void Puppets::applyGear(Puppet& p, const Equipment& gear) {
         }
         ++added;
         const auto form = item.form;
+        if (nativeGear_) {
+            p.jobs.push_back({std::format("native equip {:08X}", form), [form](RE::Actor* a, CallbackPtr cb) {
+                return runNative(a, cb, form, true);
+            }});
+            continue;
+        }
         const bool withMods = syncMods_ && !item.mods.empty();
         // EquipItem gives the item to the actor first if it doesn't have one, so a separate
         // AddItem is only needed when mods must be attached to the item before it goes on.
