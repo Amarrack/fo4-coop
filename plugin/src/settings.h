@@ -38,6 +38,9 @@ struct Settings {
     // how many items to put on at most (0 = no limit).
     std::vector<std::uint32_t> gearSkip;
     int                      gearLimit = 0;
+    // Hats, helmets, masks and other items that cover the hair or face. Putting one on a
+    // stand-in crashed the game in testing (the game rebuilds the head), so off for now.
+    bool                     gearHead = false;
 
     // In-game UI (drawn with Dear ImGui over the game).
     bool          overlay = true;       // Co-op window and party frames

@@ -177,6 +177,20 @@ void Puppets::configure(const Settings& s) {
     syncWeapons_ = s.syncWeapons;
     gearSkip_ = s.gearSkip;
     gearLimit_ = s.gearLimit;
+    gearHead_ = s.gearHead;
+    // Say whether the stand-in plugin is loaded, whatever standin_plugin is set to.
+    if (auto* dh = RE::TESDataHandler::GetSingleton()) {
+        const auto index = dh->GetLoadedLightModIndex("WastelandParty.esl");
+        int found = 0;
+        for (std::uint32_t slot = 0; slot < 4; ++slot)
+            if (dh->LookupForm<RE::TESNPC>(0x800 + slot, "WastelandParty.esl")) ++found;
+        if (index)
+            REX::INFO("co-op: WastelandParty.esl loaded (light slot FE{:03X}), {} of 4 stand-ins found; standin_plugin = {}",
+                      *index, found, standinPlugin_ ? 1 : 0);
+        else
+            REX::INFO("co-op: WastelandParty.esl is NOT loaded (enable it in your mod manager); standin_plugin = {}",
+                      standinPlugin_ ? 1 : 0);
+    }
     moveMode_ = s.moveMode == "teleport" ? MoveMode::Teleport : s.moveMode == "path" ? MoveMode::Path : MoveMode::Follow;
     nativeSpawn_ = s.spawnMethod == "engine";
     templateFromPlayer_ = s.standinTemplate != "puppet_base";
@@ -576,6 +590,12 @@ void Puppets::applyGear(Puppet& p, const Equipment& gear) {
         }
         if (!armor && !syncWeapons_) {
             REX::INFO("co-op: skipping weapon {:08X} (sync_weapons = 0)", item.form);
+            continue;
+        }
+        // Hair top, long hair, head (slots 30-32) and headband, eyes, beard, mouth (46-49).
+        constexpr std::uint32_t kHeadSlots = 0x7u | 0xF0000u;
+        if (armor && !gearHead_ && (armor->bipedModelData.bipedObjectSlots & kHeadSlots)) {
+            REX::INFO("co-op: skipping gear {:08X} (covers the head or face; gear_head = 0)", item.form);
             continue;
         }
         if (std::ranges::find(gearSkip_, item.form) != gearSkip_.end()) {

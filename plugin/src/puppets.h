@@ -114,6 +114,7 @@ private:
     bool syncWeapons_ = false;
     std::vector<std::uint32_t> gearSkip_;
     int gearLimit_ = 0;
+    bool gearHead_ = false;
     std::vector<RE::BSFixedString> animFloats_;
     std::vector<RE::BSFixedString> animBools_;
 };

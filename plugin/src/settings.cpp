@@ -60,6 +60,7 @@ Settings loadSettings(const std::string& path) {
         else if (key == "sync_mods") s.syncMods = toBool(val);
         else if (key == "sync_weapons") s.syncWeapons = toBool(val);
         else if (key == "gear_limit") s.gearLimit = std::stoi(val);
+        else if (key == "gear_head") s.gearHead = toBool(val);
         else if (key == "gear_skip") {
             s.gearSkip.clear();
             for (const auto& id : splitList(val))
