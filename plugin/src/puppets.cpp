@@ -180,6 +180,7 @@ void Puppets::configure(const Settings& s) {
     gearHead_ = s.gearHead;
     gearHidden_ = s.gearHidden;
     standinTraits_ = s.standinTraits;
+    runtimeHead_ = s.standinRuntimeHead;
     // Say whether the stand-in plugin is loaded, whatever standin_plugin is set to.
     if (auto* dh = RE::TESDataHandler::GetSingleton()) {
         const auto index = dh->GetLoadedLightModIndex("WastelandParty.esl");
@@ -287,6 +288,13 @@ void Puppets::spawn(NetId id, const RemoteView& view) {
     }
     // Papyrus PlaceActorAtMe(ActorBase, int aiLevelMod, EncounterZone akZone).
     CallbackPtr cb{new SpawnCallback(id, gen)};
+    // Our own records (from the ESL or made at runtime) have no face file from the
+    // Creation Kit; as face presets, the game builds their head itself.
+    const bool ours = base != tmpl && !(standinPlugin_ && standinTraits_);
+    if (ours && runtimeHead_ && !base->actorData.actorBaseFlags.any(RE::ACTOR_BASE_DATA::Flag::kIsChargenFacePreset)) {
+        REX::INFO("co-op: step: marking {:08X} as a face preset (head built at runtime)", base->GetFormID());
+        base->actorData.actorBaseFlags.set(RE::ACTOR_BASE_DATA::Flag::kIsChargenFacePreset);
+    }
     REX::INFO("co-op: base {}", looks::describeBase(base));
     REX::INFO("co-op: step: PlaceActorAtMe({:08X})", base->GetFormID());
     if (callOn(player, "PlaceActorAtMe", cb, base, 4, static_cast<RE::BGSEncounterZone*>(nullptr))) p.pending = true;

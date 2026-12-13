@@ -27,6 +27,10 @@ struct Settings {
     // Use the second set in the ESL, which takes face and body from the settler (for
     // testing whether placement needs a ready-made face; can't show the player's look).
     bool                     standinTraits = false;
+    // Mark our own stand-in records as character-creation face presets, which the game
+    // builds the head for at runtime. Ordinary NPCs need a face file made in the Creation
+    // Kit, which our stand-ins don't have (the suspected cause of the placement crash).
+    bool                     standinRuntimeHead = true;
     // What the custom base is copied from: player (your own base: a complete,
     // non-templated human whose face the game builds at runtime) or puppet_base.
     std::string              standinTemplate = "player";

@@ -57,6 +57,7 @@ Settings loadSettings(const std::string& path) {
         else if (key == "standin_template") s.standinTemplate = val;
         else if (key == "standin_plugin") s.standinPlugin = toBool(val);
         else if (key == "standin_traits") s.standinTraits = toBool(val);
+        else if (key == "standin_runtime_head") s.standinRuntimeHead = toBool(val);
         else if (key == "gear_hidden") s.gearHidden = toBool(val);
         else if (key == "sync_gear") s.syncGear = toBool(val);
         else if (key == "sync_mods") s.syncMods = toBool(val);
