@@ -46,6 +46,7 @@ public:
     void sync(const std::vector<RemoteView>& remotes);
     // Game thread, every rendered frame: exact placement between network samples.
     void frame();
+    void sweepStrays();
     // Game thread: a one-off animation event of this avatar's player (jump, attack ...).
     void playEvent(NetId avatar, const std::string& name);
     void clear();
@@ -108,6 +109,7 @@ private:
         int  weaponTries = 0;            // draw/put-away tries since it changed
         bool weaponChecked = true;       // result of the last try logged
         int  weaponHold = 0;             // ticks to leave the weapon alone after its player's own draw event
+        int  weaponEventWant = -1;       // what that event asked for: 1 drawn, 0 away (the guard follows it during the hold)
         int  sprintOn = -1;              // sprint state last given to the game for it (-1 = none yet)
         int  sprintHold = 0;             // ticks to leave sprint alone after its player's own sprint event
         int  gait = -1;                  // gait its animation was last told: 0 standing, 1 walk, 2 jog, 3 run, 4 sprint
@@ -160,7 +162,16 @@ private:
     std::vector<std::string> lookParts_;
     bool syncLooks_ = true;
     bool syncGear_ = true;
-    bool syncMods_ = true;
+    bool syncMods_ = false;
+    // Left-over stand-ins (see sweepStrays).
+    struct Stray {
+        std::chrono::steady_clock::time_point firstSeen{}, lastSeen{}, nextTry{};
+        int tries = 0;
+    };
+    bool standinCleanup_ = true;
+    std::chrono::steady_clock::time_point lastSweep_{};
+    std::unordered_map<std::uint32_t, Stray> strays_;
+    int strayRemovals_ = 0;
     bool syncWeapons_ = false;
     std::vector<std::uint32_t> gearSkip_;
     int gearLimit_ = 0;

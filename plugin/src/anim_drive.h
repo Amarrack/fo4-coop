@@ -50,6 +50,20 @@ void setLocals(RE::Actor* actor, std::vector<Local> locals);
 // sneak start/stop against the player's.
 void configureGuard(bool on);
 void setWants(RE::Actor* actor, bool weaponDrawn, bool sprinting, bool sneaking);
+// Only the weapon part (its player's own draw or put-away event just arrived).
+void setWeaponWant(RE::Actor* actor, bool weaponDrawn);
+
+// Left-over stand-ins (a save made during a session keeps them; nobody drives them after
+// the next load). `setStandInBases` names the records stand-ins are placed from.
+// `hookEarly` puts the graph hooks on before the first stand-in exists, so left-overs are
+// seen outside a session too. `takeStrays` returns the form ids of actors placed from a
+// stand-in record that updated their graph without being driven, since the last call;
+// the caller decides which of them are really left over. `standInBaseOf` is the stand-in
+// record an actor was placed from, or 0.
+void setStandInBases(const std::vector<std::uint32_t>& baseIds);
+bool hookEarly();
+std::vector<std::uint32_t> takeStrays();
+std::uint32_t standInBaseOf(RE::Actor* actor);
 
 struct Stats {
     bool          hooked = false;

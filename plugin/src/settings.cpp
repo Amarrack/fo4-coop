@@ -102,6 +102,7 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "papyrus_create_slot") s.papyrusCreateSlot = std::stoul(val, nullptr, 16);
         else if (key == "sync_gear") s.syncGear = toBool(val);
         else if (key == "sync_mods") s.syncMods = toBool(val);
+        else if (key == "standin_cleanup") s.standinCleanup = toBool(val);
         else if (key == "sync_weapons") s.syncWeapons = toBool(val);
         else if (key == "gear_limit") s.gearLimit = std::stoi(val);
         else if (key == "gear_head") s.gearHead = toBool(val);

@@ -385,6 +385,7 @@ void Puppets::configure(const Settings& s) {
     syncLooks_ = s.syncLooks;
     syncGear_ = s.syncGear;
     syncMods_ = s.syncMods;
+    standinCleanup_ = s.standinCleanup;
     syncWeapons_ = s.syncWeapons;
     gearSkip_ = s.gearSkip;
     gearLimit_ = s.gearLimit;
@@ -414,6 +415,14 @@ void Puppets::configure(const Settings& s) {
         else
             LOG_I(Spawn, "WastelandParty.esl is NOT loaded (enable it in your mod manager); standin_plugin = {}",
                       standinPlugin_ ? 1 : 0);
+        // The records stand-ins are placed from, so a left-over one (kept by a save made
+        // during an earlier session) can be told from the game's own people.
+        std::vector<std::uint32_t> bases;
+        for (std::uint32_t slot = 0; slot < 4; ++slot)
+            for (const std::uint32_t first : {0x800u, 0x810u})
+                if (auto* npc = dh->LookupForm<RE::TESNPC>(first + slot, "WastelandParty.esl")) bases.push_back(npc->GetFormID());
+        anim_drive::setStandInBases(bases);
+        if (standinCleanup_ && !bases.empty()) anim_drive::hookEarly();
     }
     // Fallout 4 has no KeepOffsetFromActor (it is a Skyrim function; the game's Actor
     // script doesn't define it), so "follow" never walked: it always meant sliding.
@@ -459,6 +468,14 @@ void Puppets::playEvent(NetId avatar, const std::string& name) {
     std::optional<actions::Id> action;
     if (actionReplay_) action = actions::forEvent(name);
     if (action) {
+        // Its player's own draw or put-away: the guard follows it now, not when the next
+        // snapshots say so. Retest 12: the game put the weapon away again 24 ms after a
+        // replayed draw, because the snapshots still said "away".
+        if (*action == actions::Id::Draw || *action == actions::Id::Sheath) {
+            p.weaponEventWant = *action == actions::Id::Draw ? 1 : 0;
+            p.weaponHold = 2 * kTickRate;
+            anim_drive::setWeaponWant(actor, p.weaponEventWant == 1);
+        }
         taken = actions::perform(actor, *action);
         if (taken) how = "played as a game action";
         // Sprint and the weapon also arrive as state with every snapshot. The event is
@@ -476,7 +493,8 @@ void Puppets::playEvent(NetId avatar, const std::string& name) {
         p.sneakHold = kTickRate;
         p.sneakWant = _stricmp(name.c_str(), "sneakStart") == 0 ? 1 : 0;
         p.sneakTries = 0;
-        anim_drive::setWants(actor, p.weaponWant == 1, p.sprintOn == 1, p.sneakWant == 1);
+        anim_drive::setWants(actor, p.weaponHold > 0 ? p.weaponEventWant == 1 : p.weaponWant == 1, p.sprintOn == 1,
+                             p.sneakWant == 1);
     }
     if (!taken) {
         anim_spy::Origin origin("our replay of its player's event");
@@ -555,6 +573,7 @@ void Puppets::setSprint(RE::Actor* actor, Puppet& p, NetId id, bool on, const ch
 // carrying the last network sample forward with its velocity (samples come 30 times a
 // second, frames more often).
 void Puppets::frame() {
+    sweepStrays();
     if (moveMode_ != MoveMode::Teleport) return;
     const auto now = std::chrono::steady_clock::now();
     for (auto& [id, p] : puppets_) {
@@ -566,6 +585,56 @@ void Puppets::frame() {
         const auto& s = p.frameTarget;
         actor->SetPosition(RE::NiPoint3(s.pos.x + s.vel.x * dt, s.pos.y + s.vel.y * dt, s.pos.z + s.vel.z * dt), true);
         actor->SetHeading(s.yaw);
+    }
+}
+
+// About once a second: removes stand-ins nobody drives. A stand-in is saved with the
+// game like any other reference, so the exit save or a quicksave made during a session
+// brings it back on the next load, standing where it was ("an old host player that is
+// stuck", retest 12). The animation hooks report every actor that was placed from a
+// stand-in record and isn't driven; here the ones that belong to this session's players
+// are left alone and the rest are disabled and deleted.
+void Puppets::sweepStrays() {
+    if (!standinCleanup_) return;
+    using namespace std::chrono_literals;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - lastSweep_ < 1s) return;
+    lastSweep_ = now;
+    const auto seen = anim_drive::takeStrays();
+    for (auto it = strays_.begin(); it != strays_.end();)
+        it = now - it->second.lastSeen > 30s ? strays_.erase(it) : std::next(it);
+    if (seen.empty()) return;
+    // A stand-in that was just placed is in the world before we are told which reference
+    // it is: while one is on its way, nothing counts as left over.
+    const bool placing = std::ranges::any_of(puppets_, [](const auto& kv) { return kv.second.pending; });
+    for (const auto id : seen) {
+        auto& st = strays_[id];
+        if (st.firstSeen == std::chrono::steady_clock::time_point{} || placing) st.firstSeen = now;
+        st.lastSeen = now;
+        if (placing) continue;
+        const bool ours = std::ranges::any_of(puppets_, [id](const auto& kv) {
+            const auto ref = kv.second.handle.get();
+            return ref && ref->GetFormID() == id;
+        });
+        if (ours) {
+            st.firstSeen = now;  // this session's own stand-in, between being placed and being driven
+            continue;
+        }
+        if (now - st.firstSeen < 3s || st.tries >= 3 || now < st.nextTry) continue;
+        auto* form = RE::TESForm::GetFormByID(id);
+        auto* actor = form ? form->As<RE::Actor>() : nullptr;
+        const auto base = anim_drive::standInBaseOf(actor);
+        if (!actor || !base || actor->IsDisabled()) continue;
+        ++st.tries;
+        st.nextTry = now + 5s;
+        ++strayRemovals_;
+        const auto pos = actor->GetPosition();
+        LOG_I(Spawn, "removing a left-over stand-in {:08X} (placed from {:08X}) at ({:.0f}, {:.0f}, {:.0f}): no player of "
+                     "this session is behind it, a save made during an earlier session kept it; try {} ({} removed so far)",
+              id, base, pos.x, pos.y, pos.z, st.tries, strayRemovals_);
+        fire(actor, "Disable", false);
+        fire(actor, "Delete");
+        if (st.tries == 3) LOG_W(Spawn, "left-over stand-in {:08X} is still there after 3 tries; leaving it", id);
     }
 }
 
@@ -666,7 +735,9 @@ void Puppets::onSpawned(NetId id, std::uint32_t generation, RE::TESObjectREFR* r
     auto it = puppets_.find(id);
     if (it == puppets_.end() || it->second.generation != generation) {  // left, or respawned since
         if (ref) {
-            fire(ref, "Disable");
+            LOG_I(Spawn, "stand-in {:08X} arrived for avatar {}, who left or was placed again meanwhile; removing it",
+                  ref->GetFormID(), id);
+            fire(ref, "Disable", false);  // every argument must be given (see remove)
             fire(ref, "Delete");
         }
         return;
@@ -1026,7 +1097,9 @@ void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
                 else if (actionReplay_ && p.sprintHold == 0 && wantSprint != p.sprintOn)
                     setSprint(actor, p, s.id, wantSprint != 0, "from its player's state");
             }
-            anim_drive::setWants(actor, (s.flags & ActorFlags::kWeaponDrawn) != 0, p.sprintOn == 1,
+            anim_drive::setWants(actor,
+                                 p.weaponHold > 0 ? p.weaponEventWant == 1 : (s.flags & ActorFlags::kWeaponDrawn) != 0,
+                                 p.sprintOn == 1,
                                  p.sneakHold > 0 ? p.sneakWant == 1 : (s.flags & ActorFlags::kSneaking) != 0);
         }
         else {
@@ -1099,8 +1172,19 @@ void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
 
 namespace {
 
-// The engine's own equip, without Papyrus: gives the actor the item, then equips it at once.
-bool nativeEquip(RE::Actor* a, std::uint32_t formId, bool equip) {
+// True when the actor carries at least one of the item.
+bool hasItem(RE::Actor* a, std::uint32_t formId) {
+    auto* inv = a ? a->inventoryList : nullptr;
+    if (!inv) return false;
+    RE::BSAutoReadLock lock(inv->rwLock);
+    for (auto& item : inv->data)
+        if (item.object && item.object->GetFormID() == formId && item.stackData.get()) return true;
+    return false;
+}
+
+// The engine's own equip, without Papyrus: gives the actor the item (unless `add` is
+// false), then equips it at once.
+bool nativeEquip(RE::Actor* a, std::uint32_t formId, bool equip, bool add = true) {
     auto* form = RE::TESForm::GetFormByID(formId);
     auto* obj = form ? form->As<RE::TESBoundObject>() : nullptr;
     auto* mgr = RE::ActorEquipManager::GetSingleton();
@@ -1108,7 +1192,7 @@ bool nativeEquip(RE::Actor* a, std::uint32_t formId, bool equip) {
     RE::BGSObjectInstance instance(obj, nullptr);
     if (!equip)
         return mgr->UnequipObject(a, &instance, 1, nullptr, 0, false, true, false, true, nullptr);
-    a->AddObjectToContainer(obj, RE::BSTSmartPointer<RE::ExtraDataList>{}, 1, nullptr, RE::ITEM_REMOVE_REASON::kNone);
+    if (add) a->AddObjectToContainer(obj, RE::BSTSmartPointer<RE::ExtraDataList>{}, 1, nullptr, RE::ITEM_REMOVE_REASON::kNone);
     return mgr->EquipObject(a, instance, 0, 1, nullptr, false, true, false, true, false);
 }
 
@@ -1125,6 +1209,33 @@ bool runNative(RE::Actor* a, CallbackPtr cb, std::uint32_t formId, bool equip) {
     return true;
 }
 
+// The last step of a gear change: says what the stand-in really has on, item by item,
+// and puts on again, the engine's way, what didn't go on. For a weapon the line carries
+// the stand-in's state: "gun state" other than 0 while drawn means a gun is in its hand
+// (retest 12: it stayed 0, the stand-in had bare fists and a shot became a punch).
+void checkGear(RE::Actor* a, const std::vector<EquippedItem>& wanted) {
+    if (!a) return;
+    const auto worn = looks::readEquipment(a);
+    for (const auto& w : wanted) {
+        auto* form = RE::TESForm::GetFormByID(w.form);
+        const bool weapon = form && form->GetFormType() == RE::ENUM_FORM_ID::kWEAP;
+        const auto it = std::ranges::find_if(worn.items, [&](const EquippedItem& e) { return e.form == w.form; });
+        if (it != worn.items.end()) {
+            if (weapon)
+                LOG_I(Gear, "gear check: weapon {:08X} is on stand-in {:08X} with {} mods (its player's has {}); {}", w.form,
+                      a->GetFormID(), it->mods.size(), w.mods.size(), anim_spy::actorState(a));
+            else LOG_D(Gear, "gear check: {:08X} is on stand-in {:08X}", w.form, a->GetFormID());
+            continue;
+        }
+        anim_spy::Origin origin("our gear change");
+        const bool carried = hasItem(a, w.form);
+        const bool ok = nativeEquip(a, w.form, true, !carried);
+        LOG_W(Gear, "gear check: {} {:08X} was NOT on stand-in {:08X} ({}); put on again the engine's way: {}; {}",
+              weapon ? "weapon" : "item", w.form, a->GetFormID(), carried ? "carried, not equipped" : "not even carried",
+              ok ? "done" : "REFUSED by the game", anim_spy::actorState(a));
+    }
+}
+
 }  // namespace
 
 // Queues the calls that turn what the stand-in wears into what its player wears.
@@ -1133,6 +1244,7 @@ void Puppets::applyGear(Puppet& p, RE::Actor* actor, const Equipment& gear) {
         return std::find(list.begin(), list.end(), it) != list.end();
     };
     int removed = 0, added = 0;
+    std::vector<EquippedItem> checked;  // what this change puts on, for the check at the end
     const auto firstJob = p.jobs.size();
     // First time: take off what the stand-in came with (the settler's outfit, its hat),
     // except what its player also wears.
@@ -1199,25 +1311,12 @@ void Puppets::applyGear(Puppet& p, RE::Actor* actor, const Equipment& gear) {
             continue;
         }
         ++added;
+        checked.push_back(item);
         const auto form = item.form;
-        const bool withMods = syncMods_ && !item.mods.empty();
-        // A weapon's mods decide how it looks and sounds (retest 11: a pipe pistol
-        // without its receiver sounded like another gun). The engine's own equip can't
-        // carry them, so a modded weapon takes the script route: add, attach each mod,
-        // equip. Everything else goes on natively.
-        if (nativeGear_ && !(withMods && !armor)) {
-            p.jobs.push_back({std::format("native equip {:08X}", form), [form](RE::Actor* a, CallbackPtr cb) {
-                return runNative(a, cb, form, true);
-            }});
-            continue;
-        }
-        // EquipItem gives the item to the actor first if it doesn't have one, so a separate
-        // AddItem is only needed when mods must be attached to the item before it goes on.
-        if (withMods)
-            p.jobs.push_back({std::format("AddItem {:08X}", form), [form](RE::Actor* a, CallbackPtr cb) {
-                return callWithItem(a, "AddItem", cb, form, 1, true);  // (Form, aiCount, abSilent)
-            }});
-        if (withMods)
+        const bool withMods = syncMods_ && !armor && !item.mods.empty();
+        // A weapon's mods (receiver, barrel ...) are attached by script, one call each,
+        // to the item the stand-in already carries.
+        auto queueMods = [&] {
             for (const auto modId : item.mods) {
                 p.jobs.push_back({std::format("AttachModToInventoryItem {:08X} {:08X}", form, modId),
                                   [form, modId](RE::Actor* a, CallbackPtr cb) {
@@ -1227,6 +1326,29 @@ void Puppets::applyGear(Puppet& p, RE::Actor* actor, const Equipment& gear) {
                                       return callWithItem(a, "AttachModToInventoryItem", cb, form, mod);
                                   }});
             }
+        };
+        if (nativeGear_) {
+            // Everything goes on the engine's way, weapons too: that is how the stand-in
+            // held and fired its gun in retest 11. Retest 12 gave a modded weapon by
+            // script instead (AddItem, the mods, EquipItem): every call came back done,
+            // but the gun never reached its hand, and a shot played as a punch. Mods,
+            // when asked for, are attached after the weapon is on; the gear check at
+            // the end puts the weapon back should that take it off.
+            p.jobs.push_back({std::format("native equip {:08X}", form), [form](RE::Actor* a, CallbackPtr cb) {
+                return runNative(a, cb, form, true);
+            }});
+            if (withMods) queueMods();
+            continue;
+        }
+        // The script route (gear_method = papyrus). EquipItem gives the item to the actor
+        // first if it doesn't have one, so a separate AddItem is only needed when mods
+        // must be attached to the item before it goes on.
+        if (withMods) {
+            p.jobs.push_back({std::format("AddItem {:08X}", form), [form](RE::Actor* a, CallbackPtr cb) {
+                return callWithItem(a, "AddItem", cb, form, 1, true);  // (Form, aiCount, abSilent)
+            }});
+            queueMods();
+        }
         p.jobs.push_back({std::format("EquipItem {:08X}", form), [form](RE::Actor* a, CallbackPtr cb) {
             return callWithItem(a, "EquipItem", cb, form, true, true);  // (Form, abPreventRemoval, abSilent)
         }});
@@ -1238,6 +1360,12 @@ void Puppets::applyGear(Puppet& p, RE::Actor* actor, const Equipment& gear) {
                       Job{"Disable (gear change)", [](RE::Actor* a, CallbackPtr cb) { return callOn(a, "Disable", cb, false); }});
         p.jobs.push_back({"Enable (gear change)", [](RE::Actor* a, CallbackPtr cb) { return callOn(a, "Enable", cb, false); }});
     }
+    if (!checked.empty())
+        p.jobs.push_back({"gear check", [checked = std::move(checked)](RE::Actor* a, CallbackPtr cb) {
+            checkGear(a, checked);
+            if (cb) (*cb)(RE::BSScript::Variable{});
+            return true;
+        }});
     if (removed || added) LOG_I(Gear, "gear change: {} off, {} on ({} queued calls)", removed, added, p.jobs.size());
 }
 

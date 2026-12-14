@@ -239,11 +239,42 @@ void compareAfterUpdate(Slot& slot, const Holder* self) {
     slot.haveAfter = true;
 }
 
+// Left-over stand-ins. A stand-in is a reference the game saves like any other, so a save
+// made during a session (the exit save on quitting, a quicksave) brings it back on the
+// next load: a copy of a player that nobody drives, standing where it was (retests 11
+// and 12). Every actor's graph update passes here, so one that was placed from a
+// stand-in record and that we are not driving is noted for the game thread to remove.
+constexpr std::size_t kMaxBases = 16;
+std::array<std::atomic<std::uint32_t>, kMaxBases> g_standInBases{};
+std::atomic<int>           g_standInBaseCount{0};
+std::mutex                 g_strayMtx;
+std::vector<std::uint32_t> g_strays;  // under g_strayMtx
+
+bool isStandInBase(std::uint32_t id) {
+    const int n = g_standInBaseCount.load(std::memory_order_acquire);
+    for (int i = 0; i < n; ++i)
+        if (g_standInBases[static_cast<std::size_t>(i)].load(std::memory_order_relaxed) == id) return true;
+    return false;
+}
+
+void noteStray(const Holder* self) {
+    if (g_standInBaseCount.load(std::memory_order_relaxed) == 0) return;
+    auto* actor = const_cast<RE::Actor*>(static_cast<const RE::Actor*>(self));
+    const auto id = actor->GetFormID();
+    if (id < 0xFF000000u) return;  // stand-ins are placed while playing; a plugin's own actors never are ours
+    if (!standInBaseOf(actor)) return;
+    std::scoped_lock lock(g_strayMtx);
+    if (g_strays.size() < 32 && std::find(g_strays.begin(), g_strays.end(), id) == g_strays.end()) g_strays.push_back(id);
+}
+
 void postThunk(const Holder* self, const GraphMgr& mgr) {
     if (const auto orig = g_origPost.load()) orig(self, mgr);
     Slot* slot = find(self);
     anim_spy::sample(self, slot != nullptr);
-    if (!slot) return;
+    if (!slot) {
+        noteStray(self);
+        return;
+    }
     const auto update = slot->postUpdates.fetch_add(1, std::memory_order_relaxed) + 1;
     if (update % 30 == 0) compareAfterUpdate(*slot, self);
     RE::BSFixedString first;
@@ -592,9 +623,10 @@ void scanChannels(Slot& slot, const void* managerRef) {
         LOG_I(Anim, "stand-in {:08X}: {} of its {} channels go through our hook", actor->GetFormID(), driven, n);
 }
 
-// Hooks the vtable this holder really uses (read from the live object), once.
-bool hook(const Holder* holder) {
-    auto** vtbl = *reinterpret_cast<std::uintptr_t** const*>(holder);
+// Hooks the graph-holder vtable, once. `vtbl` is read from a live stand-in, or (before
+// any stand-in exists) taken from the headers and checked against the game's own type
+// information.
+bool hookTable(std::uintptr_t** vtbl, const char* whose) {
     const auto address = reinterpret_cast<std::uintptr_t>(vtbl);
     if (const auto done = g_hookedVtable.load()) {
         if (done != address)
@@ -604,7 +636,7 @@ bool hook(const Holder* holder) {
     }
     const REL::Relocation<std::uintptr_t> expected{RE::VTABLE::Actor[5]};
     const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-    LOG_I(Anim, "graph-holder vtable of the stand-in: Fallout4.exe+{:X} (the Actor table we expected: +{:X}, {})",
+    LOG_I(Anim, "graph-holder vtable of {}: Fallout4.exe+{:X} (the Actor table we expected: +{:X}, {})", whose,
           address - base, expected.address() - base, address == expected.address() ? "same" : "DIFFERENT");
     if (address != expected.address()) {
         // Not what the headers say: don't patch something we can't identify.
@@ -632,6 +664,10 @@ bool hook(const Holder* holder) {
     LOG_I(Anim, "animation drive hooked (pre-update was +{:X}, post-update +{:X})",
           reinterpret_cast<std::uintptr_t>(g_origPre.load()) - base, reinterpret_cast<std::uintptr_t>(g_origPost.load()) - base);
     return true;
+}
+
+bool hook(const Holder* holder) {
+    return hookTable(*reinterpret_cast<std::uintptr_t** const*>(holder), "the stand-in");
 }
 
 }  // namespace
@@ -701,6 +737,58 @@ void setLocals(RE::Actor* actor, std::vector<Local> locals) {
     if (Slot* slot = find(static_cast<const Holder*>(actor))) slot->locals = std::move(locals);
 }
 
+void setStandInBases(const std::vector<std::uint32_t>& baseIds) {
+    const auto n = (std::min)(baseIds.size(), kMaxBases);
+    g_standInBaseCount.store(0, std::memory_order_release);
+    for (std::size_t i = 0; i < n; ++i) g_standInBases[i].store(baseIds[i], std::memory_order_relaxed);
+    g_standInBaseCount.store(static_cast<int>(n), std::memory_order_release);
+}
+
+std::uint32_t standInBaseOf(RE::Actor* actor) {
+    if (!actor) return 0;
+    // Its own record, or (should the game have made the actor a private copy of a
+    // templated record) the record that copy was made from.
+    const RE::TESNPC* npc = actor->GetNPC();
+    for (int depth = 0; npc && depth < 4; ++depth) {
+        if (isStandInBase(npc->GetFormID())) return npc->GetFormID();
+        if (npc->faceNPC && isStandInBase(npc->faceNPC->GetFormID())) return npc->faceNPC->GetFormID();
+        if (npc->GetFormID() < 0xFF000000u) break;  // a plugin's record that isn't ours
+        auto* tmpl = npc->baseTemplateForm;
+        npc = tmpl ? tmpl->As<RE::TESNPC>() : nullptr;
+    }
+    return 0;
+}
+
+std::vector<std::uint32_t> takeStrays() {
+    std::scoped_lock lock(g_strayMtx);
+    return std::exchange(g_strays, {});
+}
+
+bool hookEarly() {
+    if (g_hookedVtable.load()) return true;
+    static bool tried = false;
+    if (tried) return false;
+    tried = true;
+    const REL::Relocation<std::uintptr_t> expected{RE::VTABLE::Actor[5]};
+    const auto address = expected.address();
+    const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+    // No live stand-in to read the table from yet: ask the game's type information
+    // whether this address really is the graph-holder part of Actor before patching it.
+    char cls[96] = "?";
+    std::uint32_t offset = 0xFFFFFFFFu;
+    const bool named = rtti::inGameImage(address) && rtti::className(address, cls, sizeof(cls), &offset);
+    auto** vtbl = reinterpret_cast<std::uintptr_t**>(address);
+    const bool slotsOk = named && rtti::inGameImage(reinterpret_cast<std::uintptr_t>(vtbl[kPreUpdate])) &&
+                         rtti::inGameImage(reinterpret_cast<std::uintptr_t>(vtbl[kPostUpdate]));
+    if (!named || std::strcmp(cls, ".?AVActor@@") != 0 || offset != 0x48 || !slotsOk) {
+        LOG_W(Anim, "left-over stand-ins are only looked for once a session has a stand-in: the Actor graph table at "
+                    "+{:X} reads as class '{}' offset {} (wanted .?AVActor@@ at 72)",
+              address - base, named ? cls : "unreadable", offset);
+        return false;
+    }
+    return hookTable(vtbl, "Actor (hooked at load, to find left-over stand-ins)");
+}
+
 void configureGuard(bool on) { g_guard = on; }
 
 void setWants(RE::Actor* actor, bool weaponDrawn, bool sprinting, bool sneaking) {
@@ -710,6 +798,12 @@ void setWants(RE::Actor* actor, bool weaponDrawn, bool sprinting, bool sneaking)
         slot->wantSprint.store(sprinting, std::memory_order_relaxed);
         slot->wantSneak.store(sneaking ? 1 : 0, std::memory_order_relaxed);
     }
+}
+
+void setWeaponWant(RE::Actor* actor, bool weaponDrawn) {
+    if (!actor) return;
+    if (Slot* slot = find(static_cast<const Holder*>(actor)))
+        slot->wantDrawn.store(weaponDrawn ? 1 : 0, std::memory_order_relaxed);
 }
 
 void release(RE::Actor* actor) {

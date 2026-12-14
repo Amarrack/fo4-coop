@@ -79,7 +79,8 @@ struct Settings {
     // sex, race, headparts, colors, body, morphs, bones (or all).
     std::vector<std::string> lookParts = {"all"};
     bool                     syncGear = true;     // equipped armor, clothes and weapons
-    bool                     syncMods = true;     // and the mods attached to weapons (decide look and sound)
+    bool                     syncMods = false;    // and the mods attached to weapons (off: retest 12, see the INI)
+    bool                     standinCleanup = true;  // remove stand-ins a save kept from an earlier session
     bool                     syncWeapons = true;  // weapons too (armor and clothes only when off)
     // For narrowing down a gear crash: form ids never to put on a stand-in, and
     // how many items to put on at most (0 = no limit).

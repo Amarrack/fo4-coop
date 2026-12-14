@@ -152,8 +152,10 @@ void sample(const RE::IAnimationGraphManagerHolder* holder, bool standIn) {
         auto& seen = standIn ? g_sampledStandIn : g_sampledNpc;
         if (seen.size() >= kMaxSamples || !seen.insert(key).second) return;
     }
-    LOG_I(Anim, "{} {:08X} state: {}; its values: {}", standIn ? "stand-in" : "NPC", actor->GetFormID(),
-          actorState(actor), graphValues(holder));
+    // The record it was placed from tells a left-over stand-in from the game's own people.
+    const auto* npc = const_cast<RE::Actor*>(actor)->GetNPC();
+    LOG_I(Anim, "{} {:08X} (record {:08X}) state: {}; its values: {}", standIn ? "stand-in" : "NPC", actor->GetFormID(),
+          npc ? npc->GetFormID() : 0u, actorState(actor), graphValues(holder));
 }
 
 }  // namespace wp::plugin::anim_spy
