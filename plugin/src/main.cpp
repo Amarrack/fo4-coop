@@ -91,6 +91,8 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
     {
         const auto settings = wp::plugin::loadSettings(kIniPath);
         wp::plugin::diag::init(settings, a_f4se->RuntimeVersion(), a_f4se->F4SEVersion());
+        if (!wp::plugin::diag::logFolder().empty())
+            wp::plugin::setUserIniPath((wp::plugin::diag::logFolder() / "user.ini").string());
     }
     LOG_I(Core, "WastelandParty loaded");
     wp::plugin::main_thread::install();

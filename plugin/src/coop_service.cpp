@@ -89,6 +89,27 @@ void CoopService::start(const Settings& s) {
           s.address, s.port, s.moveMode, s.syncGear, s.syncLooks);
 }
 
+void CoopService::remember(const std::string& name, const std::string& address, std::uint16_t port) {
+    const std::string kIni = userIniPath().empty() ? "Data/F4SE/Plugins/WastelandParty.ini" : userIniPath();
+    std::scoped_lock lock(lifecycle_);
+    const std::string n = name.substr(0, 32);
+    if (!n.empty() && n != base_.name) {
+        base_.name = n;
+        saveSetting(kIni, "name", n);
+        LOG_I(Ui, "character name set to '{}' (saved to {})", n, kIni);
+    }
+    if (!address.empty() && address != base_.address) {
+        base_.address = address;
+        saveSetting(kIni, "address", address);
+        LOG_I(Ui, "join address set to {} (saved to {})", address, kIni);
+    }
+    if (port && port != base_.port) {
+        base_.port = port;
+        saveSetting(kIni, "port", std::to_string(port));
+        LOG_I(Ui, "host port set to {} (saved to {})", port, kIni);
+    }
+}
+
 void CoopService::host(std::uint16_t port, const std::string& name) {
     Settings s = settings();
     s.mode = "host";

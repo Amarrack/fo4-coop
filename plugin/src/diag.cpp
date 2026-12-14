@@ -220,6 +220,7 @@ void writeFiles() {
                          : std::string("MISSING from Data")));
 
     for (const auto& line : iniLines("Data/F4SE/Plugins/WastelandParty.ini")) head("WastelandParty.ini: " + line);
+    for (const auto& line : iniLines(g_folder / "user.ini")) head("user.ini (choices made in game): " + line);
     for (const auto& line : iniLines(gameIniFolder() / "Fallout4Custom.ini")) head("Fallout4Custom.ini: " + line);
     const auto txt = pluginsTxt();
     std::size_t enabled = 0, listed = 0;
@@ -398,6 +399,7 @@ fs::path saveReportBundle(std::string& error) {
     addFile(f4seFolder / "f4se.log", "logs/f4se.log");
     addFile(f4seFolder / "f4se_loader.log", "logs/f4se_loader.log");
     addFile("Data/F4SE/Plugins/WastelandParty.ini", "ini/WastelandParty.ini");
+    addFile(g_folder / "user.ini", "ini/user.ini");
     addFile(gameIniFolder() / "Fallout4Custom.ini", "ini/Fallout4Custom.ini");
     addFile(gameIniFolder() / "Fallout4Prefs.ini", "ini/Fallout4Prefs.ini");
     addFile(pluginsTxt(), "ini/plugins.txt");

@@ -115,3 +115,38 @@ TEST_CASE("sessions measure round trips both ways and log what they decide") {
     for (const auto& line : hostLog) sawJoin |= line.find("joined as player 1") != std::string::npos;
     CHECK(sawJoin);
 }
+
+TEST_CASE("players with the same name (one Steam account on two PCs) stay distinct") {
+    auto hub = makeLoopbackHub();
+    auto hostT = makeLoopbackTransport(hub);
+    auto aT = makeLoopbackTransport(hub);
+    auto bT = makeLoopbackTransport(hub);
+
+    SessionConfig hc;
+    hc.playerName = "Nick";
+    HostSession host(*hostT, hc);
+    REQUIRE(host.start(27015));
+
+    SessionConfig gc;
+    gc.playerName = "Nick";  // same as the host, and as each other
+    ClientSession a(*aT, gc), b(*bT, gc);
+    REQUIRE(a.join("host"));
+    REQUIRE(b.join("host"));
+    for (Tick t = 1; t < 30; ++t) {
+        host.update(t);
+        a.update(t);
+        b.update(t);
+    }
+    REQUIRE(a.state() == ClientSession::State::InSession);
+    REQUIRE(b.state() == ClientSession::State::InSession);
+    CHECK(a.playerId() != b.playerId());
+    CHECK(a.avatar() != b.avatar());
+
+    const auto players = host.players();
+    REQUIRE(players.size() == 3);
+    CHECK(players[0].name == "Nick");
+    CHECK(players[1].name == "Nick (2)");
+    CHECK(players[2].name == "Nick (3)");
+    // Guests see the numbered names too.
+    CHECK(b.players().at(players[1].id) == "Nick (2)");
+}

@@ -30,8 +30,23 @@ bool toBool(const std::string& v) { return v == "1" || v == "true" || v == "on" 
 
 }  // namespace
 
+namespace {
+std::string g_userIni;
+void readInto(Settings& s, const std::string& path);
+}  // namespace
+
+void setUserIniPath(const std::string& path) { g_userIni = path; }
+const std::string& userIniPath() { return g_userIni; }
+
 Settings loadSettings(const std::string& path) {
     Settings s;
+    readInto(s, path);
+    if (!g_userIni.empty()) readInto(s, g_userIni);  // what the player chose in game wins
+    return s;
+}
+
+namespace {
+void readInto(Settings& s, const std::string& path) {
     std::ifstream in(path);
     std::string line;
     while (std::getline(in, line)) {
@@ -82,7 +97,33 @@ Settings loadSettings(const std::string& path) {
         else if (key.starts_with("log_")) s.logCategories.emplace_back(key.substr(4), val);
         else if (key == "puppet_base") s.puppetBase = static_cast<std::uint32_t>(std::stoul(val, nullptr, 16));
     }
-    return s;
+}
+}  // namespace
+
+bool saveSetting(const std::string& path, const std::string& key, const std::string& value) {
+    std::vector<std::string> lines;
+    {
+        std::ifstream in(path);
+        std::string line;
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            lines.push_back(line);
+        }
+    }
+    bool found = false;
+    for (auto& line : lines) {
+        const auto t = trim(line);
+        if (t.empty() || t[0] == ';' || t[0] == '#') continue;
+        const auto eq = t.find('=');
+        if (eq == std::string::npos || trim(t.substr(0, eq)) != key) continue;
+        line = key + " = " + value;
+        found = true;
+        break;
+    }
+    if (!found) lines.push_back(key + " = " + value);
+    std::ofstream out(path, std::ios::trunc);
+    for (const auto& line : lines) out << line << "\r\n";
+    return static_cast<bool>(out);
 }
 
 }  // namespace wp::plugin

@@ -197,15 +197,23 @@ void drawCoopWindow(const CoopStatus& st, float scale) {
     const bool active = st.mode == CoopStatus::Mode::Hosting || st.mode == CoopStatus::Mode::InSession ||
                         st.mode == CoopStatus::Mode::Connecting;
     if (!active) {
-        ImGui::InputText("Your name", g_name, sizeof(g_name));
+        theme::section("CHARACTER");
+        ImGui::InputText("Name", g_name, sizeof(g_name));
+        ImGui::TextDisabled("What other players see over your character. Saved for next time.");
         ImGui::Spacing();
         theme::section("HOST");
         ImGui::InputInt("Port", &g_port, 0, 0);
         g_port = std::clamp(g_port, 1024, 65535);
-        if (theme::button("HOST GAME", 180 * scale)) coop.host(static_cast<std::uint16_t>(g_port), g_name);
+        if (theme::button("HOST GAME", 180 * scale)) {
+            coop.remember(g_name, "", static_cast<std::uint16_t>(g_port));
+            coop.host(static_cast<std::uint16_t>(g_port), g_name);
+        }
         theme::section("JOIN");
         ImGui::InputText("Address", g_address, sizeof(g_address));
-        if (theme::button("JOIN GAME", 180 * scale)) coop.join(g_address, g_name);
+        if (theme::button("JOIN GAME", 180 * scale)) {
+            coop.remember(g_name, g_address, 0);
+            coop.join(g_address, g_name);
+        }
         ImGui::Spacing();
         const auto& steamInfo = steam::probe();
         if (!steamInfo.loaded) {

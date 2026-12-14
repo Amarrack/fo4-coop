@@ -224,7 +224,22 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
     if (slot == kNoPlayer) return reject(peer, RejectReason::SessionFull, "");
 
     peer.id = slot;
-    peer.name = hello.name.substr(0, 32);
+    // Names only label players (ids tell them apart), but two players called the same
+    // (two PCs on one Steam account, say) get a number, so everyone can tell who is who.
+    std::string name = hello.name.substr(0, 32);
+    if (name.empty()) name = "Player " + std::to_string(slot);
+    auto taken = [&](const std::string& n) {
+        if (n == cfg_.playerName) return true;
+        for (auto& [c, p] : peers_)
+            if (&p != &peer && p.id != kNoPlayer && p.name == n) return true;
+        return false;
+    };
+    if (taken(name)) {
+        const std::string base = name.substr(0, 28);
+        for (int k = 2; taken(name); ++k) name = base + " (" + std::to_string(k) + ")";
+        log(LogLevel::Info, std::format("host: '{}' is taken; calling this player '{}'", hello.name, name));
+    }
+    peer.name = name;
     peer.avatar = registry_.create(EntityKind::PlayerAvatar, slot);
 
     Welcome w;

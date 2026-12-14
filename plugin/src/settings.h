@@ -74,6 +74,13 @@ struct Settings {
     float         driftWarnMeters = 4.f;  // log when a stand-in is this far from its player
 };
 
+// Reads the INI, then the player's own choices from the user INI (if set), which win.
 Settings loadSettings(const std::string& path);
+// Documents\My Games\Fallout4\F4SE\WastelandParty\user.ini: the name, address and port
+// typed in the Co-op window. Kept outside the game folder, so updating the mod keeps them.
+void setUserIniPath(const std::string& path);
+const std::string& userIniPath();
+// Sets `key = value` in the INI, replacing the key's line or adding one at the end.
+bool saveSetting(const std::string& path, const std::string& key, const std::string& value);
 
 }  // namespace wp::plugin

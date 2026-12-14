@@ -41,6 +41,8 @@ public:
     // Defaults for the Co-op window and INI auto-start, from WastelandParty.ini.
     void configure(const Settings& s);
     const Settings& settings() const { return base_; }
+    // Keeps what the player typed in the Co-op window, and writes it to the INI.
+    void remember(const std::string& name, const std::string& address, std::uint16_t port);
 
     void start(const Settings& s);   // no-op if mode=off; restarts if already running
     void host(std::uint16_t port, const std::string& name);
