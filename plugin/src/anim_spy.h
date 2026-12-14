@@ -30,6 +30,9 @@ private:
     const char* prev_;
 };
 
+// The label of the innermost Origin on this thread; null when the call is not one of ours.
+const char* currentOrigin();
+
 // An actor's graph was sent `event`; `taken` is the graph's answer.
 void onActorEvent(const RE::IAnimationGraphManagerHolder* holder, const RE::BSFixedString& event, bool taken,
                   bool standIn);

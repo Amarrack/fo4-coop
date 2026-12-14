@@ -109,7 +109,7 @@ private:
         int  weaponHold = 0;             // ticks to leave the weapon alone after its player's own draw event
         int  sprintOn = -1;              // sprint state last given to the game for it (-1 = none yet)
         int  sprintHold = 0;             // ticks to leave sprint alone after its player's own sprint event
-        int  gait = -1;                  // gait its animation was last told: 0 standing, 1 walk, 2 run, 3 sprint
+        int  gait = -1;                  // gait its animation was last told: 0 standing, 1 walk, 2 jog, 3 run, 4 sprint
         int  gaitWant = -1;              // gait its player reports, and for how many ticks
         int  gaitTicks = 0;
         int  gaitLogs = 0;
@@ -148,9 +148,9 @@ private:
     bool weaponDrawNative_ = true;
     bool actionReplay_ = true;           // INI action_replay: sprint, draw, attack ... as game actions
     std::vector<RE::BSFixedString> gaitVars_;        // INI gait_vars
-    int gaitValues_[3] = {0, 1, 1};                  // INI gait_values: walk, run, sprint
+    int gaitValues_[4] = {0, 1, 1, 1};               // INI gait_values: walk, jog, run, sprint
     RE::BSFixedString gaitMovingVar_;                // INI gait_moving_var
-    std::vector<RE::BSFixedString> gaitWalkEvents_, gaitRunEvents_;  // INI gait_walk_events / gait_run_events
+    std::vector<RE::BSFixedString> gaitWalkEvents_, gaitJogEvents_, gaitRunEvents_;  // INI gait_*_events
     bool customBase_ = true;
     bool standinPlugin_ = false;
     bool warnedNoPlugin_ = false;

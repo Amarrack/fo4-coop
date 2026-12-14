@@ -42,6 +42,14 @@ struct Local {
 };
 void setLocals(RE::Actor* actor, std::vector<Local> locals);
 
+// What its player is doing, so the game's own decisions for this stand-in can be
+// overruled: a stand-in is an NPC to the game, and the game puts an NPC's weapon away
+// and stops its sprint when its own AI sees no reason for them (retest 10). While
+// `guard` is on, the game's "put away" is refused while the player has the weapon out
+// (and its "draw" while it is away), and its sprint stop while the player sprints.
+void configureGuard(bool on);
+void setWants(RE::Actor* actor, bool weaponDrawn, bool sprinting);
+
 struct Stats {
     bool          hooked = false;
     std::uint64_t preUpdates = 0;   // times the game asked to update this stand-in's graph
@@ -50,6 +58,8 @@ struct Stats {
     bool          readOk = false;
     std::uint64_t channelWrites = 0;  // polled values we replaced (Speed, Direction ...)
     int           channels = -1;      // channels on its graph that go through our hook; -1 = not looked yet
+    std::uint64_t blockedDraws = 0;   // the game's own draw/put-away calls we refused
+    std::uint64_t blockedEvents = 0;  // the game's own animation events we refused
 };
 Stats stats(RE::Actor* actor);
 // One line for the log: which copied values this stand-in's graph kept, changed or lacks.

@@ -342,7 +342,8 @@ void logState(RE::Actor* actor, const ActorState& s, int animWrites, bool follow
           d.readBack, d.readOk ? "read ok" : "not read", s.locomotion, std::hypot(s.vel.x, s.vel.y), eventsPlayed,
           eventsRefused);
     LOG_D(Anim, "anim values avatar {}: {}", s.id, anim_drive::describe(actor));
-    LOG_D(Anim, "stand-in state avatar {}: {}", s.id, anim_spy::actorState(actor));
+    LOG_D(Anim, "stand-in state avatar {}: {}; the game's own weapon calls refused {}, events refused {}", s.id,
+          anim_spy::actorState(actor), d.blockedDraws, d.blockedEvents);
 }
 
 float dist2d(const RE::NiPoint3& a, const Vec3& b) {
@@ -369,12 +370,15 @@ void Puppets::configure(const Settings& s) {
     anim_spy::setEnabled(s.animSpy);
     gaitVars_.clear();
     for (const auto& n : s.gaitVars) gaitVars_.emplace_back(n.c_str());
-    for (std::size_t i = 0; i < 3; ++i)
+    for (std::size_t i = 0; i < 4; ++i)
         if (i < s.gaitValues.size()) gaitValues_[i] = s.gaitValues[i];
+    anim_drive::configureGuard(s.standinGuard);
     gaitMovingVar_ = s.gaitMovingVar.c_str();
     gaitWalkEvents_.clear();
+    gaitJogEvents_.clear();
     gaitRunEvents_.clear();
     for (const auto& n : s.gaitWalkEvents) gaitWalkEvents_.emplace_back(n.c_str());
+    for (const auto& n : s.gaitJogEvents) gaitJogEvents_.emplace_back(n.c_str());
     for (const auto& n : s.gaitRunEvents) gaitRunEvents_.emplace_back(n.c_str());
     customBase_ = s.puppetCustomBase;
     standinPlugin_ = s.standinPlugin;
@@ -495,25 +499,28 @@ void Puppets::playEvent(NetId avatar, const std::string& name) {
 void Puppets::applyGait(RE::Actor* actor, Puppet& p, NetId id, int gait) {
     std::vector<anim_drive::Local> locals;
     if (gait > 0)
-        for (const auto& var : gaitVars_) locals.push_back({var, gaitValues_[std::clamp(gait, 1, 3) - 1]});
+        for (const auto& var : gaitVars_) locals.push_back({var, gaitValues_[std::clamp(gait, 1, 4) - 1]});
     if (!gaitMovingVar_.empty()) locals.push_back({gaitMovingVar_, gait > 0 ? 1 : 0});
     anim_drive::setLocals(actor, std::move(locals));
     std::string tried;
-    // Walk or run changed: also try the gait's events, in order, until one is taken.
-    const int before = p.gait <= 0 ? 0 : (p.gait == 1 ? 1 : 2), now = gait <= 0 ? 0 : (gait == 1 ? 1 : 2);
+    // Walk, jog or run changed (sprint counts as run here: it has its own action): try
+    // the gait's events, in order, until one is taken. These are the names the game
+    // itself sends its NPCs ("Walk" was recorded in retest 10, "Run" was accepted).
+    const auto cls = [](int g) { return g <= 0 ? 0 : (std::min)(g, 3); };
+    const int before = cls(p.gait), now = cls(gait);
     if (now != 0 && now != before) {
-        anim_spy::Origin origin(now == 1 ? "our walk gait" : "our run gait");
-        for (const auto& ev : now == 1 ? gaitWalkEvents_ : gaitRunEvents_) {
+        anim_spy::Origin origin(now == 1 ? "our walk gait" : now == 2 ? "our jog gait" : "our run gait");
+        for (const auto& ev : now == 1 ? gaitWalkEvents_ : now == 2 ? gaitJogEvents_ : gaitRunEvents_) {
             const bool ok = actor->NotifyAnimationGraphImpl(ev);
             tried += std::format("{} {}, ", ev.c_str(), ok ? "taken" : "not taken");
             if (ok) break;
         }
     }
-    if (p.gaitLogs < 40) {
+    if (p.gaitLogs < 60) {
         ++p.gaitLogs;
-        static const char* const kNames[] = {"standing", "walk", "run", "sprint"};
-        LOG_D(Anim, "gait of avatar {}'s stand-in: {} -> {}; events: {}; {}", id, kNames[std::clamp(p.gait, 0, 3)],
-              kNames[std::clamp(gait, 0, 3)], tried.empty() ? "none sent" : tried, anim_spy::actorState(actor));
+        static const char* const kNames[] = {"standing", "walk", "jog", "run", "sprint"};
+        LOG_D(Anim, "gait of avatar {}'s stand-in: {} -> {}; events: {}; {}", id, kNames[std::clamp(p.gait, 0, 4)],
+              kNames[std::clamp(gait, 0, 4)], tried.empty() ? "none sent" : tried, anim_spy::actorState(actor));
     }
     p.gait = gait;
 }
@@ -982,6 +989,7 @@ void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
             const int moving = (s.locomotion > 0 || (p.animMoving == 1 && p.stillTicks < 9)) ? 1 : 0;
             if (moving != p.animMoving && actor->Get3D()) {
                 const auto& ev = moving ? animMoveStart_ : animMoveStop_;
+                anim_spy::Origin origin("our move start/stop");
                 const bool ok = !ev.empty() && actor->NotifyAnimationGraphImpl(ev);
                 if (p.eventLogs < 20) {
                     ++p.eventLogs;
@@ -992,8 +1000,12 @@ void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
             }
             // Gait and sprint, once its player has held them for a tenth of a second
             // (the speed they are read from wobbles around the limits).
-            if (s.locomotion != p.gaitWant) {
-                p.gaitWant = s.locomotion;
+            // Walk, jog and run from its player's speed (80, 155 and 351 on Nick's
+            // character), sprint from its player's own sprint flag.
+            const float planar = std::hypot(s.vel.x, s.vel.y);
+            const int gaitNow = s.locomotion == 0 ? 0 : s.locomotion >= 3 ? 4 : planar < 105.f ? 1 : planar < 250.f ? 2 : 3;
+            if (gaitNow != p.gaitWant) {
+                p.gaitWant = gaitNow;
                 p.gaitTicks = 0;
             } else if (p.gaitTicks < 1000) {
                 ++p.gaitTicks;
@@ -1001,11 +1013,12 @@ void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
             if (p.sprintHold > 0) --p.sprintHold;
             if (actor->Get3D() && p.gaitTicks >= 3) {
                 if (p.gaitWant != p.gait) applyGait(actor, p, s.id, p.gaitWant);
-                const int wantSprint = p.gaitWant == 3 ? 1 : 0;
+                const int wantSprint = p.gaitWant == 4 ? 1 : 0;
                 if (p.sprintOn < 0 && !wantSprint) p.sprintOn = 0;
                 else if (actionReplay_ && p.sprintHold == 0 && wantSprint != p.sprintOn)
                     setSprint(actor, p, s.id, wantSprint != 0, "from its player's state");
             }
+            anim_drive::setWants(actor, (s.flags & ActorFlags::kWeaponDrawn) != 0, p.sprintOn == 1);
         }
         else {
             anim_drive::release(actor);
@@ -1086,6 +1099,7 @@ bool nativeEquip(RE::Actor* a, std::uint32_t formId, bool equip) {
 // Runs a native job and reports it done the same way a Papyrus call does, so the
 // queue keeps its pacing.
 bool runNative(RE::Actor* a, CallbackPtr cb, std::uint32_t formId, bool equip) {
+    anim_spy::Origin origin("our gear change");  // a weapon swap's own put-away must pass the guard
     const bool ok = nativeEquip(a, formId, equip);
     if (ok && equip) ++diag::counters().gearApplied;
     if (ok) LOG_D(Gear, "native {} {:08X} on {:08X}: done", equip ? "equip" : "unequip", formId, a ? a->GetFormID() : 0u);

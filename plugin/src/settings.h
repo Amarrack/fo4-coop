@@ -31,13 +31,17 @@ struct Settings {
     // Record of the animation events and states of stand-ins and of real human NPCs.
     bool                     animSpy = true;
     // The gait told to a stand-in's own animation: these whole-number values are set to
-    // gaitValues (walk, run, sprint) while it moves, gaitMovingVar to 1 moving / 0
+    // gaitValues (walk, jog, run, sprint) while it moves, gaitMovingVar to 1 moving / 0
     // standing, and the events are tried in order when it changes between walk and run.
     std::vector<std::string> gaitVars = {"iSyncLocomotionSpeed", "iLocomotionSpeedState"};
-    std::vector<int>         gaitValues = {0, 1, 1};
+    std::vector<int>         gaitValues = {0, 1, 1, 1};  // walk, jog, run, sprint
     std::string              gaitMovingVar = "iSyncIdleLocomotion";
     std::vector<std::string> gaitWalkEvents = {"walkStart", "Walk"};
-    std::vector<std::string> gaitRunEvents = {"runStart", "Run", "Jog"};
+    std::vector<std::string> gaitJogEvents = {"Jog", "Run"};
+    std::vector<std::string> gaitRunEvents = {"Run", "runStart", "Jog"};
+    // A stand-in is an NPC to the game, whose AI puts its weapon away and stops its
+    // sprint. On: those decisions are refused while its player says otherwise.
+    bool                     standinGuard = true;
     // One-off animations: the events our player's graph accepts are replayed on the
     // stand-ins elsewhere. animEventSkip: names never sent.
     bool                     animEvents = true;

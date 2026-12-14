@@ -57,6 +57,9 @@ struct Slot {
     bool          haveAfter = false;
     Values                     values;           // under g_mtx
     std::vector<Local>         locals;           // under g_mtx
+    std::atomic<int>           wantDrawn{-1};    // its player's weapon: -1 unknown, 0 away, 1 out
+    std::atomic<bool>          wantSprint{false};
+    std::atomic<std::uint64_t> blockedDraws{0}, blockedEvents{0};
     std::atomic<std::uint64_t> preUpdates{0};
     std::atomic<float>         wrote{0}, readBack{0};
     std::atomic<bool>          readOk{false};
@@ -86,11 +89,81 @@ Slot* find(const Holder* h) {
 using notify_t = bool (*)(Holder*, const RE::BSFixedString&);
 std::atomic<notify_t> g_origNotify{nullptr};
 
+std::atomic<bool> g_guard{true};
+
+// True for an event the game itself sends a stand-in against what its player is doing.
+bool overruled(const Slot& slot, const char* event) {
+    if (!event || !g_guard.load(std::memory_order_relaxed) || anim_spy::currentOrigin()) return false;
+    if (slot.wantDrawn.load(std::memory_order_relaxed) == 1 &&
+        (_stricmp(event, "Unequip") == 0 || _stricmp(event, "weapUnequip") == 0 || _stricmp(event, "weaponSheathe") == 0))
+        return true;
+    if (slot.wantSprint.load(std::memory_order_relaxed) && _stricmp(event, "SprintStop") == 0) return true;
+    return false;
+}
+
 bool notifyThunk(Holder* self, const RE::BSFixedString& event) {
+    Slot* slot = find(self);
+    if (slot && overruled(*slot, event.c_str())) {
+        if (slot->blockedEvents.fetch_add(1, std::memory_order_relaxed) < 12)
+            LOG_I(Anim, "stand-in {:08X}: refused the game's own '{}' (its player has the weapon {}, sprinting {}); {}",
+                  static_cast<const RE::Actor*>(self)->GetFormID(), event.c_str(),
+                  slot->wantDrawn.load() == 1 ? "out" : "away", slot->wantSprint.load(),
+                  anim_spy::actorState(static_cast<const RE::Actor*>(self)));
+        return false;
+    }
     const auto orig = g_origNotify.load();
     const bool taken = orig ? orig(self, event) : false;
-    anim_spy::onActorEvent(self, event, taken, find(self) != nullptr);
+    anim_spy::onActorEvent(self, event, taken, slot != nullptr);
     return taken;
+}
+
+// The actor's own draw / put-away function (main table, slot 0xC9). The game's AI calls
+// it for NPCs; for a stand-in only calls that agree with its player go through.
+constexpr std::size_t kDrawWeapon = 0xC9;
+using draw_t = void (*)(RE::Actor*, bool);
+std::atomic<draw_t> g_origDraw{nullptr};
+std::atomic<bool>   g_drawHookTried{false};
+
+void drawThunk(RE::Actor* self, bool draw) {
+    if (g_guard.load(std::memory_order_relaxed) && self) {
+        if (Slot* slot = find(static_cast<const Holder*>(self))) {
+            const int want = slot->wantDrawn.load(std::memory_order_relaxed);
+            if (want >= 0 && (want == 1) != draw && !anim_spy::currentOrigin()) {
+                if (slot->blockedDraws.fetch_add(1, std::memory_order_relaxed) < 12)
+                    LOG_I(Anim, "stand-in {:08X}: refused the game's own {} (its player has the weapon {}); {}",
+                          self->GetFormID(), draw ? "weapon draw" : "weapon put-away", want == 1 ? "out" : "away",
+                          anim_spy::actorState(self));
+                return;
+            }
+        }
+    }
+    if (const auto orig = g_origDraw.load()) orig(self, draw);
+}
+
+// Once, from the first live stand-in: only when its main table is the Actor table the
+// headers name and the slot holds a function of the game.
+void hookDraw(RE::Actor* actor) {
+    if (g_drawHookTried.exchange(true)) return;
+    auto** vtbl = *reinterpret_cast<std::uintptr_t***>(actor);
+    const auto address = reinterpret_cast<std::uintptr_t>(vtbl);
+    const REL::Relocation<std::uintptr_t> expected{RE::VTABLE::Actor[0]};
+    const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+    char cls[96] = "?";
+    std::uint32_t offset = 0xFFFFFFFFu;
+    const bool named = rtti::className(address, cls, sizeof(cls), &offset);
+    const auto was = reinterpret_cast<std::uintptr_t>(vtbl[kDrawWeapon]);
+    LOG_I(Anim, "stand-in main table: Fallout4.exe+{:X} (Actor table expected +{:X}), class '{}' offset {}, draw slot "
+                "holds +{:X}",
+          address - base, expected.address() - base, named ? cls : "unreadable", offset, was - base);
+    if (address != expected.address() || !named || offset != 0 || !rtti::inGameImage(was)) {
+        LOG_W(Anim, "not guarding the stand-in's weapon draw: its main table is not the one expected");
+        return;
+    }
+    g_origDraw = reinterpret_cast<draw_t>(vtbl[kDrawWeapon]);
+    const auto mine = reinterpret_cast<std::uintptr_t>(&drawThunk);
+    if (REL::WriteSafe(reinterpret_cast<std::uintptr_t>(&vtbl[kDrawWeapon]), &mine, sizeof(mine)))
+        LOG_I(Anim, "weapon draw guard on for stand-ins");
+    else LOG_W(Anim, "could not install the weapon draw guard");
 }
 
 void preThunk(const Holder* self, const GraphMgr& mgr) {
@@ -587,6 +660,10 @@ void drive(RE::Actor* actor, const ActorState& s) {
             if (!candidate.holder.load()) {
                 candidate.values = {};
                 candidate.locals.clear();
+                candidate.wantDrawn = -1;
+                candidate.wantSprint = false;
+                candidate.blockedDraws = 0;
+                candidate.blockedEvents = 0;
                 candidate.preUpdates = 0;
                 candidate.readOk = false;
                 candidate.channelWrites = 0;
@@ -605,6 +682,7 @@ void drive(RE::Actor* actor, const ActorState& s) {
             }
         if (!slot) return;  // more stand-ins than slots: the rest keep the old path
         LOG_I(Anim, "animation drive on for stand-in {:08X}", actor->GetFormID());
+        hookDraw(actor);
     }
     std::scoped_lock lock(g_mtx);
     slot->values.count = std::min<int>(s.animCount, kMaxAnimFloats);
@@ -616,6 +694,16 @@ void setLocals(RE::Actor* actor, std::vector<Local> locals) {
     if (!actor) return;
     std::scoped_lock lock(g_mtx);
     if (Slot* slot = find(static_cast<const Holder*>(actor))) slot->locals = std::move(locals);
+}
+
+void configureGuard(bool on) { g_guard = on; }
+
+void setWants(RE::Actor* actor, bool weaponDrawn, bool sprinting) {
+    if (!actor) return;
+    if (Slot* slot = find(static_cast<const Holder*>(actor))) {
+        slot->wantDrawn.store(weaponDrawn ? 1 : 0, std::memory_order_relaxed);
+        slot->wantSprint.store(sprinting, std::memory_order_relaxed);
+    }
 }
 
 void release(RE::Actor* actor) {
@@ -681,6 +769,8 @@ Stats stats(RE::Actor* actor) {
         out.readOk = slot->readOk.load();
         out.channelWrites = slot->channelWrites.load();
         out.channels = slot->channels.load();
+        out.blockedDraws = slot->blockedDraws.load();
+        out.blockedEvents = slot->blockedEvents.load();
     }
     return out;
 }

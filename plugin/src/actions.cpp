@@ -102,6 +102,8 @@ std::optional<Id> forEvent(std::string_view event) {
     if (e == "blockstart") return Id::LeftAttack;
     if (e == "blockstop") return Id::LeftRelease;
     if (e == "reloadstart") return Id::Reload;
+    if (e.ends_with("sightedstart")) return Id::Sighted;
+    if (e.ends_with("sightedend")) return Id::SightedRelease;
     return std::nullopt;
 }
 

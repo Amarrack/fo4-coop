@@ -81,6 +81,7 @@ void setPlayerRace(const RE::TESRace* race) { g_race = race; }
 
 Origin::Origin(const char* label) : prev_(t_origin) { t_origin = label; }
 Origin::~Origin() { t_origin = prev_; }
+const char* currentOrigin() { return t_origin; }
 
 std::string actorState(const RE::Actor* actor) {
     if (!actor) return "no actor";

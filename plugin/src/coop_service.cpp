@@ -252,6 +252,15 @@ void CoopService::Impl::sampleAnimation(RE::PlayerCharacter* player, ActorState&
     animLogged = true;
 }
 
+// The player's speed multiplier (0), action points (1) or carry weight (2), for the
+// log: retest 10 had Nick's own character stuck at a slow jog after holstering.
+static float ownValue(RE::PlayerCharacter* player, int which) {
+    auto* avs = RE::ActorValue::GetSingleton();
+    if (!avs || !player) return -1.f;
+    auto* info = which == 0 ? avs->speedMult : which == 1 ? avs->actionPoints : avs->carryWeight;
+    return info ? player->GetActorValue(*info) : -1.f;
+}
+
 // Queues a read of the player's state on the game thread.
 void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
     main_thread::post([this, avatar, tick] {
@@ -324,11 +333,12 @@ void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
             const auto* ui = RE::UI::GetSingleton();
             LOG_D(Move, "we are at ({:.0f}, {:.0f}, {:.0f}) heading {:.2f}, speed {:.0f}, loco {}, flags {:02X}, "
                         "graph Speed {:.0f}, cell {:08X}, 3D at {}({:.0f}, {:.0f}, {:.0f}), menu mode {} "
-                        "(avatar {}, tick {}); our state: {}",
+                        "(avatar {}, tick {}); our state: {}; speed mult {:.0f}, action points {:.0f}, carry weight "
+                        "{:.0f}",
                   s.pos.x, s.pos.y, s.pos.z, s.yaw, std::hypot(s.vel.x, s.vel.y), s.locomotion, s.flags,
                   s.animCount > 0 ? s.anim[0] : -1.f, player->parentCell->GetFormID(), root ? "" : "(no 3D) ",
                   world.x, world.y, world.z, ui ? static_cast<long long>(ui->menuMode) : -1LL, avatar, tick,
-                  anim_spy::actorState(player));
+                  anim_spy::actorState(player), ownValue(player, 0), ownValue(player, 1), ownValue(player, 2));
         }
         lastLocal = s;
 
