@@ -101,7 +101,7 @@ void ensureHooked(RE::PlayerCharacter* player) {
     const bool ours = named && std::strcmp(cls, ".?AVPlayerCharacter@@") == 0 && offset == 0x48;
     LOG_I(Anim, "graph-holder vtable of our player: Fallout4.exe+{:X}, class '{}', part at +{:X} ({})", address - base,
           named ? cls : "unreadable", offset, ours ? "as expected" : "NOT what we expected");
-    if (!ours || !rtti::inGameImage(vtbl[kNotify])) {
+    if (!ours || !rtti::inGameImage(reinterpret_cast<std::uintptr_t>(vtbl[kNotify]))) {
         LOG_E(Anim, "not hooking our player's animation events: unexpected vtable; one-off animations won't be sent");
         return;
     }
