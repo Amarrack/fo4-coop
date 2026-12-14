@@ -260,10 +260,18 @@ void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
         // What we send, every 5 s, so the other side's log can be checked against it.
         if (tick >= nextSelfLog) {
             nextSelfLog = tick + 5 * kTickRate;
+            // The 3D's own position as a cross-check: in the first two-PC test the host's
+            // reference position never changed although Nick walked (over Remote Desktop).
+            RE::NiPoint3 world{};
+            const auto* root = player->Get3D();
+            if (root) world = root->world.translate;
+            const auto* ui = RE::UI::GetSingleton();
             LOG_D(Move, "we are at ({:.0f}, {:.0f}, {:.0f}) heading {:.2f}, speed {:.0f}, loco {}, flags {:02X}, "
-                        "graph Speed {:.0f}, cell {:08X} (avatar {}, tick {})",
+                        "graph Speed {:.0f}, cell {:08X}, 3D at {}({:.0f}, {:.0f}, {:.0f}), menu mode {} "
+                        "(avatar {}, tick {})",
                   s.pos.x, s.pos.y, s.pos.z, s.yaw, std::hypot(s.vel.x, s.vel.y), s.locomotion, s.flags,
-                  s.animCount > 0 ? s.anim[0] : -1.f, player->parentCell->GetFormID(), avatar, tick);
+                  s.animCount > 0 ? s.anim[0] : -1.f, player->parentCell->GetFormID(), root ? "" : "(no 3D) ",
+                  world.x, world.y, world.z, ui ? static_cast<long long>(ui->menuMode) : -1LL, avatar, tick);
         }
         lastLocal = s;
 
