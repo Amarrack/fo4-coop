@@ -191,7 +191,7 @@ void onChannel(std::size_t k, void* channel) {
     float ours = 0;
     {
         std::scoped_lock lock(g_mtx);
-        const auto count = static_cast<std::size_t>(std::max(slot->values.count, 0));
+        const auto count = static_cast<std::size_t>((std::max)(slot->values.count, 0));
         std::size_t index = g_floats.size();
         for (std::size_t i = 0; i < g_floats.size() && name[0]; ++i)
             if (_stricmp(g_floats[i].name.c_str(), name) == 0) index = i;
