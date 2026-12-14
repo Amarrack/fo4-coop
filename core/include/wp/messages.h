@@ -11,7 +11,7 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 5;
+inline constexpr std::uint16_t kProtocolVersion = 6;
 
 enum class MsgType : std::uint8_t {
     Hello = 1,

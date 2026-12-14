@@ -18,9 +18,10 @@ struct Settings {
     // Animation sync. The same names must be listed on every PC (it is the same INI file).
     bool                     animSync = true;
     // Graph variables copied from each player to their stand-in. "int:Name" is an int.
-    // Names the game's graph lacks are logged as MISSING and do nothing. At most 6 and 16.
-    std::vector<std::string> animFloats = {"Speed", "Direction", "TurnDelta", "int:iSyncIdleLocomotion",
-                                           "int:iSyncSprintState", "int:iSyncTurnState"};
+    // Names the game's graph lacks are logged as MISSING and do nothing. At most 12 and 16.
+    std::vector<std::string> animFloats = {"Speed", "Direction", "TurnDelta", "SpeedSmoothed", "TurnDeltaSmoothed",
+                                           "DirectionDegrees", "Pitch", "int:iSyncIdleLocomotion",
+                                           "int:iSyncSprintState"};
     std::vector<std::string> animBools = {"IsSprinting", "isJumping", "IsAttacking", "IsBlocking", "IsReloading"};
     // One-off animations: the events our player's graph accepts are replayed on the
     // stand-ins elsewhere. animEventSkip: names never sent.

@@ -32,7 +32,8 @@ struct Values {
     std::uint16_t bools = 0;
 };
 
-constexpr std::size_t kMaxTables = 32;   // distinct channel classes we can hook
+constexpr std::size_t kMaxTables = 32;     // distinct channel classes we can hook
+constexpr std::size_t kMaxInstances = 48;  // channel objects tracked per stand-in
 
 struct Slot {
     std::atomic<const Holder*> holder{nullptr};  // key; null = free
@@ -40,7 +41,11 @@ struct Slot {
     std::array<std::atomic<bool>, kMaxTables> channelLogged{};  // per hooked channel class
     std::atomic<std::uint64_t> channelWrites{0};
     std::atomic<std::uint64_t> postUpdates{0};
-    std::atomic<int>           channels{-1};     // channels of its own found on its graph; -1 = not looked yet
+    std::atomic<int>           channels{-1};     // channels on its graph that we drive; -1 = not looked yet
+    // The channel objects on this stand-in's graph, refreshed before each of its graph
+    // updates. A polled channel is ours when it is in this list.
+    std::array<std::atomic<const void*>, kMaxInstances> instances{};
+    std::atomic<int>           instanceCount{0};
     std::atomic<bool>          scanListLogged{false}, scanProblemLogged{false};
     Values                     values;           // under g_mtx
     std::atomic<std::uint64_t> preUpdates{0};
@@ -69,6 +74,8 @@ void preThunk(const Holder* self, const GraphMgr& mgr) {
     if (const auto orig = g_origPre.load()) orig(self, mgr);
     Slot* slot = find(self);
     if (!slot) return;  // not a stand-in: the usual case, no lock taken
+    // Which channel objects are this stand-in's, as of this update (the polls follow).
+    scanChannels(*slot, &mgr);
     Values v;
     std::vector<Var> floats;
     std::vector<RE::BSFixedString> bools;
@@ -94,10 +101,7 @@ void postThunk(const Holder* self, const GraphMgr& mgr) {
     if (const auto orig = g_origPost.load()) orig(self, mgr);
     Slot* slot = find(self);
     if (!slot) return;
-    // Find this stand-in's channels: early, again once its graph has surely loaded, and
-    // every ~10 s after that for classes that only appear later (a drawn weapon).
-    const auto update = slot->postUpdates.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (update == 2 || update == 30 || update == 150 || update % 600 == 0) scanChannels(*slot, &mgr);
+    slot->postUpdates.fetch_add(1, std::memory_order_relaxed);
     RE::BSFixedString first;
     bool isInt = false;
     {
@@ -122,11 +126,16 @@ void postThunk(const Holder* self, const GraphMgr& mgr) {
 // for stand-ins only, replace the polled value with the one their player sent.
 //
 // Nothing here trusts header ids. The channels are found on a live stand-in's own graph
-// manager, each class is named by the game's type information, and a class is hooked
-// only after one of its objects pointed back at our stand-in at the place we expect:
+// manager and each class is named by the game's type information:
 //   graph manager: +0x10 and +0x28 arrays of channel pointers (data, capacity, count)
-//   channel:       +0x10 variable name, +0x18 value, +0x20 owning actor; vfunc 1 = poll
+//   channel:       +0x10 variable name, +0x18 value; vfunc 1 = poll
 // Every read of game memory in the scan is guarded: a wrong guess ends the scan.
+//
+// Retest 7 confirmed that layout (12 channels listed with the right names and values)
+// and showed that only some classes keep their actor at +0x20: Speed, Direction and
+// TurnDelta don't, so their polls were never recognised as a stand-in's. A polled
+// channel is now recognised by being one of the objects on a stand-in's own graph,
+// which the scan lists again before every update of that graph.
 
 constexpr int kMaxScan = 96;  // channels looked at on one graph manager
 
@@ -151,7 +160,7 @@ struct Table {
     const char*                 fallbackVar = nullptr;  // when the channel's own name isn't in our lists
 };
 std::array<Table, kMaxTables> g_tables;      // filled in order; an entry never changes once hooked
-std::size_t                   g_tableCount = 0;  // under g_chanMtx
+std::atomic<std::size_t>      g_tableCount{0};   // written under g_chanMtx
 std::mutex                    g_chanMtx;
 std::atomic<int>              g_driven{0};   // stand-ins with a slot
 
@@ -173,15 +182,18 @@ bool channelName(const void* channel, char* out, std::size_t size) {
 
 void onChannel(std::size_t k, void* channel) {
     if (g_driven.load(std::memory_order_relaxed) <= 0) return;
-    const auto* owner = *reinterpret_cast<const RE::Actor* const*>(static_cast<const char*>(channel) + 0x20);
-    if (!owner) return;
     Slot* slot = nullptr;
-    for (auto& s : g_slots)
-        if (s.actor.load(std::memory_order_acquire) == owner) {
-            slot = &s;
-            break;
-        }
+    for (auto& s : g_slots) {
+        if (!s.holder.load(std::memory_order_acquire)) continue;
+        const auto n = static_cast<std::size_t>(std::clamp(s.instanceCount.load(std::memory_order_acquire), 0,
+                                                           static_cast<int>(kMaxInstances)));
+        for (std::size_t i = 0; i < n && !slot; ++i)
+            if (s.instances[i].load(std::memory_order_relaxed) == channel) slot = &s;
+        if (slot) break;
+    }
     if (!slot) return;  // some other actor's channel: untouched
+    const auto* owner = slot->actor.load(std::memory_order_acquire);
+    if (!owner) return;
 
     const Table& table = g_tables[k];
     char name[64];
@@ -247,7 +259,6 @@ struct ChannelInfo {
     void*          channel = nullptr;
     std::uintptr_t vtable = 0;
     std::uintptr_t poll = 0;
-    const void*    owner = nullptr;
     std::uint32_t  raw = 0;
     char           var[64]{};
 };
@@ -281,7 +292,6 @@ int readChannels(const void* managerRef, ChannelInfo* out, int max, std::uint32_
                 c.channel = ch;
                 c.vtable = vtable;
                 c.poll = reinterpret_cast<const std::uintptr_t*>(vtable)[1];
-                c.owner = *reinterpret_cast<const void* const*>(static_cast<const char*>(ch) + 0x20);
                 c.raw = *reinterpret_cast<const std::uint32_t*>(static_cast<const char*>(ch) + 0x18);
                 c.var[0] = 0;
                 const char* text =
@@ -334,24 +344,31 @@ const char* fallbackFor(const char* cls) {
     return nullptr;
 }
 
-// Hooks one channel class (once). True when it is hooked after the call.
-bool hookTable(const ChannelInfo& c, const char* cls, ChanType type) {
+// The table index of a hooked channel class, -1 when it isn't hooked.
+int tableOf(std::uintptr_t vtable) {
+    const auto n = g_tableCount.load(std::memory_order_acquire);
+    for (std::size_t i = 0; i < n; ++i)
+        if (g_tables[i].vtable.load(std::memory_order_relaxed) == vtable) return static_cast<int>(i);
+    return -1;
+}
+
+// Hooks one channel class (once). Returns its table index, -1 when it couldn't be hooked.
+int hookTable(const ChannelInfo& c, const char* cls, ChanType type) {
     std::scoped_lock lock(g_chanMtx);
-    for (std::size_t i = 0; i < g_tableCount; ++i)
-        if (g_tables[i].vtable.load() == c.vtable) return true;
-    if (g_tableCount == kMaxTables) {
+    if (const int known = tableOf(c.vtable); known >= 0) return known;
+    const std::size_t k = g_tableCount.load();
+    if (k == kMaxTables) {
         static bool said = false;
         if (!said) LOG_W(Anim, "more than {} channel classes; '{}' and later ones aren't driven", kMaxTables, cls);
         said = true;
-        return false;
+        return -1;
     }
     // The poll function must be the game's own: this also stops a second hook on a
     // table we already patched.
     if (!rtti::inGameImage(c.poll)) {
         LOG_W(Anim, "channel class {}: its poll function isn't inside Fallout4.exe; left alone", cls);
-        return false;
+        return -1;
     }
-    const std::size_t k = g_tableCount;
     Table& t = g_tables[k];
     t.type = type;
     std::snprintf(t.cls, sizeof(t.cls), "%s", cls);
@@ -362,19 +379,20 @@ bool hookTable(const ChannelInfo& c, const char* cls, ChanType type) {
     if (!REL::WriteSafe(reinterpret_cast<std::uintptr_t>(&vtbl[1]), &thunk, sizeof(thunk))) {
         LOG_E(Anim, "channel class {}: could not write the hook", cls);
         t.orig.store(nullptr);
-        return false;
+        return -1;
     }
     t.vtable.store(c.vtable);
-    ++g_tableCount;
+    g_tableCount.store(k + 1, std::memory_order_release);
     const auto base = rtti::imageBase();
     LOG_I(Anim, "channel class {} ({}) hooked: table Fallout4.exe+{:X}, poll was +{:X}", cls, typeName(type),
           c.vtable - base, c.poll - base);
-    return true;
+    return static_cast<int>(k);
 }
 
-// Looks at the channels on this stand-in's graph and hooks the classes that are ours to
-// drive. Runs from the graph update hook, a few times per stand-in (graphs load late,
-// and drawing a weapon can bring new channels).
+// Lists the channel objects on this stand-in's graph, hooks any class not hooked yet,
+// and records the objects so their polls are recognised. Runs from the graph update
+// hook before every update of a stand-in's graph: graphs load late, drawing a weapon
+// can bring new channels, and a list that is one update old is never stale.
 void scanChannels(Slot& slot, const void* managerRef) {
     const auto* actor = slot.actor.load(std::memory_order_acquire);
     if (!actor || !managerRef) return;
@@ -382,47 +400,52 @@ void scanChannels(Slot& slot, const void* managerRef) {
     std::uint32_t  counts[2]{};
     std::uintptr_t managerVtable = 0;
     const int n = readChannels(managerRef, found.data(), kMaxScan, counts, &managerVtable);
-    char managerClass[96];
-    const bool named = managerVtable != 0 && rtti::className(managerVtable, managerClass, sizeof(managerClass));
-    const bool isManager = named && std::strstr(managerClass, "BSAnimationGraphManager") != nullptr;
-    if (n <= 0 || !isManager) {
-        if (!slot.scanProblemLogged.exchange(true))
-            LOG_W(Anim, "stand-in {:08X}: no animation channels read yet (result {}, lists {} and {}, graph manager "
-                        "class '{}'); run and sprint speeds can't be forced until they are",
+    if (n <= 0) {
+        slot.instanceCount.store(0, std::memory_order_release);
+        // Normal for the first updates (no graph yet); say so once if it stays that way.
+        if (slot.preUpdates.load(std::memory_order_relaxed) > 300 && !slot.scanProblemLogged.exchange(true)) {
+            char managerClass[96];
+            const bool named = managerVtable != 0 && rtti::className(managerVtable, managerClass, sizeof(managerClass));
+            LOG_W(Anim, "stand-in {:08X}: no animation channels read (result {}, lists {} and {}, graph manager class "
+                        "'{}'); run and sprint speeds can't be forced",
                   actor->GetFormID(), n, counts[0], counts[1], named ? managerClass : "unreadable");
-        if (!isManager) return;
+        }
+        return;
     }
-    const bool list = n > 0 && !slot.scanListLogged.exchange(true);
-    if (list)
-        LOG_I(Anim, "stand-in {:08X}: {} animation channels on its graph ({} bound, {} bumped)", actor->GetFormID(), n,
-              counts[0], counts[1]);
-    int ours = 0, hooked = 0;
+    const bool list = !slot.scanListLogged.exchange(true);
+    if (list) {
+        char managerClass[96];
+        const bool named = rtti::className(managerVtable, managerClass, sizeof(managerClass));
+        LOG_I(Anim, "stand-in {:08X}: {} animation channels on its graph ({} bound, {} bumped), graph manager class '{}'",
+              actor->GetFormID(), n, counts[0], counts[1], named ? managerClass : "unreadable");
+    }
+    std::size_t driven = 0;
     for (int i = 0; i < n; ++i) {
         const ChannelInfo& c = found[static_cast<std::size_t>(i)];
+        int table = tableOf(c.vtable);
         char decorated[160];
         char cls[48] = "?";
         ChanType type = ChanType::Other;
-        const bool haveName = rtti::className(c.vtable, decorated, sizeof(decorated));
-        const bool actorChannel = haveName && parseChannelClass(decorated, cls, sizeof(cls), type);
-        const bool mine = c.owner == actor;
-        if (actorChannel && mine) ++ours;
-        bool isHooked = false;
-        if (actorChannel && mine && type != ChanType::Other) isHooked = hookTable(c, cls, type);
-        if (isHooked) ++hooked;
+        bool haveName = false, actorChannel = false;
+        if (table < 0 || list) {  // a class we haven't met, or the one-time listing
+            haveName = rtti::className(c.vtable, decorated, sizeof(decorated));
+            actorChannel = haveName && parseChannelClass(decorated, cls, sizeof(cls), type);
+            if (table < 0 && actorChannel && type != ChanType::Other) table = hookTable(c, cls, type);
+        }
+        if (table >= 0 && driven < kMaxInstances) slot.instances[driven++].store(c.channel, std::memory_order_relaxed);
         if (list) {
             float value = 0;
             std::memcpy(&value, &c.raw, sizeof(value));
-            LOG_I(Anim, "  channel {}: {} ({}) variable '{}', value {} / {:.2f}, owner {}, {}", i,
+            LOG_I(Anim, "  channel {}: {} ({}) variable '{}', value {} / {:.2f}, {}", i,
                   actorChannel ? cls : (haveName ? decorated : "unnamed class"), typeName(type),
-                  static_cast<const char*>(c.var),
-                  static_cast<std::int32_t>(c.raw), value, mine ? "this stand-in" : "something else",
-                  isHooked ? "driven by us" : "left alone");
+                  static_cast<const char*>(c.var), static_cast<std::int32_t>(c.raw), value,
+                  table >= 0 ? "goes through our hook" : "left alone");
         }
     }
-    slot.channels.store(ours);
+    slot.instanceCount.store(static_cast<int>(driven), std::memory_order_release);
+    slot.channels.store(static_cast<int>(driven));
     if (list)
-        LOG_I(Anim, "stand-in {:08X}: {} of those channels are its own, {} now go through our hook", actor->GetFormID(),
-              ours, hooked);
+        LOG_I(Anim, "stand-in {:08X}: {} of its {} channels go through our hook", actor->GetFormID(), driven, n);
 }
 
 // Hooks the vtable this holder really uses (read from the live object), once.
@@ -493,6 +516,7 @@ void drive(RE::Actor* actor, const ActorState& s) {
                 candidate.channelWrites = 0;
                 candidate.postUpdates = 0;
                 candidate.channels = -1;
+                candidate.instanceCount = 0;
                 candidate.scanListLogged = false;
                 candidate.scanProblemLogged = false;
                 for (auto& c : candidate.channelLogged) c = false;
@@ -516,6 +540,7 @@ void release(RE::Actor* actor) {
     const Holder* holder = static_cast<const Holder*>(actor);
     std::scoped_lock lock(g_mtx);
     if (Slot* slot = find(holder)) {
+        slot->instanceCount.store(0, std::memory_order_release);
         slot->holder.store(nullptr, std::memory_order_release);
         slot->actor.store(nullptr, std::memory_order_release);
         g_driven.fetch_sub(1);
@@ -525,6 +550,7 @@ void release(RE::Actor* actor) {
 void releaseAll() {
     std::scoped_lock lock(g_mtx);
     for (auto& s : g_slots) {
+        s.instanceCount.store(0, std::memory_order_release);
         s.holder.store(nullptr, std::memory_order_release);
         s.actor.store(nullptr, std::memory_order_release);
     }

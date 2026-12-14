@@ -41,7 +41,7 @@ struct Stats {
     float         readBack = 0;     // ... and what the graph held after its update
     bool          readOk = false;
     std::uint64_t channelWrites = 0;  // polled values we replaced (Speed, Direction ...)
-    int           channels = -1;      // channels found on its graph that are its own; -1 = not looked yet
+    int           channels = -1;      // channels on its graph that go through our hook; -1 = not looked yet
 };
 Stats stats(RE::Actor* actor);
 

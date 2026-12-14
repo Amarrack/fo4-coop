@@ -15,7 +15,7 @@ inline constexpr PlayerId kNoPlayer      = 0xFF;
 inline constexpr NetId    kInvalidNetId  = 0;
 inline constexpr int      kMaxPlayers    = 4;
 inline constexpr int      kTickRate      = 30;   // snapshots per second
-inline constexpr int      kMaxAnimFloats = 6;    // animation graph floats carried per snapshot
+inline constexpr int      kMaxAnimFloats = 12;    // animation graph floats carried per snapshot
 
 struct Vec3 {
     float x = 0, y = 0, z = 0;

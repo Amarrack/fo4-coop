@@ -27,7 +27,7 @@ void put(BitWriter& w, const ActorState& s) {
     w.writeU8(s.flags);
     w.writeQuantized(s.health, 0.0f, 1.0f, 8);
     const int n = std::min<int>(s.animCount, kMaxAnimFloats);
-    w.writeBits(static_cast<std::uint32_t>(n), 3);
+    w.writeBits(static_cast<std::uint32_t>(n), 4);
     for (int i = 0; i < n; ++i) w.writeQuantized(s.anim[i], -kAnimRange, kAnimRange, 16);
     w.writeBool(s.animBools != 0);
     if (s.animBools) w.writeU16(s.animBools);
@@ -47,7 +47,7 @@ ActorState getActorState(BitReader& r) {
     s.locomotion = static_cast<std::uint16_t>(r.readBits(2));
     s.flags = r.readU8();
     s.health = r.readQuantized(0.0f, 1.0f, 8);
-    s.animCount = static_cast<std::uint8_t>(r.readBits(3));
+    s.animCount = static_cast<std::uint8_t>(r.readBits(4));
     if (s.animCount > kMaxAnimFloats) s.animCount = kMaxAnimFloats;
     for (int i = 0; i < s.animCount; ++i) s.anim[i] = r.readQuantized(-kAnimRange, kAnimRange, 16);
     if (r.readBool()) s.animBools = r.readU16();

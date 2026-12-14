@@ -333,7 +333,7 @@ void logState(RE::Actor* actor, const ActorState& s, int animWrites, bool follow
           actor->GetWeaponMagicDrawn(), (s.flags & ActorFlags::kWeaponDrawn) != 0, s.health, speed, direction,
           animWrites, actor->Get3D() != nullptr, actor->IsDisabled(), following);
     const auto d = anim_drive::stats(actor);
-    LOG_D(Anim, "anim drive avatar {}: hooked {}, {} graph updates, {} channels of its own found, {} channel values "
+    LOG_D(Anim, "anim drive avatar {}: hooked {}, {} graph updates, {} of its channels go through our hook, {} channel values "
                 "replaced, first value sent {:.1f}, wrote {:.1f}, graph has {:.1f} after its update ({}), player loco {}, "
                 "speed {:.0f}, events played {} / refused {}",
           s.id, d.hooked, d.preUpdates, d.channels, d.channelWrites, s.animCount > 0 ? s.anim[0] : 0.f, d.wrote,
