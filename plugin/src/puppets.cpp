@@ -5,6 +5,8 @@
 #include <cmath>
 #include <format>
 #include <type_traits>
+#include <cctype>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -155,8 +157,56 @@ bool callOn(RE::TESObjectREFR* ref, const char* fn, CallbackPtr cb, Args... args
 // argument (DrawWeapon, Enable) went through on the same stand-in. So the target is
 // packed by hand here, as the script object already bound to it, and a refusal logs
 // what was and wasn't found.
+// The parameters of a script method as this game's VM has them (name, raw type).
+struct MethodParam {
+    std::string name;
+    bool        isObject = false;
+    int         rawType = 0;
+};
+std::optional<std::vector<MethodParam>> methodParams(const char* className, const char* fnName) {
+    auto v = vm();
+    if (!v) return std::nullopt;
+    RE::BSTSmartPointer<RE::BSScript::ObjectTypeInfo> type;
+    if (!v->GetScriptObjectType(RE::BSFixedString(className), type) || !type) return std::nullopt;
+    const RE::BSFixedString wanted(fnName);
+    for (auto* t = type.get(); t; t = t->parentTypeInfo.get()) {
+        const auto* funcs = t->GetMemberFuncIter();
+        for (std::uint32_t i = 0; i < t->GetNumMemberFuncs(); ++i) {
+            const auto& f = funcs[i].func;
+            if (!f || f->GetName() != wanted) continue;
+            std::vector<MethodParam> out;
+            for (std::uint32_t k = 0; k < f->GetParamCount(); ++k) {
+                RE::BSFixedString name;
+                RE::BSScript::TypeInfo info;
+                f->GetParam(k, name, info);
+                MethodParam mp;
+                mp.name = name.c_str();
+                mp.rawType = static_cast<int>(info.GetRawType());
+                mp.isObject = info.GetRawType() == RE::BSScript::TypeInfo::RawType::kObject;
+                out.push_back(std::move(mp));
+            }
+            return out;
+        }
+    }
+    return std::nullopt;
+}
+
 bool keepOffsetFromActor(RE::Actor* actor, RE::Actor* target, float ox, float oy, float angleZ, float catchUp,
                          float followRadius) {
+    // Pack exactly the parameters this game's KeepOffsetFromActor has, by name: we
+    // assumed Skyrim's nine and every call was refused.
+    static std::optional<std::vector<MethodParam>> sig;
+    static bool looked = false;
+    if (!looked) {
+        looked = true;
+        sig = methodParams("Actor", "KeepOffsetFromActor");
+        if (!sig) LOG_W(Papyrus, "Actor.KeepOffsetFromActor: not found in the VM's Actor type");
+        else {
+            std::string text;
+            for (const auto& mp : *sig) text += std::format("{}{} (type {})", text.empty() ? "" : ", ", mp.name, mp.rawType);
+            LOG_I(Papyrus, "Actor.KeepOffsetFromActor has {} parameters: {}", sig->size(), text);
+        }
+    }
     auto v = vm();
     const auto h = handleFor(actor);
     if (!v || !h || !target) return false;
@@ -165,18 +215,32 @@ bool keepOffsetFromActor(RE::Actor* actor, RE::Actor* target, float ox, float oy
     auto other = boundObject(target, "Actor");
     if (!other && ensureBound(target, RE::BSScript::kActor)) other = boundObject(target, "Actor");
     ++diag::counters().papyrusCalls;
-    const auto pack = [other, ox, oy, angleZ, catchUp, followRadius](RE::BSScrapArray<RE::BSScript::Variable>& a) {
-        a = RE::BSScrapArray<RE::BSScript::Variable>{9};
-        if (other) a.at(0) = other;
-        else a.at(0) = nullptr;
-        a.at(1) = ox;
-        a.at(2) = oy;
-        a.at(3) = 0.0f;
-        a.at(4) = 0.0f;
-        a.at(5) = 0.0f;
-        a.at(6) = angleZ;
-        a.at(7) = catchUp;
-        a.at(8) = followRadius;
+    // Values by parameter name (lower case); anything else we don't know gets 0.
+    auto valueFor = [&](std::string n) -> float {
+        std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (n == "afoffsetx") return ox;
+        if (n == "afoffsety") return oy;
+        if (n == "afoffsetanglez") return angleZ;
+        if (n == "afcatchupradius") return catchUp;
+        if (n == "affollowradius") return followRadius;
+        return 0.0f;
+    };
+    std::vector<MethodParam> params;
+    if (sig) params = *sig;
+    else params = {{"arTarget", true}, {"afOffsetX"}, {"afOffsetY"}, {"afOffsetZ"}, {"afOffsetAngleX"},
+                   {"afOffsetAngleY"}, {"afOffsetAngleZ"}, {"afCatchUpRadius"}, {"afFollowRadius"}};
+    std::vector<float> floats;
+    for (const auto& mp : params) floats.push_back(mp.isObject ? 0.0f : valueFor(mp.name));
+    const auto pack = [other, params, floats](RE::BSScrapArray<RE::BSScript::Variable>& a) {
+        a = RE::BSScrapArray<RE::BSScript::Variable>{static_cast<std::uint32_t>(params.size())};
+        for (std::size_t i = 0; i < params.size(); ++i) {
+            if (params[i].isObject) {
+                if (other) a.at(static_cast<std::uint32_t>(i)) = other;
+                else a.at(static_cast<std::uint32_t>(i)) = nullptr;
+            } else {
+                a.at(static_cast<std::uint32_t>(i)) = floats[i];
+            }
+        }
         return true;
     };
     bool ok = v->DispatchMethodCall(h, RE::BSFixedString("Actor"), RE::BSFixedString("KeepOffsetFromActor"), pack,
@@ -770,17 +834,6 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
                 LOG_W(Move, "avatar {}'s stand-in can't walk (Papyrus refused KeepOffsetFromActor); placing it exactly "
                             "and animating it from its player's data until that works",
                       s.id);
-                // Narrow down the refusal: a call with a float argument, and one with an
-                // object argument (the logs show calls with neither go through).
-                static bool probed = false;
-                if (!probed) {
-                    probed = true;
-                    const bool f = fire(actor, "SetAlpha", 1.0f, false);
-                    const bool o = fire(actor, "SetLookAt", static_cast<RE::TESObjectREFR*>(me), false);
-                    if (o) fire(actor, "ClearLookAt");
-                    LOG_I(Papyrus, "probe on {:08X}: SetAlpha(float) {}, SetLookAt(object) {}", actor->GetFormID(),
-                          f ? "accepted" : "REFUSED", o ? "accepted" : "REFUSED");
-                }
                 // With its AI running, the game resets Speed every frame on a stand-in
                 // that isn't walking by itself (retest 3), so the copied values never show.
                 if (slideAiOff_ && !p.aiOff) {
@@ -856,7 +909,11 @@ void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
             for (std::size_t i = 0; i < floats; ++i) actor->SetGraphVariableFloat(animFloats_[i], s.anim[i]);
             p.animWrites += static_cast<int>(floats);
             // The walk cycle starts and stops on graph events, not on Speed alone.
-            const int moving = s.locomotion > 0 ? 1 : 0;
+            // Stop only after 0.3 s standing: locomotion flickers between 0 and 1 at
+            // walking pace, and retest 4 saw start/stop sent every 30-60 ms.
+            if (s.locomotion > 0) p.stillTicks = 0;
+            else ++p.stillTicks;
+            const int moving = (s.locomotion > 0 || (p.animMoving == 1 && p.stillTicks < 9)) ? 1 : 0;
             if (moving != p.animMoving && actor->Get3D()) {
                 const auto& ev = moving ? animMoveStart_ : animMoveStop_;
                 const bool ok = !ev.empty() && actor->NotifyAnimationGraphImpl(ev);

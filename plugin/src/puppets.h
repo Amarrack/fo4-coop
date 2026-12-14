@@ -73,6 +73,7 @@ private:
         bool aiOff = false;      // we turned its AI off for sliding
         int  animMoving = -1;    // last move event sent: -1 none, 0 stop, 1 start
         int  eventLogs = 0;
+        int  stillTicks = 0;
         bool loggedMove = false;
         RE::NiPoint3 markerPos{};
         bool checked3D = false;
