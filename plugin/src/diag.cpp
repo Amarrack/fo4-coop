@@ -34,11 +34,13 @@ namespace fs = std::filesystem;
 namespace wp::plugin::diag {
 
 namespace detail {
-std::array<std::atomic<std::uint8_t>, kCatCount> g_levels = [] {
-    std::array<std::atomic<std::uint8_t>, kCatCount> a;
-    for (auto& l : a) l.store(static_cast<std::uint8_t>(LogLevel::Info));
-    return a;
-}();
+// Info until the INI is read (static storage, so set before any other code runs).
+std::array<std::atomic<std::uint8_t>, kCatCount> g_levels{
+    std::atomic<std::uint8_t>{2}, std::atomic<std::uint8_t>{2}, std::atomic<std::uint8_t>{2},
+    std::atomic<std::uint8_t>{2}, std::atomic<std::uint8_t>{2}, std::atomic<std::uint8_t>{2},
+    std::atomic<std::uint8_t>{2}, std::atomic<std::uint8_t>{2}, std::atomic<std::uint8_t>{2},
+    std::atomic<std::uint8_t>{2}, std::atomic<std::uint8_t>{2}, std::atomic<std::uint8_t>{2}};
+static_assert(kCatCount == 12, "one initializer per category");
 }  // namespace detail
 
 namespace {
