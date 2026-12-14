@@ -160,12 +160,11 @@ std::optional<std::vector<MethodParam>> methodParams(const char* className, cons
     if (!v) return std::nullopt;
     RE::BSTSmartPointer<RE::BSScript::ObjectTypeInfo> type;
     if (!v->GetScriptObjectType(RE::BSFixedString(className), type) || !type) return std::nullopt;
-    const RE::BSFixedString wanted(fnName);
     for (auto* t = type.get(); t; t = t->parentTypeInfo.get()) {
         const auto* funcs = t->GetMemberFuncIter();
         for (std::uint32_t i = 0; i < t->GetNumMemberFuncs(); ++i) {
             const auto& f = funcs[i].func;
-            if (!f || f->GetName() != wanted) continue;
+            if (!f || _stricmp(f->GetName().c_str(), fnName) != 0) continue;
             std::vector<MethodParam> out;
             for (std::uint32_t k = 0; k < f->GetParamCount(); ++k) {
                 RE::BSFixedString name;
@@ -748,7 +747,9 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
         const float dx = lead.x - p.markerPos.x, dy = lead.y - p.markerPos.y;
         if (dx * dx + dy * dy > 30.f * 30.f) {
             markerJumped = dx * dx + dy * dy > 200.f * 200.f;
-            marker->data.location = lead;
+            marker->data.location.x = lead.x;
+            marker->data.location.y = lead.y;
+            marker->data.location.z = lead.z;
             if (auto* node = marker->Get3D()) node->local.translate = lead;
             p.markerPos = lead;
         }
