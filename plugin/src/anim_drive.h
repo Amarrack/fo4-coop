@@ -46,9 +46,10 @@ void setLocals(RE::Actor* actor, std::vector<Local> locals);
 // overruled: a stand-in is an NPC to the game, and the game puts an NPC's weapon away
 // and stops its sprint when its own AI sees no reason for them (retest 10). While
 // `guard` is on, the game's "put away" is refused while the player has the weapon out
-// (and its "draw" while it is away), and its sprint stop while the player sprints.
+// (and its "draw" while it is away), its sprint stop while the player sprints, and its
+// sneak start/stop against the player's.
 void configureGuard(bool on);
-void setWants(RE::Actor* actor, bool weaponDrawn, bool sprinting);
+void setWants(RE::Actor* actor, bool weaponDrawn, bool sprinting, bool sneaking);
 
 struct Stats {
     bool          hooked = false;

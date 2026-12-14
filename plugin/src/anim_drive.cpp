@@ -59,6 +59,7 @@ struct Slot {
     std::vector<Local>         locals;           // under g_mtx
     std::atomic<int>           wantDrawn{-1};    // its player's weapon: -1 unknown, 0 away, 1 out
     std::atomic<bool>          wantSprint{false};
+    std::atomic<int>           wantSneak{-1};    // -1 unknown, 0 standing, 1 sneaking
     std::atomic<std::uint64_t> blockedDraws{0}, blockedEvents{0};
     std::atomic<std::uint64_t> preUpdates{0};
     std::atomic<float>         wrote{0}, readBack{0};
@@ -98,6 +99,9 @@ bool overruled(const Slot& slot, const char* event) {
         (_stricmp(event, "Unequip") == 0 || _stricmp(event, "weapUnequip") == 0 || _stricmp(event, "weaponSheathe") == 0))
         return true;
     if (slot.wantSprint.load(std::memory_order_relaxed) && _stricmp(event, "SprintStop") == 0) return true;
+    const int sneak = slot.wantSneak.load(std::memory_order_relaxed);
+    if (sneak == 1 && _stricmp(event, "sneakStop") == 0) return true;
+    if (sneak == 0 && _stricmp(event, "sneakStart") == 0) return true;
     return false;
 }
 
@@ -662,6 +666,7 @@ void drive(RE::Actor* actor, const ActorState& s) {
                 candidate.locals.clear();
                 candidate.wantDrawn = -1;
                 candidate.wantSprint = false;
+                candidate.wantSneak = -1;
                 candidate.blockedDraws = 0;
                 candidate.blockedEvents = 0;
                 candidate.preUpdates = 0;
@@ -698,11 +703,12 @@ void setLocals(RE::Actor* actor, std::vector<Local> locals) {
 
 void configureGuard(bool on) { g_guard = on; }
 
-void setWants(RE::Actor* actor, bool weaponDrawn, bool sprinting) {
+void setWants(RE::Actor* actor, bool weaponDrawn, bool sprinting, bool sneaking) {
     if (!actor) return;
     if (Slot* slot = find(static_cast<const Holder*>(actor))) {
         slot->wantDrawn.store(weaponDrawn ? 1 : 0, std::memory_order_relaxed);
         slot->wantSprint.store(sprinting, std::memory_order_relaxed);
+        slot->wantSneak.store(sneaking ? 1 : 0, std::memory_order_relaxed);
     }
 }
 

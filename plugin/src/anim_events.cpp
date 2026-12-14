@@ -54,7 +54,12 @@ bool thunk(Holder* self, const RE::BSFixedString& event) {
     {
         std::scoped_lock lock(g_mtx);
         first = g_seen.size() < 400 && g_seen.insert(key + (taken ? "+" : "-")).second;
-        if (taken && !g_skip.contains(key)) {
+        // The ends of held actions are sent even when our own graph has no use for them
+        // (retest 11: 'attackRelease' was never taken here, so the stand-in elsewhere
+        // kept its trigger pulled and the single shot sounded like automatic fire).
+        const bool ending = key == "attackrelease" || key == "blockstop" || key == "sprintstop" || key == "sneakstop" ||
+                            key.ends_with("sightedend");
+        if ((taken || ending) && !g_skip.contains(key)) {
             const auto now = std::chrono::steady_clock::now();
             if (now - g_windowStart > std::chrono::seconds(1)) {
                 g_windowStart = now;

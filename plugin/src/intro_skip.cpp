@@ -9,6 +9,7 @@
 
 #include "diag.h"
 #include "main_thread.h"
+#include "puppets.h"
 #include "settings.h"
 
 namespace wp::plugin::intro_skip {
@@ -135,6 +136,10 @@ public:
                 fade(false);
                 logQuest("in Sanctuary", kMQ101);
                 logQuest("in Sanctuary", kMQ102);
+                // The pre-war part of the intro gives the player a casual walk; the stage
+                // that takes it off again was jumped over with the rest.
+                const bool reset = resetAnimArchetype(RE::PlayerCharacter::GetSingleton());
+                LOG_I(Core, "intro skip: animation set reset to neutral: {}", reset ? "call sent" : "call REFUSED");
                 LOG_I(Core, "intro skip: done");
             });
         }

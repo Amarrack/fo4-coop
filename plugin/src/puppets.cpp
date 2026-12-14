@@ -470,6 +470,14 @@ void Puppets::playEvent(NetId avatar, const std::string& name) {
             p.weaponHold = 2 * kTickRate;
         }
     }
+    // Sneak start/stop are plain events (they work as such); the state check waits for
+    // the snapshots to catch up instead of undoing them (retest 11).
+    if (_stricmp(name.c_str(), "sneakStart") == 0 || _stricmp(name.c_str(), "sneakStop") == 0) {
+        p.sneakHold = kTickRate;
+        p.sneakWant = _stricmp(name.c_str(), "sneakStart") == 0 ? 1 : 0;
+        p.sneakTries = 0;
+        anim_drive::setWants(actor, p.weaponWant == 1, p.sprintOn == 1, p.sneakWant == 1);
+    }
     if (!taken) {
         anim_spy::Origin origin("our replay of its player's event");
         taken = actor->NotifyAnimationGraphImpl(RE::BSFixedString(name.c_str()));
@@ -1018,7 +1026,8 @@ void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
                 else if (actionReplay_ && p.sprintHold == 0 && wantSprint != p.sprintOn)
                     setSprint(actor, p, s.id, wantSprint != 0, "from its player's state");
             }
-            anim_drive::setWants(actor, (s.flags & ActorFlags::kWeaponDrawn) != 0, p.sprintOn == 1);
+            anim_drive::setWants(actor, (s.flags & ActorFlags::kWeaponDrawn) != 0, p.sprintOn == 1,
+                                 p.sneakHold > 0 ? p.sneakWant == 1 : (s.flags & ActorFlags::kSneaking) != 0);
         }
         else {
             anim_drive::release(actor);
@@ -1028,20 +1037,27 @@ void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
             actor->SetGraphVariableBool(animBools_[i], (s.animBools >> i) & 1u);
     }
 
-    // Compare with what the stand-in is actually doing, and correct it, a second apart:
-    // Papyrus only has StartSneaking, which toggles like the sneak key.
+    // Sneaking: compared with what the stand-in is doing and corrected with the same
+    // events its player's game uses ('sneakStart' / 'sneakStop', which the stand-in's
+    // animation accepts). The script call StartSneaking only toggles, and in retest 11
+    // it undid the event that had just arrived.
     if (p.sneakCooldown > 0) --p.sneakCooldown;
+    if (p.sneakHold > 0) --p.sneakHold;
     const bool wantSneak = (s.flags & ActorFlags::kSneaking) != 0;
-    // StartSneaking toggles. If the game doesn't report the change on this actor, toggling
-    // again every second left it stuck half-crouched (a47ba4e test): two tries per change.
-    if (static_cast<int>(wantSneak) != p.sneakWant) {
+    if (p.sneakHold == 0 && static_cast<int>(wantSneak) != p.sneakWant) {
         p.sneakWant = wantSneak;
         p.sneakTries = 0;
     }
-    if (wantSneak != actor->IsSneaking() && p.sneakCooldown == 0 && p.sneakTries < 2) {
+    if (p.sneakHold == 0 && p.sneakWant >= 0 && (p.sneakWant == 1) != actor->IsSneaking() && p.sneakCooldown == 0 &&
+        p.sneakTries < 3 && actor->Get3D()) {
         ++p.sneakTries;
-        LOG_D(Anim, "step: StartSneaking (want {})", wantSneak);
-        fire(actor, "StartSneaking");
+        bool ok = false;
+        {
+            anim_spy::Origin origin("our sneak correction");
+            ok = actor->NotifyAnimationGraphImpl(RE::BSFixedString(p.sneakWant == 1 ? "sneakStart" : "sneakStop"));
+        }
+        LOG_D(Anim, "step: sneak {} on avatar {}'s stand-in (try {}): {}; {}", p.sneakWant == 1 ? "start" : "stop", s.id,
+              p.sneakTries, ok ? "taken" : "not taken", anim_spy::actorState(actor));
         p.sneakCooldown = kTickRate;
     }
     if (p.weaponCooldown > 0) --p.weaponCooldown;
@@ -1184,13 +1200,17 @@ void Puppets::applyGear(Puppet& p, RE::Actor* actor, const Equipment& gear) {
         }
         ++added;
         const auto form = item.form;
-        if (nativeGear_) {
+        const bool withMods = syncMods_ && !item.mods.empty();
+        // A weapon's mods decide how it looks and sounds (retest 11: a pipe pistol
+        // without its receiver sounded like another gun). The engine's own equip can't
+        // carry them, so a modded weapon takes the script route: add, attach each mod,
+        // equip. Everything else goes on natively.
+        if (nativeGear_ && !(withMods && !armor)) {
             p.jobs.push_back({std::format("native equip {:08X}", form), [form](RE::Actor* a, CallbackPtr cb) {
                 return runNative(a, cb, form, true);
             }});
             continue;
         }
-        const bool withMods = syncMods_ && !item.mods.empty();
         // EquipItem gives the item to the actor first if it doesn't have one, so a separate
         // AddItem is only needed when mods must be attached to the item before it goes on.
         if (withMods)
@@ -1324,6 +1344,11 @@ namespace wp::plugin {
 std::vector<std::string> Puppets::debugLines() const {
     std::scoped_lock lock(debugMtx_);
     return debugLines_;
+}
+
+bool resetAnimArchetype(RE::Actor* actor) {
+    if (!actor) return false;
+    return fire(actor, "ChangeAnimArchetype", static_cast<RE::BGSKeyword*>(nullptr));
 }
 
 }  // namespace wp::plugin

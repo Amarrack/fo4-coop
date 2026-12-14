@@ -58,6 +58,9 @@ struct CoopService::Impl {
     void run(std::stop_token stop);
     void requestLocalSample(NetId avatar, Tick tick);
     void sampleAnimation(RE::PlayerCharacter* player, ActorState& s);
+    void watchSlowRun(RE::PlayerCharacter* player, const ActorState& s);
+    int  slowRunTicks = 0, slowRunTries = 0;
+    Tick slowRunCheckAt = 0;
 };
 
 // ---------------------------------------------------------------------------------------
@@ -261,6 +264,39 @@ static float ownValue(RE::PlayerCharacter* player, int which) {
     return info ? player->GetActorValue(*info) : -1.f;
 }
 
+// Retests 7, 10 and 11: with the weapon put away, Nick's own character only jogged
+// (115 to 155 instead of 351), the game sent it 'Jog' and 'Walk', and sprint did nothing;
+// with the weapon out everything was normal. Its speed multiplier, action points and
+// carry weight were fine. The test character was made by skipping the intro, and the
+// pre-war part of the intro gives the player a casual walk for exactly that state, so
+// the lead is an animation set (archetype) that was never reset. When the pattern shows
+// (running forward, weapon away, not sneaking, 100 to 200 units a second for two
+// seconds) the animation set is reset once, and the log says whether the speed recovered.
+void CoopService::Impl::watchSlowRun(RE::PlayerCharacter* player, const ActorState& s) {
+    if (!settings.fixSlowRun || slowRunTries >= 2) return;
+    const float speed = std::hypot(s.vel.x, s.vel.y);
+    const float forward = s.vel.x * std::sin(s.yaw) + s.vel.y * std::cos(s.yaw);
+    const bool runFlag = (static_cast<unsigned>(player->moveMode) & 0x80u) != 0;
+    const bool sprintFlag = (static_cast<unsigned>(player->moveMode) & 0x100u) != 0;
+    const bool away = player->weaponState == RE::WEAPON_STATE::kSheathed;
+    if (slowRunCheckAt > 0 && s.tick >= slowRunCheckAt && runFlag && away && speed > 50.f) {
+        slowRunCheckAt = 0;
+        LOG_I(Core, "slow run: after the reset our character runs at {:.0f} with the weapon away ({})", speed,
+              speed > 250.f ? "fixed" : "NOT fixed, the cause is something else");
+    }
+    const bool pattern = runFlag && !sprintFlag && away && !(s.flags & ActorFlags::kSneaking) && speed > 100.f &&
+                         speed < 200.f && forward > 0.9f * speed && ownValue(player, 0) > 95.f;
+    slowRunTicks = pattern ? slowRunTicks + 1 : 0;
+    if (slowRunTicks < 2 * kTickRate || slowRunCheckAt > 0) return;
+    slowRunTicks = 0;
+    ++slowRunTries;
+    const bool sent = resetAnimArchetype(player);
+    slowRunCheckAt = s.tick + 3 * kTickRate;
+    LOG_W(Core, "slow run: our character runs forward at only {:.0f} with the weapon away (speed multiplier {:.0f}); "
+                "resetting its animation set (try {}): {}",
+          speed, ownValue(player, 0), slowRunTries, sent ? "call sent" : "call REFUSED");
+}
+
 // Queues a read of the player's state on the game thread.
 void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
     main_thread::post([this, avatar, tick] {
@@ -340,6 +376,7 @@ void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
                   world.x, world.y, world.z, ui ? static_cast<long long>(ui->menuMode) : -1LL, avatar, tick,
                   anim_spy::actorState(player), ownValue(player, 0), ownValue(player, 1), ownValue(player, 2));
         }
+        watchSlowRun(player, s);
         lastLocal = s;
 
         // Look and gear: checked every half second and second, sent only when changed.

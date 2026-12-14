@@ -98,7 +98,8 @@ private:
         int  pathTicks = 0;
         int  sneakCooldown = 0;
         int  sneakWant = -1;             // last sneak state its player reported
-        int  sneakTries = 0;             // toggles tried since then
+        int  sneakTries = 0;             // tries since then
+        int  sneakHold = 0;              // ticks to leave sneak alone after its player's own sneak event
         bool strippedOutfit = false;     // its own starting clothes taken off
         int  stateTicks = 0;             // for the 5-second state log line
         int  animWrites = 0;             // graph floats written since the last state log
@@ -176,5 +177,10 @@ private:
     std::vector<RE::BSFixedString> animFloats_;
     std::vector<RE::BSFixedString> animBools_;
 };
+
+// Game thread. Puts an actor's animation set back to the neutral one (the script call
+// ChangeAnimArchetype(None)). For a player character whose intro was skipped: the
+// pre-war casual walk otherwise stays on whenever the weapon is put away.
+bool resetAnimArchetype(RE::Actor* actor);
 
 }  // namespace wp::plugin

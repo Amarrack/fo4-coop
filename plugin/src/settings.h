@@ -42,6 +42,9 @@ struct Settings {
     // A stand-in is an NPC to the game, whose AI puts its weapon away and stops its
     // sprint. On: those decisions are refused while its player says otherwise.
     bool                     standinGuard = true;
+    // Our own character runs at a slow jog with the weapon away (a character whose intro
+    // was skipped keeps the pre-war casual walk): reset its animation set once.
+    bool                     fixSlowRun = true;
     // One-off animations: the events our player's graph accepts are replayed on the
     // stand-ins elsewhere. animEventSkip: names never sent.
     bool                     animEvents = true;
@@ -76,7 +79,7 @@ struct Settings {
     // sex, race, headparts, colors, body, morphs, bones (or all).
     std::vector<std::string> lookParts = {"all"};
     bool                     syncGear = true;     // equipped armor, clothes and weapons
-    bool                     syncMods = false;    // experimental: and the mods attached to them
+    bool                     syncMods = true;     // and the mods attached to weapons (decide look and sound)
     bool                     syncWeapons = true;  // weapons too (armor and clothes only when off)
     // For narrowing down a gear crash: form ids never to put on a stand-in, and
     // how many items to put on at most (0 = no limit).
