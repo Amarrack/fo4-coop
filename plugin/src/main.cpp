@@ -9,6 +9,7 @@
 #include "intro_skip.h"
 #include "main_thread.h"
 #include "overlay.h"
+#include "puppets.h"
 #include "settings.h"
 #include "steam_net.h"
 #include "steam_probe.h"
@@ -95,6 +96,7 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
     {
         const auto settings = wp::plugin::loadSettings(kIniPath);
         wp::plugin::diag::init(settings, a_f4se->RuntimeVersion(), a_f4se->F4SEVersion());
+        wp::plugin::diag::setLiveExtra([] { return wp::plugin::Puppets::get().debugLines(); });
         if (!wp::plugin::diag::logFolder().empty())
             wp::plugin::setUserIniPath((wp::plugin::diag::logFolder() / "user.ini").string());
     }

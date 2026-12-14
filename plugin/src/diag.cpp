@@ -4,6 +4,8 @@
 #include <chrono>
 #include <ctime>
 #include <fstream>
+#include <functional>
+#include <thread>
 #include <mutex>
 #include <sstream>
 
@@ -295,6 +297,13 @@ void init(const Settings& s, const REL::Version& runtime, const REL::Version& f4
     writeSystemInfo();
     writeFiles();
     applyLevels(s);
+    // The live debug file: first write now (replacing last run's), then every 5 s.
+    g_liveThread = std::jthread([](std::stop_token st) {
+        while (!st.stop_requested()) {
+            writeLiveFile();
+            for (int k = 0; k < 50 && !st.stop_requested(); ++k) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+    });
 }
 
 void writeLoadOrder() {
@@ -371,6 +380,49 @@ std::string summaryText() {
         o << " " << name(static_cast<Cat>(i)) << "=" << toString(level(static_cast<Cat>(i)));
     o << "\nlogs: " << g_folder.string() << "\n";
     return o.str();
+}
+
+namespace {
+std::mutex                                          g_liveMtx;
+std::function<std::vector<std::string>()>           g_liveExtra;
+std::jthread                                        g_liveThread;
+}  // namespace
+
+void setLiveExtra(std::function<std::vector<std::string>()> extra) {
+    std::scoped_lock lock(g_liveMtx);
+    g_liveExtra = std::move(extra);
+}
+
+void writeLiveFile() {
+    if (g_folder.empty()) return;
+    std::function<std::vector<std::string>()> extra;
+    {
+        std::scoped_lock lock(g_liveMtx);
+        extra = g_liveExtra;
+    }
+    std::ostringstream o;
+    o << "WastelandParty debug snapshot, rewritten every 5 s while the game runs (replaced at each launch).\n"
+         "Full logs: WastelandParty.log next to this folder, and session-*.log in it.\n\n";
+    o << summaryText();
+    o << "\n--- stand-ins ---\n";
+    if (extra) {
+        const auto lines = extra();
+        if (lines.empty()) o << "(none)\n";
+        for (const auto& l : lines) o << l << "\n";
+    }
+    o << "\n--- load order ---\n";
+    for (const auto& l : g_loadOrder) o << l << "\n";
+    o << "\n--- newest log lines ---\n";
+    for (const auto& l : recentLines(600)) o << l << "\n";
+    const auto text = o.str();
+    const auto target = g_folder / "debug-latest.txt";
+    const auto tmp = g_folder / "debug-latest.tmp";
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) return;
+        out.write(text.data(), static_cast<std::streamsize>(text.size()));
+    }
+    MoveFileExW(tmp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING);
 }
 
 fs::path saveReportBundle(std::string& error) {

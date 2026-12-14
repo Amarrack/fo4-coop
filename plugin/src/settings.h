@@ -26,7 +26,7 @@ struct Settings {
     bool                     slideAiOff = true;
     std::string              animMoveStart = "moveStart";
     std::string              animMoveStop = "moveStop";  // false: EnableAI(false) on stand-ins (teleport mode only)
-    std::string              moveMode = "follow";   // follow | path | teleport
+    std::string              moveMode = "path";     // path (follow = path) | teleport
     std::string              spawnMethod = "papyrus";  // papyrus (PlaceActorAtMe) | engine
     bool                     puppetCustomBase = false;  // experimental: own NPC-free base per stand-in
     // Use the blank stand-in characters in WastelandParty.esl (one per player slot).

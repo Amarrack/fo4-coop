@@ -38,7 +38,7 @@ public:
     // INI: puppet_base, anim_sync, anim_floats, anim_bools, puppet_ai, move_mode ...
     void configure(const Settings& s);
     // Switchable from the Co-op window while testing; any thread.
-    void setMoveMode(MoveMode m) { moveMode_ = m; }
+    void setMoveMode(MoveMode m) { moveMode_ = m == MoveMode::Follow ? MoveMode::Path : m; }
     MoveMode moveMode() const { return moveMode_; }
 
     // Spawns missing stand-ins, moves existing ones, removes those of players who left.
@@ -66,7 +66,7 @@ private:
         int  markerTicks = 0;
         int  followTicks = 1000;
         bool following = false;
-        // Papyrus refused KeepOffsetFromActor: place the stand-in exactly instead, so it
+        // Papyrus refused PathToReference: place the stand-in exactly instead, so it
         // still keeps up with its player (it slides rather than walks). Retried every 5 s.
         bool followRefused = false;
         int  followRetry = 0;
@@ -118,7 +118,7 @@ private:
 
     std::uint32_t baseForm_ = 0x00020593;  // generic settler: the template for stand-ins
     std::unordered_map<NetId, Puppet> puppets_;
-    std::atomic<MoveMode> moveMode_ = MoveMode::Follow;
+    std::atomic<MoveMode> moveMode_ = MoveMode::Path;
     bool animSync_ = true;
     bool puppetAi_ = true;
     bool slideAiOff_ = true;

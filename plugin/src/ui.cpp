@@ -266,7 +266,7 @@ void drawCoopWindow(const CoopStatus& st, float scale) {
         ImGui::SameLine();
         bool changed = false;
         const std::pair<const char*, MoveMode> choices[] = {
-            {"FOLLOW", MoveMode::Follow}, {"PATH", MoveMode::Path}, {"EXACT", MoveMode::Teleport}};
+            {"WALK", MoveMode::Path}, {"EXACT", MoveMode::Teleport}};
         for (const auto& [label, m] : choices) {
             if (theme::option(label, mode == static_cast<int>(m))) {
                 mode = static_cast<int>(m);

@@ -80,6 +80,13 @@ const std::vector<std::string>& loadOrder();
 
 // A short plain-text summary (build, versions, session state, links) for the clipboard.
 std::string summaryText();
+
+// debug-latest.txt in the log folder: the Debug tab's whole content (summary, stand-ins,
+// load order, the newest log lines), rewritten every 5 s from launch, so nobody has to
+// press SAVE REPORT. Started by init(); the file is replaced at each game launch.
+// `extra` adds lines from parts diag doesn't know (the stand-ins).
+void setLiveExtra(std::function<std::vector<std::string>()> extra);
+void writeLiveFile();
 // Packs this run's logs, the last session logs, crash dumps, the INI files, plugins.txt
 // and a summary into WastelandParty\report-YYYYMMDD-HHMMSS.zip. Returns its path, or an
 // empty path and the reason in `error`. Runs file I/O only; call it off the game thread.

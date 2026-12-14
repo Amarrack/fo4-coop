@@ -93,10 +93,8 @@ RE::BSTSmartPointer<RE::BSScript::Object> boundObject(RE::TESObjectREFR* ref, co
     return object;
 }
 
-// A callback that does nothing. Retest 3's Papyrus log had the game see our first
-// KeepOffsetFromActor with no arguments at all ("Expected 1, got 0"), while calls
-// sent with a callback (PlaceActorAtMe) always got theirs. So a refused call is
-// tried again with one of these.
+// A callback that does nothing: a refused call is tried once more with one attached
+// (cheap, and it rules the callback out when reading a refusal in the log).
 class NoopCallback final : public RE::BSScript::IStackCallbackFunctor {
 public:
     void operator()(RE::BSScript::Variable) override {}
@@ -151,12 +149,6 @@ bool callOn(RE::TESObjectREFR* ref, const char* fn, CallbackPtr cb, Args... args
     return ok;
 }
 
-// Actor.KeepOffsetFromActor(Actor arTarget, float afOffsetX, afOffsetY, afOffsetZ,
-//   afOffsetAngleX, afOffsetAngleY, afOffsetAngleZ, afCatchUpRadius, afFollowRadius)
-// The retests had the VM refuse this call every time, while calls without an object
-// argument (DrawWeapon, Enable) went through on the same stand-in. So the target is
-// packed by hand here, as the script object already bound to it, and a refusal logs
-// what was and wasn't found.
 // The parameters of a script method as this game's VM has them (name, raw type).
 struct MethodParam {
     std::string name;
@@ -191,75 +183,6 @@ std::optional<std::vector<MethodParam>> methodParams(const char* className, cons
     return std::nullopt;
 }
 
-bool keepOffsetFromActor(RE::Actor* actor, RE::Actor* target, float ox, float oy, float angleZ, float catchUp,
-                         float followRadius) {
-    // Pack exactly the parameters this game's KeepOffsetFromActor has, by name: we
-    // assumed Skyrim's nine and every call was refused.
-    static std::optional<std::vector<MethodParam>> sig;
-    static bool looked = false;
-    if (!looked) {
-        looked = true;
-        sig = methodParams("Actor", "KeepOffsetFromActor");
-        if (!sig) LOG_W(Papyrus, "Actor.KeepOffsetFromActor: not found in the VM's Actor type");
-        else {
-            std::string text;
-            for (const auto& mp : *sig) text += std::format("{}{} (type {})", text.empty() ? "" : ", ", mp.name, mp.rawType);
-            LOG_I(Papyrus, "Actor.KeepOffsetFromActor has {} parameters: {}", sig->size(), text);
-        }
-    }
-    auto v = vm();
-    const auto h = handleFor(actor);
-    if (!v || !h || !target) return false;
-    auto self = boundObject(actor, "Actor");
-    if (!self && ensureBound(actor, RE::BSScript::kActor)) self = boundObject(actor, "Actor");
-    auto other = boundObject(target, "Actor");
-    if (!other && ensureBound(target, RE::BSScript::kActor)) other = boundObject(target, "Actor");
-    ++diag::counters().papyrusCalls;
-    // Values by parameter name (lower case); anything else we don't know gets 0.
-    auto valueFor = [&](std::string n) -> float {
-        std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (n == "afoffsetx") return ox;
-        if (n == "afoffsety") return oy;
-        if (n == "afoffsetanglez") return angleZ;
-        if (n == "afcatchupradius") return catchUp;
-        if (n == "affollowradius") return followRadius;
-        return 0.0f;
-    };
-    std::vector<MethodParam> params;
-    if (sig) params = *sig;
-    else params = {{"arTarget", true}, {"afOffsetX"}, {"afOffsetY"}, {"afOffsetZ"}, {"afOffsetAngleX"},
-                   {"afOffsetAngleY"}, {"afOffsetAngleZ"}, {"afCatchUpRadius"}, {"afFollowRadius"}};
-    std::vector<float> floats;
-    for (const auto& mp : params) floats.push_back(mp.isObject ? 0.0f : valueFor(mp.name));
-    const auto pack = [other, params, floats](RE::BSScrapArray<RE::BSScript::Variable>& a) {
-        a = RE::BSScrapArray<RE::BSScript::Variable>{static_cast<std::uint32_t>(params.size())};
-        for (std::size_t i = 0; i < params.size(); ++i) {
-            if (params[i].isObject) {
-                if (other) a.at(static_cast<std::uint32_t>(i)) = other;
-                else a.at(static_cast<std::uint32_t>(i)) = nullptr;
-            } else {
-                a.at(static_cast<std::uint32_t>(i)) = floats[i];
-            }
-        }
-        return true;
-    };
-    bool ok = v->DispatchMethodCall(h, RE::BSFixedString("Actor"), RE::BSFixedString("KeepOffsetFromActor"), pack,
-                                    RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>{});
-    if (!ok) {
-        ok = v->DispatchMethodCall(h, RE::BSFixedString("Actor"), RE::BSFixedString("KeepOffsetFromActor"), pack,
-                                   CallbackPtr{new NoopCallback});
-        static int logs = 0;
-        if (logs++ < 5) LOG_I(Papyrus, "KeepOffsetFromActor retried with a callback: {}", ok ? "ACCEPTED" : "refused");
-    }
-    static int detailed = 0;
-    if (!ok && detailed++ < 5)
-        LOG_W(Papyrus, "KeepOffsetFromActor refused on {:08X}: handle {:X}, own Actor object {}, target {:08X} handle {:X} "
-                       "Actor object {}, ObjectReference object {}",
-              actor->GetFormID(), h, self ? "found" : "MISSING", target->GetFormID(), handleFor(target),
-              other ? "found" : "MISSING", boundObject(actor, "ObjectReference") ? "found" : "missing");
-    LOG_T(Papyrus, "KeepOffsetFromActor on {:08X}: {}", actor->GetFormID(), ok ? "queued" : "REFUSED");
-    return ok;
-}
 
 // Fire and forget: no callback.
 template <class... Args>
@@ -463,7 +386,11 @@ void Puppets::configure(const Settings& s) {
             LOG_I(Spawn, "WastelandParty.esl is NOT loaded (enable it in your mod manager); standin_plugin = {}",
                       standinPlugin_ ? 1 : 0);
     }
-    moveMode_ = s.moveMode == "teleport" ? MoveMode::Teleport : s.moveMode == "path" ? MoveMode::Path : MoveMode::Follow;
+    // Fallout 4 has no KeepOffsetFromActor (it is a Skyrim function; the game's Actor
+    // script doesn't define it), so "follow" never walked: it always meant sliding.
+    // Path mode walks with PathToReference, which Fallout 4 has; follow now means path.
+    moveMode_ = s.moveMode == "teleport" ? MoveMode::Teleport : MoveMode::Path;
+    if (s.moveMode == "follow") LOG_I(Move, "move_mode follow is now path (Fallout 4 has no KeepOffsetFromActor)");
     nativeSpawn_ = s.spawnMethod == "engine";
     templateFromPlayer_ = s.standinTemplate != "puppet_base";
     lookParts_ = s.lookParts;
@@ -760,7 +687,19 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
     p.haveTarget = true;
     if (!p.loggedMove && ready) {
         LOG_D(Move, "step: first {} move for avatar {}",
-                  mode == MoveMode::Follow ? "follow" : mode == MoveMode::Path ? "path" : "exact", s.id);
+                  mode == MoveMode::Path ? "path" : "exact", s.id);
+        if (mode == MoveMode::Path) {
+            static bool described = false;
+            if (!described) {
+                described = true;
+                const auto sig = methodParams("Actor", "PathToReference");
+                std::string text;
+                if (sig)
+                    for (const auto& mp : *sig) text += std::format("{}{} (type {})", text.empty() ? "" : ", ", mp.name, mp.rawType);
+                LOG_I(Papyrus, "Actor.PathToReference: {}", sig ? std::format("{} parameters: {}", sig->size(), text)
+                                                                 : std::string("NOT FOUND in the VM"));
+            }
+        }
         p.loggedMove = true;
     }
     // Walking stand-ins get more room before they jump: a jump looks like vanishing.
@@ -783,76 +722,6 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
     }
     const float speed = std::sqrt(s.vel.x * s.vel.x + s.vel.y * s.vel.y);
 
-    if (mode == MoveMode::Follow) {
-        // The game keeps the stand-in at an offset from *our* character, walking or running
-        // there with its own locomotion. We re-aim that offset several times a second.
-        if (p.followRefused && ++p.followRetry < 5 * kTickRate) {
-            actor->SetPosition(RE::NiPoint3(s.pos.x, s.pos.y, std::abs(s.pos.z - cur.z) > kHeightSlack ? s.pos.z : cur.z),
-                               true);
-            actor->SetHeading(s.yaw);
-            return;
-        }
-        auto* me = RE::PlayerCharacter::GetSingleton();
-        if (!me || ++p.followTicks < 6) return;
-        p.followTicks = 0;
-        const RE::NiPoint3 mine = me->GetPosition();
-        const float myYaw = me->data.angle.z;
-        // Lead a little, so it doesn't trail behind a moving player.
-        const float tx = s.pos.x + s.vel.x * 0.2f - mine.x;
-        const float ty = s.pos.y + s.vel.y * 0.2f - mine.y;
-        // Into our local frame: heading 0 = north (+y), clockwise.
-        const float fwdX = std::sin(myYaw), fwdY = std::cos(myYaw);
-        const float ox = tx * fwdY - ty * fwdX;   // right
-        const float oy = tx * fwdX + ty * fwdY;   // forward
-        float angle = (s.yaw - myYaw) * 57.29578f;
-        while (angle > 180.f) angle -= 360.f;
-        while (angle < -180.f) angle += 360.f;
-        // Never ask it to stand inside or against our own character: keep at least
-        // kMinFollowGap between the two, pushing the spot outward along the same line.
-        float ox2 = ox, oy2 = oy;
-        const float gap = std::sqrt(ox * ox + oy * oy);
-        if (gap < kMinFollowGap) {
-            if (gap < 1.f) { ox2 = 0.f; oy2 = -kMinFollowGap; }
-            else { ox2 = ox * kMinFollowGap / gap; oy2 = oy * kMinFollowGap / gap; }
-        }
-        // Farther than catchUp from the spot: run. Within follow: stand still.
-        // Fallen behind (more than 3 m from its player): run to catch up.
-        const float catchUp = (speed > 250.f || off > 300.f) ? 40.f : 250.f;
-        // Follow mode works as it is (tested): keep re-aiming at the same pace, and log
-        // what we ask for every two seconds so a later problem can be traced.
-        p.sentAge += 6;
-        if (p.sentAge >= 2 * kTickRate) {
-            p.sentAge = 0;
-            LOG_D(Move, "step: KeepOffsetFromActor avatar {} offset ({:.0f}, {:.0f}) angle {:.0f} catchUp {:.0f}, "
-                      "stand-in {:.0f} from its player, {:.0f} from us",
-                      s.id, ox2, oy2, angle, catchUp, off, std::hypot(cur.x - mine.x, cur.y - mine.y));
-        }
-        // Actor.KeepOffsetFromActor(Actor arTarget, float afOffsetX, afOffsetY, afOffsetZ,
-        //   afOffsetAngleX, afOffsetAngleY, afOffsetAngleZ, afCatchUpRadius, afFollowRadius)
-        if (!keepOffsetFromActor(actor, me, ox2, oy2, angle, catchUp, 15.0f)) {
-            if (!p.followRefused) {
-                LOG_W(Move, "avatar {}'s stand-in can't walk (Papyrus refused KeepOffsetFromActor); placing it exactly "
-                            "and animating it from its player's data until that works",
-                      s.id);
-                // With its AI running, the game resets Speed every frame on a stand-in
-                // that isn't walking by itself (retest 3), so the copied values never show.
-                if (slideAiOff_ && !p.aiOff) {
-                    p.aiOff = fire(actor, "EnableAI", false, false);
-                    LOG_I(Anim, "avatar {}'s stand-in: AI {} for sliding", s.id, p.aiOff ? "off" : "could NOT be turned off");
-                }
-            }
-            p.followRefused = true;
-            p.followRetry = 0;
-            p.following = false;
-            return;
-        }
-        if (p.followRefused) LOG_I(Move, "avatar {}'s stand-in walks again", s.id);
-        if (p.aiOff && fire(actor, "EnableAI", true, false)) p.aiOff = false;
-        p.followRefused = false;
-        p.following = true;
-        return;
-    }
-
     // Path mode: the stand-in walks after a marker that runs slightly ahead of its player.
     if (!p.marker.get() && !p.markerFailed) {
         auto* markerForm = RE::TESForm::GetFormByID(kXMarker);
@@ -871,27 +740,59 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
         actor->SetHeading(s.yaw);
         return;
     }
-    // Move the marker through Papyrus (which keeps its cell right), a few times a second.
+    // Move the marker a few times a second, natively: it is an editor marker with no
+    // body, so its reference position is all PathToReference reads.
     const RE::NiPoint3 lead(s.pos.x + s.vel.x * 0.35f, s.pos.y + s.vel.y * 0.35f, s.pos.z);
+    bool markerJumped = false;
     if (++p.markerTicks >= 5) {
         const float dx = lead.x - p.markerPos.x, dy = lead.y - p.markerPos.y;
         if (dx * dx + dy * dy > 30.f * 30.f) {
-            fire(marker, "SetPosition", lead.x, lead.y, lead.z);
+            markerJumped = dx * dx + dy * dy > 200.f * 200.f;
+            marker->data.location = lead;
+            if (auto* node = marker->Get3D()) node->local.translate = lead;
             p.markerPos = lead;
         }
         p.markerTicks = 0;
     }
 
+    if (p.followRefused) {  // PathToReference refused: slide, animated from its player's data
+        if (++p.followRetry < 5 * kTickRate) {
+            actor->SetPosition(RE::NiPoint3(s.pos.x, s.pos.y, std::abs(s.pos.z - cur.z) > kHeightSlack ? s.pos.z : cur.z),
+                               true);
+            actor->SetHeading(s.yaw);
+            return;
+        }
+        p.followRetry = 0;
+    }
+
     ++p.pathTicks;
     const bool moving = speed > 20.f || off > kArriveDistance;
-    if (moving && (!p.pathRunning || p.pathTicks > 5 * kTickRate)) {
-        // Actor.PathToReference(ObjectReference aTarget, float afWalkRunPercent)
+    // Re-issue when idle, every 2 s while walking (the path is planned when it starts),
+    // and at once when the marker jumps.
+    if (moving && (!p.pathRunning || p.pathTicks > 2 * kTickRate || markerJumped)) {
+        // Actor.PathToReference(ObjectReference aTarget, float afSpeed): 0 walk .. 1 run.
         float walkRun = std::clamp((speed - 100.f) / 250.f, 0.f, 1.f);
         if (off > 300.f) walkRun = 1.f;  // catch up
         CallbackPtr cb{new DoneCallback(s.id, p.generation, DoneCallback::Kind::Path)};
-        if (callOn(actor, "PathToReference", cb, marker, walkRun)) {
+        const bool ok = callOn(actor, "PathToReference", cb, static_cast<RE::TESObjectREFR*>(marker), walkRun);
+        if (ok) {
+            if (p.followRefused) LOG_I(Move, "avatar {}'s stand-in walks again", s.id);
+            if (p.aiOff && fire(actor, "EnableAI", true, false)) p.aiOff = false;
+            p.followRefused = false;
             p.pathRunning = true;
             p.pathTicks = 0;
+            if (p.eventLogs < 5) {
+                ++p.eventLogs;
+                LOG_D(Move, "step: PathToReference avatar {} speed {:.2f}, stand-in {:.0f} from its player", s.id,
+                      walkRun, off);
+            }
+        } else if (!p.followRefused) {
+            LOG_W(Move, "avatar {}'s stand-in can't walk (PathToReference refused); sliding, animated from its "
+                        "player's data, retrying every 5 s",
+                  s.id);
+            p.followRefused = true;
+            p.followRetry = 0;
+            if (slideAiOff_ && !p.aiOff) p.aiOff = fire(actor, "EnableAI", false, false);
         }
     } else if (!moving && !p.pathRunning) {
         actor->SetHeading(s.yaw);  // standing: face where the player faces
@@ -1138,7 +1039,7 @@ void Puppets::remove(Puppet& p) {
     if (auto ref = p.handle.get()) {
         ++diag::counters().despawns;
         LOG_I(Spawn, "removing stand-in {:08X} ('{}')", ref->GetFormID(), p.name);
-        if (p.following) fire(ref.get(), "ClearKeepOffsetFromActor");
+
         p.following = false;
         fire(ref.get(), "Disable");
         fire(ref.get(), "Delete");
