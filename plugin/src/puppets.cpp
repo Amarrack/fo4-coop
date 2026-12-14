@@ -1,4 +1,5 @@
 #include "puppets.h"
+#include "diag.h"
 
 #include <algorithm>
 #include <cmath>
@@ -62,14 +63,14 @@ bool ensureBound(const RE::TESForm* form, std::uint32_t typeId) {
     if (handle == handles.EmptyHandle()) return false;
     RE::BSTSmartPointer<RE::BSScript::Object> object;
     if (v->FindBoundObject(handle, typeInfo->name.c_str(), false, object, false) && object) return true;
-    REX::INFO("co-op: step: binding a script object to {:08X} (type {}, slot {:X})", form->GetFormID(), typeId,
+    LOG_D(Papyrus, "step: binding a script object to {:08X} (type {}, slot {:X})", form->GetFormID(), typeId,
               g_createObjectSlot);
     using create_t = bool (*)(RE::BSScript::IVirtualMachine*, const RE::BSFixedString&,
                               RE::BSTSmartPointer<RE::BSScript::Object>&);
     auto* vtable = *reinterpret_cast<std::uintptr_t* const*>(v.get());
     const auto create = reinterpret_cast<create_t>(vtable[g_createObjectSlot]);
     if (!create(v.get(), typeInfo->name, object) || !object) {
-        REX::WARN("co-op: could not make a script object for {:08X}", form->GetFormID());
+        LOG_W(Papyrus, "could not make a script object for {:08X}", form->GetFormID());
         return false;
     }
     v->GetObjectBindPolicy().BindObject(object, handle);
@@ -89,9 +90,17 @@ template <class... Args>
 bool callOn(RE::TESObjectREFR* ref, const char* fn, CallbackPtr cb, Args... args) {
     auto v = vm();
     const auto h = handleFor(ref);
-    if (!v || !h) return false;
+    if (!v || !h) {
+        LOG_W(Papyrus, "{} on {:08X} not sent: {}", fn, ref ? ref->GetFormID() : 0u, !v ? "no Papyrus VM" : "no handle");
+        return false;
+    }
     (prebind(args), ...);
-    return v->DispatchMethodCall(h, scriptName(ref), fn, cb, args...);
+    ++diag::counters().papyrusCalls;
+    const bool ok = v->DispatchMethodCall(h, scriptName(ref), fn, cb, args...);
+    LOG_T(Papyrus, "{} on {:08X} ({} args{}): {}", fn, ref->GetFormID(), sizeof...(Args), cb ? ", callback" : "",
+          ok ? "queued" : "REFUSED");
+    if (!ok) LOG_W(Papyrus, "the Papyrus VM refused {} on {:08X}", fn, ref->GetFormID());
+    return ok;
 }
 
 // Fire and forget: no callback.
@@ -228,11 +237,18 @@ void logState(RE::Actor* actor, const ActorState& s, int animWrites, bool follow
     float speed = -1.f, direction = -1.f;
     actor->GetGraphVariableImplFloat(kSpeed, speed);
     actor->GetGraphVariableImplFloat(kDirection, direction);
-    REX::INFO("co-op: state avatar {}: sit/sleep {}, life {}, knock {}, sneaking {} (wants {}), weapon drawn {}, "
-              "graph Speed {:.0f} Direction {:.2f}, our graph writes {}, 3D {}, following {}",
-              s.id, static_cast<int>(actor->DoGetSitSleepState()), static_cast<int>(actor->lifeState),
-              static_cast<int>(actor->knockState), actor->IsSneaking(), (s.flags & ActorFlags::kSneaking) != 0,
-              actor->GetWeaponMagicDrawn(), speed, direction, animWrites, actor->Get3D() != nullptr, following);
+    const auto pos = actor->GetPosition();
+    const float off = std::hypot(pos.x - s.pos.x, pos.y - s.pos.y);
+    LOG_D(Sync, "state avatar {} ({:08X}): at ({:.0f}, {:.0f}, {:.0f}) heading {:.2f}, player at ({:.0f}, {:.0f}, {:.0f}) "
+                "heading {:.2f}, {:.1f} m apart, height diff {:.0f}; cell {:08X}; sit/sleep {}, life {}, knock {}, "
+                "sneaking {} (wants {}), weapon drawn {} (wants {}), player hp {:.2f}, graph Speed {:.0f} Direction {:.2f}, "
+                "our graph writes {}, 3D {}, disabled {}, following {}",
+          s.id, actor->GetFormID(), pos.x, pos.y, pos.z, actor->data.angle.z, s.pos.x, s.pos.y, s.pos.z, s.yaw,
+          off / 70.f, pos.z - s.pos.z, actor->parentCell ? actor->parentCell->GetFormID() : 0u,
+          static_cast<int>(actor->DoGetSitSleepState()), static_cast<int>(actor->lifeState),
+          static_cast<int>(actor->knockState), actor->IsSneaking(), (s.flags & ActorFlags::kSneaking) != 0,
+          actor->GetWeaponMagicDrawn(), (s.flags & ActorFlags::kWeaponDrawn) != 0, s.health, speed, direction,
+          animWrites, actor->Get3D() != nullptr, actor->IsDisabled(), following);
 }
 
 float dist2d(const RE::NiPoint3& a, const Vec3& b) {
@@ -259,6 +275,8 @@ void Puppets::configure(const Settings& s) {
     syncWeapons_ = s.syncWeapons;
     gearSkip_ = s.gearSkip;
     gearLimit_ = s.gearLimit;
+    stateEvery_ = s.standinStateEvery;
+    driftWarnMeters_ = s.driftWarnMeters;
     gearHead_ = s.gearHead;
     gearHidden_ = s.gearHidden;
     g_createObjectSlot = s.papyrusCreateSlot;
@@ -272,16 +290,16 @@ void Puppets::configure(const Settings& s) {
         for (std::uint32_t slot = 0; slot < 4; ++slot)
             if (dh->LookupForm<RE::TESNPC>(0x800 + slot, "WastelandParty.esl")) ++found;
         if (auto* first = dh->LookupForm<RE::TESNPC>(0x800, "WastelandParty.esl"))
-            REX::INFO("co-op: stand-in record {}", looks::describeBase(first));
+            LOG_I(Spawn, "stand-in record {}", looks::describeBase(first));
         if (auto* traits = dh->LookupForm<RE::TESNPC>(0x810, "WastelandParty.esl"))
-            REX::INFO("co-op: stand-in record (settler face) {}", looks::describeBase(traits));
+            LOG_I(Spawn, "stand-in record (settler face) {}", looks::describeBase(traits));
         else if (index)
-            REX::WARN("co-op: this WastelandParty.esl is older (no settler-face stand-ins); use the one from this build");
+            LOG_W(Spawn, "this WastelandParty.esl is older (no settler-face stand-ins); use the one from this build");
         if (index)
-            REX::INFO("co-op: WastelandParty.esl loaded (light slot FE{:03X}), {} of 4 stand-ins found; standin_plugin = {}",
+            LOG_I(Spawn, "WastelandParty.esl loaded (light slot FE{:03X}), {} of 4 stand-ins found; standin_plugin = {}",
                       *index, found, standinPlugin_ ? 1 : 0);
         else
-            REX::INFO("co-op: WastelandParty.esl is NOT loaded (enable it in your mod manager); standin_plugin = {}",
+            LOG_I(Spawn, "WastelandParty.esl is NOT loaded (enable it in your mod manager); standin_plugin = {}",
                       standinPlugin_ ? 1 : 0);
     }
     moveMode_ = s.moveMode == "teleport" ? MoveMode::Teleport : s.moveMode == "path" ? MoveMode::Path : MoveMode::Follow;
@@ -306,7 +324,7 @@ void Puppets::spawn(NetId id, const RemoteView& view) {
     p.cooldown = kTickRate * std::min(30, 3 << std::min(p.attempts, 3));
     ++p.attempts;
     if (!player || !tmpl) {
-        REX::WARN("co-op: cannot spawn stand-in (player {}, template {:08X} is an NPC: {})", player != nullptr,
+        LOG_W(Spawn, "cannot spawn stand-in (player {}, template {:08X} is an NPC: {})", player != nullptr,
                   baseForm_, tmpl != nullptr);
         return;
     }
@@ -335,23 +353,23 @@ void Puppets::spawn(NetId id, const RemoteView& view) {
             // Fill what the record leaves empty from our own base, which is known to work.
             auto* mine = player->GetNPC();
             if (!own->cl && mine && mine->cl) {
-                REX::INFO("co-op: step: stand-in record has no class; using ours ({:08X})", mine->cl->GetFormID());
+                LOG_D(Spawn, "step: stand-in record has no class; using ours ({:08X})", mine->cl->GetFormID());
                 own->cl = mine->cl;
             }
             if (!own->formSkin && own->formRace && own->formRace->formSkin) {
-                REX::INFO("co-op: step: stand-in record has no skin; using the race's ({:08X})",
+                LOG_D(Spawn, "step: stand-in record has no skin; using the race's ({:08X})",
                           own->formRace->formSkin->GetFormID());
                 own->formSkin = own->formRace->formSkin;
             }
             if (!standinTraits_ && look && p.lookRevision != look->revision) {
-                REX::INFO("co-op: step: writing the player's look onto stand-in record {:08X}", own->GetFormID());
+                LOG_D(Spawn, "step: writing the player's look onto stand-in record {:08X}", own->GetFormID());
                 looks::applyLook(own, *look, lookParts_);
             }
             p.lookRevision = look ? look->revision : 0;
             base = own;
         } else if (!warnedNoPlugin_) {
             warnedNoPlugin_ = true;
-            REX::WARN("co-op: WastelandParty.esl is not active; using {:08X} as the stand-in", base->GetFormID());
+            LOG_W(Spawn, "WastelandParty.esl is not active; using {:08X} as the stand-in", base->GetFormID());
         }
     }
     const auto gen = ++p.generation;
@@ -365,27 +383,27 @@ void Puppets::spawn(NetId id, const RemoteView& view) {
     // Creation Kit; as face presets, the game builds their head itself.
     const bool ours = base != tmpl && !(standinPlugin_ && standinTraits_);
     if (ours && runtimeHead_ && !base->actorData.actorBaseFlags.any(RE::ACTOR_BASE_DATA::Flag::kIsChargenFacePreset)) {
-        REX::INFO("co-op: step: marking {:08X} as a face preset (head built at runtime)", base->GetFormID());
+        LOG_D(Spawn, "step: marking {:08X} as a face preset (head built at runtime)", base->GetFormID());
         base->actorData.actorBaseFlags.set(RE::ACTOR_BASE_DATA::Flag::kIsChargenFacePreset);
     }
-    REX::INFO("co-op: base {}", looks::describeBase(base));
+    LOG_I(Spawn, "base {}", looks::describeBase(base));
     // PlaceActorAtMe (spawn_method = papyrus) is the default for every base again: its crash
     // was the form-packing bug fixed in a47ba4e, and engine placement leaves our stand-ins
     // invisible (a47ba4e test, 7360a6a).
     const bool engine = nativeSpawn_;
-    REX::INFO("co-op: spawning stand-in for avatar {} from base {:08X} ({}), attempt {}", id, base->GetFormID(),
+    LOG_I(Spawn, "spawning stand-in for avatar {} from base {:08X} ({}), attempt {}", id, base->GetFormID(),
               engine ? "engine" : "PlaceActorAtMe", p.attempts);
     if (engine) {
-        REX::INFO("co-op: step: CreateReferenceAtLocation({:08X})", base->GetFormID());
+        LOG_D(Spawn, "step: CreateReferenceAtLocation({:08X})", base->GetFormID());
         if (auto handle = placeNative(base, pos, view.state.yaw); handle.get()) {
             onSpawned(id, gen, handle.get().get());
             return;
         }
-        REX::WARN("co-op: engine placement failed; trying PlaceActorAtMe");
+        LOG_W(Spawn, "engine placement failed; trying PlaceActorAtMe");
     }
     // Papyrus PlaceActorAtMe(ActorBase, int aiLevelMod, EncounterZone akZone).
     CallbackPtr cb{new SpawnCallback(id, gen)};
-    REX::INFO("co-op: step: PlaceActorAtMe({:08X})", base->GetFormID());
+    LOG_D(Spawn, "step: PlaceActorAtMe({:08X})", base->GetFormID());
     if (callOn(player, "PlaceActorAtMe", cb, base, 4, static_cast<RE::BGSEncounterZone*>(nullptr))) p.pending = true;
 }
 
@@ -401,7 +419,7 @@ void Puppets::onSpawned(NetId id, std::uint32_t generation, RE::TESObjectREFR* r
     auto& p = it->second;
     p.pending = false;
     if (!ref) {
-        REX::WARN("co-op: no stand-in came back for avatar {}", id);
+        LOG_W(Spawn, "no stand-in came back for avatar {}", id);
         return;  // retried after the cooldown
     }
     p.handle = ref->GetHandle();
@@ -418,7 +436,8 @@ void Puppets::onSpawned(NetId id, std::uint32_t generation, RE::TESObjectREFR* r
     p.sneakWant = -1;
     p.sneakTries = 0;
     p.strippedOutfit = false;
-    REX::INFO("co-op: stand-in for avatar {} is {:08X}; step: prepare", id, ref->GetFormID());
+    ++diag::counters().spawns;
+    LOG_I(Spawn, "stand-in for avatar {} ('{}') is {:08X}; step: prepare", id, p.name, ref->GetFormID());
 
     if (auto* actor = ref->As<RE::Actor>()) prepare(actor, p);
 }
@@ -440,7 +459,7 @@ void Puppets::prepare(RE::Actor* actor, Puppet& p) {
         setDisplayName(actor, p.name);
         p.appliedName = p.name;
     }
-    REX::INFO("co-op: step: prepare done");
+    LOG_D(Spawn, "step: prepare done");
 }
 
 void Puppets::sync(const std::vector<RemoteView>& remotes) {
@@ -466,7 +485,7 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
             continue;
         }
         if (actor->IsDead(false)) {  // killed anyway (e.g. a mod ignored ghost): replace it
-            REX::INFO("co-op: stand-in for avatar {} died, respawning", s.id);
+            LOG_I(Spawn, "stand-in for avatar {} died, respawning", s.id);
             remove(p);
             p.handle = {};
             p.attempts = 0;
@@ -475,7 +494,7 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
         // A new look needs a new base NPC, so the stand-in is rebuilt (rare: joins, barber).
         const std::uint32_t lookRev = view.look ? view.look->revision : 0;
         if ((customBase_ || standinPlugin_) && syncLooks_ && lookRev != p.lookRevision) {
-            REX::INFO("co-op: look for avatar {} changed, rebuilding its stand-in", s.id);
+            LOG_I(Looks, "look for avatar {} changed, rebuilding its stand-in", s.id);
             remove(p);
             p.handle = {};
             p.attempts = 0;
@@ -485,20 +504,20 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
         // Three seconds in, say whether the stand-in has a body to draw; if not, reload it once.
         if (!p.checked3D && ++p.aliveTicks >= 3 * kTickRate) {
             p.checked3D = true;
-            REX::INFO("co-op: step: 3D check");
+            LOG_D(Spawn, "step: 3D check");
             auto* obj = actor->Get3D();
             const auto* npc = actor->GetNPC();
-            REX::INFO("co-op: stand-in {:08X} 3D {}, culled {}, scale {:.2f}, base height {:.2f}, disabled {}",
+            LOG_I(Spawn, "stand-in {:08X} 3D {}, culled {}, scale {:.2f}, base height {:.2f}, disabled {}",
                       actor->GetFormID(), obj ? "loaded" : "MISSING", obj && obj->GetAppCulled(),
                       obj ? obj->GetWorldTransform().scale : 0.f, npc ? npc->height : 0.f, actor->IsDisabled());
             if (obj) {
                 Tree3D t;
                 walk3D(obj, t, 0);
-                REX::INFO("co-op: stand-in 3D: {} nodes, {} shapes ({} hidden); top: {}", t.nodes, t.shapes,
+                LOG_I(Spawn, "stand-in 3D: {} nodes, {} shapes ({} hidden); top: {}", t.nodes, t.shapes,
                           t.culledShapes, t.top);
             }
             if (!obj) {
-                REX::WARN("co-op: stand-in has no 3D; disabling and enabling it to reload");
+                LOG_W(Spawn, "stand-in has no 3D; disabling and enabling it to reload");
                 p.jobs.push_front({"Enable", [](RE::Actor* a, CallbackPtr cb) { return callOn(a, "Enable", cb, false); }});
                 p.jobs.push_front({"Disable", [](RE::Actor* a, CallbackPtr cb) { return callOn(a, "Disable", cb, false); }});
             }
@@ -507,11 +526,12 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
             setDisplayName(actor, p.name);
             p.appliedName = p.name;
         }
-        if (++p.stateTicks >= 5 * kTickRate) {
+        if (stateEvery_ > 0 && ++p.stateTicks >= stateEvery_ * kTickRate) {
             p.stateTicks = 0;
             logState(actor, s, p.animWrites, p.following);
             p.animWrites = 0;
         }
+        trackDrift(actor, p, s);
         move(actor, p, s);
         animate(actor, p, s);
         // Gear goes on only once the body has loaded and settled for two seconds: equipping
@@ -523,6 +543,31 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
             p.gearRevision = view.gear->revision;
         }
         pumpJobs(s.id, p);
+    }
+    if (++debugTicks_ >= kTickRate / 2) {
+        debugTicks_ = 0;
+        std::vector<std::string> lines;
+        for (const auto& view : remotes) {
+            auto it = puppets_.find(view.state.id);
+            if (it == puppets_.end()) continue;
+            const auto& p = it->second;
+            auto ref = p.handle.get();
+            auto* actor = ref ? ref->As<RE::Actor>() : nullptr;
+            if (!actor) {
+                lines.push_back(std::format("avatar {} '{}': no stand-in ({}, attempt {})", view.state.id, p.name,
+                                            p.pending ? "spawning" : "waiting", p.attempts));
+                continue;
+            }
+            const auto pos = actor->GetPosition();
+            lines.push_back(std::format(
+                "avatar {} '{}' {:08X}: {:.1f} m from player, 3D {}, following {}, sneaking {}, gear rev {}, "
+                "{} jobs queued{}",
+                view.state.id, p.name, actor->GetFormID(), dist2d(pos, view.state.pos) / 70.f,
+                actor->Get3D() != nullptr, p.following, actor->IsSneaking(), p.gearRevision, p.jobs.size(),
+                p.driftTicks >= kTickRate ? std::format(", DRIFTING {:.0f} s", static_cast<float>(p.driftTicks) / kTickRate) : ""));
+        }
+        std::scoped_lock lock(debugMtx_);
+        debugLines_ = std::move(lines);
     }
     for (auto it = puppets_.begin(); it != puppets_.end();) {
         if (seen.contains(it->first)) {
@@ -547,13 +592,13 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
     if (p.haveTarget) {
         const float jump = std::hypot(p.lastTarget.x - s.pos.x, p.lastTarget.y - s.pos.y);
         if (jump > 400.f)
-            REX::INFO("co-op: step: avatar {} target jumped {:.0f} units (teleport flag {}, stand-in {:.0f} away)",
+            LOG_D(Move, "step: avatar {} target jumped {:.0f} units (teleport flag {}, stand-in {:.0f} away)",
                       s.id, jump, teleported, off);
     }
     p.lastTarget = s.pos;
     p.haveTarget = true;
     if (!p.loggedMove && ready) {
-        REX::INFO("co-op: step: first {} move for avatar {}",
+        LOG_D(Move, "step: first {} move for avatar {}",
                   mode == MoveMode::Follow ? "follow" : mode == MoveMode::Path ? "path" : "exact", s.id);
         p.loggedMove = true;
     }
@@ -564,7 +609,11 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
         // stand-in sits on the ground instead of fighting the terrain.
         float z = cur.z;
         if (std::abs(s.pos.z - cur.z) > kHeightSlack || teleported || off > snap) z = s.pos.z;
-        if (walk) REX::INFO("co-op: step: exact placement of avatar {} ({:.0f} off, teleport flag {})", s.id, off, teleported);
+        if (walk) {
+            ++diag::counters().snaps;
+            LOG_I(Move, "snapped avatar {}'s stand-in to its player ({:.1f} m off, teleport flag {})", s.id, off / 70.f,
+                  teleported);
+        }
         actor->SetPosition(RE::NiPoint3(s.pos.x, s.pos.y, z), true);
         actor->SetHeading(s.yaw);
         p.followTicks = 1000;  // re-aim at once after a jump
@@ -607,7 +656,7 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
         p.sentAge += 6;
         if (p.sentAge >= 2 * kTickRate) {
             p.sentAge = 0;
-            REX::INFO("co-op: step: KeepOffsetFromActor avatar {} offset ({:.0f}, {:.0f}) angle {:.0f} catchUp {:.0f}, "
+            LOG_D(Move, "step: KeepOffsetFromActor avatar {} offset ({:.0f}, {:.0f}) angle {:.0f} catchUp {:.0f}, "
                       "stand-in {:.0f} from its player, {:.0f} from us",
                       s.id, ox2, oy2, angle, catchUp, off, std::hypot(cur.x - mine.x, cur.y - mine.y));
         }
@@ -622,12 +671,12 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
     if (!p.marker.get() && !p.markerFailed) {
         auto* markerForm = RE::TESForm::GetFormByID(kXMarker);
         auto* markerBase = markerForm ? markerForm->As<RE::TESBoundObject>() : nullptr;
-        REX::INFO("co-op: step: placing the path marker");
+        LOG_D(Move, "step: placing the path marker");
         p.marker = placeNative(markerBase, cur, 0.0f);
         p.markerPos = cur;
         if (!p.marker.get()) {
             p.markerFailed = true;
-            REX::WARN("co-op: could not place a path marker; this stand-in will slide");
+            LOG_W(Move, "could not place a path marker; this stand-in will slide");
         }
     }
     auto* marker = p.marker.get().get();
@@ -688,14 +737,14 @@ void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
     }
     if (wantSneak != actor->IsSneaking() && p.sneakCooldown == 0 && p.sneakTries < 2) {
         ++p.sneakTries;
-        REX::INFO("co-op: step: StartSneaking (want {})", wantSneak);
+        LOG_D(Anim, "step: StartSneaking (want {})", wantSneak);
         fire(actor, "StartSneaking");
         p.sneakCooldown = kTickRate;
     }
     if (p.weaponCooldown > 0) --p.weaponCooldown;
     const bool wantDrawn = (s.flags & ActorFlags::kWeaponDrawn) != 0;
     if (wantDrawn != actor->GetWeaponMagicDrawn() && p.weaponCooldown == 0) {
-        REX::INFO("co-op: step: {}", wantDrawn ? "DrawWeapon" : "SheatheWeapon");
+        LOG_D(Anim, "step: {}", wantDrawn ? "DrawWeapon" : "SheatheWeapon");
         fire(actor, wantDrawn ? "DrawWeapon" : "SheatheWeapon");
         p.weaponCooldown = kTickRate * 3 / 2;
     }
@@ -720,7 +769,10 @@ bool nativeEquip(RE::Actor* a, std::uint32_t formId, bool equip) {
 // queue keeps its pacing.
 bool runNative(RE::Actor* a, CallbackPtr cb, std::uint32_t formId, bool equip) {
     const bool ok = nativeEquip(a, formId, equip);
-    REX::INFO("co-op: step: native {} {:08X} {}", equip ? "equip" : "unequip", formId, ok ? "done" : "refused");
+    if (ok && equip) ++diag::counters().gearApplied;
+    if (ok) LOG_D(Gear, "native {} {:08X} on {:08X}: done", equip ? "equip" : "unequip", formId, a ? a->GetFormID() : 0u);
+    else LOG_W(Gear, "native {} {:08X} on {:08X}: REFUSED by the game", equip ? "equip" : "unequip", formId,
+               a ? a->GetFormID() : 0u);
     if (cb) (*cb)(RE::BSScript::Variable{});
     return true;
 }
@@ -742,7 +794,7 @@ void Puppets::applyGear(Puppet& p, RE::Actor* actor, const Equipment& gear) {
             const bool keep = std::ranges::any_of(gear.items, [&](const EquippedItem& g) { return g.form == own.form; });
             if (keep) continue;
             const auto form = own.form;
-            REX::INFO("co-op: taking off the stand-in's own {:08X}", form);
+            LOG_I(Gear, "taking off the stand-in's own {:08X}", form);
             // The engine's unequip refuses outfit items (86c11c3 test); Papyrus UnequipItem
             // with abPreventEquip also stops the outfit from putting them back on.
             p.jobs.push_back({std::format("UnequipItem {:08X} (own outfit)", form), [form](RE::Actor* a, CallbackPtr cb) {
@@ -773,29 +825,29 @@ void Puppets::applyGear(Puppet& p, RE::Actor* actor, const Equipment& gear) {
         auto* itemForm = RE::TESForm::GetFormByID(item.form);
         const auto* armor = itemForm ? itemForm->As<RE::TESObjectARMO>() : nullptr;
         const std::string_view name = itemForm ? RE::TESFullName::GetFullName(*itemForm) : std::string_view{};
-        REX::INFO("co-op: gear {:08X} \"{}\" {} slots {:08X}, {} mods", item.form, name,
+        LOG_D(Gear, "gear {:08X} \"{}\" {} slots {:08X}, {} mods", item.form, name,
                   armor ? "armor" : (itemForm && itemForm->GetFormType() == RE::ENUM_FORM_ID::kWEAP ? "weapon" : "other"),
                   armor ? armor->bipedModelData.bipedObjectSlots : 0u, item.mods.size());
         if (!looks::canWearOnStandIn(itemForm)) {
-            REX::INFO("co-op: skipping gear {:08X} (Pip-Boy, non-playable or unknown)", item.form);
+            LOG_D(Gear, "skipping gear {:08X} (Pip-Boy, non-playable or unknown)", item.form);
             continue;
         }
         if (!armor && !syncWeapons_) {
-            REX::INFO("co-op: skipping weapon {:08X} (sync_weapons = 0)", item.form);
+            LOG_D(Gear, "skipping weapon {:08X} (sync_weapons = 0)", item.form);
             continue;
         }
         // Hair top, long hair, head (slots 30-32) and headband, eyes, beard, mouth (46-49).
         constexpr std::uint32_t kHeadSlots = 0x7u | 0xF0000u;
         if (armor && !gearHead_ && (armor->bipedModelData.bipedObjectSlots & kHeadSlots)) {
-            REX::INFO("co-op: skipping gear {:08X} (covers the head or face; gear_head = 0)", item.form);
+            LOG_D(Gear, "skipping gear {:08X} (covers the head or face; gear_head = 0)", item.form);
             continue;
         }
         if (std::ranges::find(gearSkip_, item.form) != gearSkip_.end()) {
-            REX::INFO("co-op: skipping gear {:08X} (gear_skip)", item.form);
+            LOG_D(Gear, "skipping gear {:08X} (gear_skip)", item.form);
             continue;
         }
         if (gearLimit_ > 0 && added >= gearLimit_) {
-            REX::INFO("co-op: skipping gear {:08X} (gear_limit {})", item.form, gearLimit_);
+            LOG_D(Gear, "skipping gear {:08X} (gear_limit {})", item.form, gearLimit_);
             continue;
         }
         ++added;
@@ -834,7 +886,7 @@ void Puppets::applyGear(Puppet& p, RE::Actor* actor, const Equipment& gear) {
                       Job{"Disable (gear change)", [](RE::Actor* a, CallbackPtr cb) { return callOn(a, "Disable", cb, false); }});
         p.jobs.push_back({"Enable (gear change)", [](RE::Actor* a, CallbackPtr cb) { return callOn(a, "Enable", cb, false); }});
     }
-    if (removed || added) REX::INFO("co-op: gear change: {} off, {} on ({} queued calls)", removed, added, p.jobs.size());
+    if (removed || added) LOG_I(Gear, "gear change: {} off, {} on ({} queued calls)", removed, added, p.jobs.size());
 }
 
 void Puppets::pumpJobs(NetId id, Puppet& p) {
@@ -849,7 +901,7 @@ void Puppets::pumpJobs(NetId id, Puppet& p) {
         auto job = std::move(p.jobs.front());
         p.jobs.pop_front();
         CallbackPtr cb{new DoneCallback(id, p.generation, DoneCallback::Kind::Job)};
-        REX::INFO("co-op: step: {} on avatar {}'s stand-in ({} left)", job.what, id, p.jobs.size());
+        LOG_D(Papyrus, "step: {} on avatar {}'s stand-in ({} left)", job.what, id, p.jobs.size());
         if (job.run(actor, cb)) {
             if (job.what.starts_with("Enable")) {  // body rebuilt: check and describe it again
                 p.checked3D = false;
@@ -867,7 +919,7 @@ void Puppets::onJobDone(NetId id, std::uint32_t generation) {
     auto it = puppets_.find(id);
     if (it == puppets_.end() || it->second.generation != generation) return;
     it->second.jobRunning = false;
-    REX::INFO("co-op: step: call done on avatar {}'s stand-in", id);
+    LOG_D(Papyrus, "step: call done on avatar {}'s stand-in", id);
     // The next call waits out the gap in the next ticks.
 }
 
@@ -880,6 +932,8 @@ void Puppets::onPathDone(NetId id, std::uint32_t generation) {
 void Puppets::remove(Puppet& p) {
     ++p.generation;  // ignore callbacks for the old one
     if (auto ref = p.handle.get()) {
+        ++diag::counters().despawns;
+        LOG_I(Spawn, "removing stand-in {:08X} ('{}')", ref->GetFormID(), p.name);
         if (p.following) fire(ref.get(), "ClearKeepOffsetFromActor");
         p.following = false;
         fire(ref.get(), "Disable");
@@ -892,9 +946,45 @@ void Puppets::remove(Puppet& p) {
     p.pathRunning = false;
 }
 
+// Desync log: a stand-in that stays far from where its player is.
+void Puppets::trackDrift(RE::Actor* actor, Puppet& p, const ActorState& s) {
+    const auto pos = actor->GetPosition();
+    const float meters = std::hypot(pos.x - s.pos.x, pos.y - s.pos.y) / 70.f;
+    if (meters > driftWarnMeters_) {
+        ++p.driftTicks;
+        p.driftMax = std::max(p.driftMax, meters);
+        // Over the threshold for a second: warn, then again every 10 s while it lasts.
+        if (p.driftTicks == kTickRate || (p.driftTicks > kTickRate && p.driftTicks % (10 * kTickRate) == 0)) {
+            ++diag::counters().driftWarnings;
+            LOG_W(Sync, "avatar {}'s stand-in is {:.1f} m from its player for {:.1f} s (at ({:.0f}, {:.0f}), player "
+                        "at ({:.0f}, {:.0f}); following {}, 3D {}, sit/sleep {}, knock {})",
+                  s.id, meters, static_cast<float>(p.driftTicks) / kTickRate, pos.x, pos.y, s.pos.x, s.pos.y,
+                  p.following, actor->Get3D() != nullptr, static_cast<int>(actor->DoGetSitSleepState()),
+                  static_cast<int>(actor->knockState));
+        }
+    } else if (p.driftTicks > 0) {
+        if (p.driftTicks >= kTickRate)
+            LOG_I(Sync, "avatar {}'s stand-in back in sync after {:.1f} s (worst {:.1f} m)", s.id,
+                  static_cast<float>(p.driftTicks) / kTickRate, p.driftMax);
+        p.driftTicks = 0;
+        p.driftMax = 0.f;
+    }
+}
+
 void Puppets::clear() {
     for (auto& [id, p] : puppets_) remove(p);
     puppets_.clear();
+    std::scoped_lock lock(debugMtx_);
+    debugLines_.clear();
+}
+
+}  // namespace wp::plugin
+
+namespace wp::plugin {
+
+std::vector<std::string> Puppets::debugLines() const {
+    std::scoped_lock lock(debugMtx_);
+    return debugLines_;
 }
 
 }  // namespace wp::plugin

@@ -6,6 +6,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -43,6 +44,8 @@ public:
     // Spawns missing stand-ins, moves existing ones, removes those of players who left.
     void sync(const std::vector<RemoteView>& remotes);
     void clear();
+    // One line per stand-in for the F6 Debug tab; refreshed twice a second, safe from any thread.
+    std::vector<std::string> debugLines() const;
 
     // Papyrus callbacks, re-posted to the game thread.
     void onSpawned(NetId id, std::uint32_t generation, RE::TESObjectREFR* ref);
@@ -91,6 +94,8 @@ private:
         int  jobGap = 0;                 // ticks to wait before the next Papyrus call
         Vec3 lastTarget{};       // last position its player reported (for jump logging)
         bool  haveTarget = false;
+        int   driftTicks = 0;           // ticks spent too far from its player
+        float driftMax = 0.f;             // worst distance in this drift, meters
         int   sentAge = 0;                // ticks since the last follow log line
     };
 
@@ -98,6 +103,7 @@ private:
     void prepare(RE::Actor* actor, Puppet& p);
     void remove(Puppet& p);
     void move(RE::Actor* actor, Puppet& p, const ActorState& s);
+    void trackDrift(RE::Actor* actor, Puppet& p, const ActorState& s);
     void animate(RE::Actor* actor, Puppet& p, const ActorState& s);
     void applyGear(Puppet& p, RE::Actor* actor, const Equipment& gear);
     void pumpJobs(NetId id, Puppet& p);
@@ -119,6 +125,11 @@ private:
     bool syncWeapons_ = false;
     std::vector<std::uint32_t> gearSkip_;
     int gearLimit_ = 0;
+    mutable std::mutex debugMtx_;
+    std::vector<std::string> debugLines_;
+    int debugTicks_ = 0;
+    int stateEvery_ = 5;
+    float driftWarnMeters_ = 4.f;
     bool gearHead_ = false;
     bool gearHidden_ = true;
     bool nativeGear_ = false;

@@ -1,4 +1,5 @@
 #include "ui_theme.h"
+#include "diag.h"
 
 #include <algorithm>
 #include <chrono>
@@ -117,7 +118,7 @@ void init(float pixelScale) {
     if (!path.empty()) {
         io.Fonts->AddFontFromFileTTF(path.c_str(), body);
         g_title = io.Fonts->AddFontFromFileTTF(path.c_str(), title);
-        REX::INFO("co-op overlay: font {}", path);
+        LOG_I(Ui, "font {}", path);
     } else {
         ImFontConfig cfg;
         cfg.SizePixels = body;

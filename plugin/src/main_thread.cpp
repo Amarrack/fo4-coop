@@ -1,4 +1,5 @@
 #include "main_thread.h"
+#include "diag.h"
 
 #include <mutex>
 #include <vector>
@@ -31,7 +32,7 @@ constexpr std::size_t kUpdateVfunc = 0xCF;  // Actor::Update(float)
 void install() {
     REL::Relocation<std::uintptr_t> vtbl{ RE::VTABLE::PlayerCharacter[0] };
     PlayerUpdateHook::original = vtbl.write_vfunc(kUpdateVfunc, PlayerUpdateHook::thunk);
-    REX::INFO("co-op: main-thread hook installed");
+    LOG_I(Core, "main-thread hook installed");
 }
 
 void everyFrame(std::function<void()> work) { gEveryFrame.push_back(std::move(work)); }

@@ -11,6 +11,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "wp/diagnostics.h"
 #include "wp/entity_registry.h"
 #include "wp/interpolation.h"
 #include "wp/messages.h"
@@ -27,6 +28,10 @@ struct SessionConfig {
     std::uint8_t  difficulty = kDifficultyNormal;
     Tick          heartbeatEvery = kTickRate;        // 1 s
     Tick          timeoutAfter = kTickRate * 10;     // 10 s of silence drops a player
+    // Round-trip and loss measurement: a Ping to every link this often.
+    std::uint32_t pingEveryMs = 1000;
+    // Wall clock in milliseconds for round trips; unset = steady clock. Tests pass their own.
+    std::function<std::uint32_t()> clockMs;
 };
 
 struct SessionCallbacks {
@@ -42,6 +47,9 @@ struct SessionCallbacks {
     std::function<void(const HitEvent&)>                 onHit;
     std::function<void(const Chat&)>                     onChat;
     std::function<void(const Reject&)>                   onRejected;   // guest only
+    // Diagnostics: what the session decides and why, and every packet (for tracing).
+    std::function<void(LogLevel, const std::string&)>    onLog;
+    std::function<void(const PacketTrace&)>              onPacket;
 };
 
 class HostSession {
@@ -80,6 +88,9 @@ public:
     std::optional<ActorState> sampleRemoteNow(NetId id, double nowTick) const;
     // Avatars of everyone except the host.
     std::vector<NetId> remoteAvatars() const;
+    // Round trip, loss and traffic of every guest's link, by player id.
+    std::vector<LinkStats> linkStats() const;
+    std::size_t connectionCount() const { return peers_.size(); }
 
 private:
     struct Peer {
@@ -88,13 +99,21 @@ private:
         std::string name;
         NetId    avatar = kInvalidNetId;
         Tick     lastHeard = 0;
+        LinkMeter meter;
     };
+
+    void log(LogLevel l, const std::string& text) const {
+        if (cb_.onLog) cb_.onLog(l, text);
+    }
+    std::uint32_t nowMs() const { return cfg_.clockMs ? cfg_.clockMs() : steadyMs(); }
+    void count(Peer& peer, const std::vector<std::uint8_t>& bytes, Channel ch, bool outgoing);
+    std::size_t forgedLogged_ = 0;
 
     void onData(Peer& peer, const std::vector<std::uint8_t>& bytes);
     void onHello(Peer& peer, const Hello& hello);
     void onLeave(ConnId conn);
     void reject(Peer& peer, RejectReason reason, std::string detail);
-    void sendTo(const Peer& peer, const Message& msg);
+    void sendTo(Peer& peer, const Message& msg);
     void broadcast(const Message& msg, PlayerId except = kNoPlayer);
     Peer* peerByPlayer(PlayerId id);
     InteractResult decide(const InteractRequest& req, PlayerId by);
@@ -150,10 +169,17 @@ public:
     const std::unordered_map<PlayerId, std::string>& players() const { return players_; }
     // Avatars of every other player in the session.
     std::vector<NetId> remoteAvatars() const;
+    // Round trip, loss and traffic of the link to the host.
+    const LinkStats& linkStats() const { return meter_.stats(); }
 
 private:
     void onData(const std::vector<std::uint8_t>& bytes);
     void send(const Message& msg);
+    void log(LogLevel l, const std::string& text) const {
+        if (cb_.onLog) cb_.onLog(l, text);
+    }
+    std::uint32_t nowMs() const { return cfg_.clockMs ? cfg_.clockMs() : steadyMs(); }
+    LinkMeter meter_{kHostPlayer};
 
     ITransport&      transport_;
     SessionConfig    cfg_;

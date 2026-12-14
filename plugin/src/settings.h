@@ -3,6 +3,7 @@
 // menu and Steam invites replace these settings in Phase 1.
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace wp::plugin {
@@ -62,6 +63,15 @@ struct Settings {
     bool          overlay = true;       // Co-op window and party frames
     int           menuKey = 0x75;       // virtual-key code; 0x75 = F6
     bool          partyFrames = true;
+
+    // Diagnostics (see diag.h). Levels: trace, debug, info, warn, error, off.
+    std::string   logLevel = "debug";   // every category
+    // Per category, from keys like log_net = trace: (category, level).
+    std::vector<std::pair<std::string, std::string>> logCategories;
+    int           logKeep = 10;         // session logs kept in F4SE\WastelandParty
+    std::string   crashDump = "small";  // minidump on a crash: small | full | off
+    int           standinStateEvery = 5;  // seconds between stand-in state lines (0 = off)
+    float         driftWarnMeters = 4.f;  // log when a stand-in is this far from its player
 };
 
 Settings loadSettings(const std::string& path);

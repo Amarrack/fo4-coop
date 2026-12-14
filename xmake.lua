@@ -33,4 +33,6 @@ target("WastelandParty")
     add_files("plugin/src/**.cpp")
     add_headerfiles("plugin/src/**.h")
     add_includedirs("plugin/src")
+    -- The build's commit, written into every log header.
+    add_defines("WP_GIT_SHA=\"" .. string.sub(os.getenv("GITHUB_SHA") or "local", 1, 7) .. "\"")
     set_pcxxheader("plugin/src/pch.h")

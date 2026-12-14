@@ -17,21 +17,79 @@
 // its stand-in should look like the host's character, in the host's clothes.
 //
 // Bad network on purpose: --lag MS --jitter MS --loss PERCENT
+//
+// Logging: every line goes to the console and to wp_bot-ROLE-YYYYMMDD-HHMMSS.log (in
+// --log-dir, default the current folder; host or join-NAME in the name), with the same timestamp format as the
+// plugin's log, so the two can be read side by side. --log-level trace|debug|info
+// (default debug; trace also lists every packet).
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdarg>
 #include <cstdio>
+#include <ctime>
+#include <filesystem>
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <string>
 #include <thread>
 
+#include "wp/diagnostics.h"
 #include "wp/session.h"
 
 using namespace wp;
 
 namespace {
+
+// ---- log: console + file, same timestamps as the plugin ----
+std::FILE* g_logFile = nullptr;
+LogLevel g_logLevel = LogLevel::Debug;
+
+std::string stamp(bool forFileName) {
+    using namespace std::chrono;
+    const auto now = system_clock::now();
+    const auto t = system_clock::to_time_t(now);
+    const auto ms = duration_cast<milliseconds>(now.time_since_epoch()).count() % 1000;
+    std::tm tm{};
+#ifdef _WIN32
+    localtime_s(&tm, &t);
+#else
+    localtime_r(&t, &tm);
+#endif
+    char buf[64];
+    if (forFileName) std::strftime(buf, sizeof buf, "%Y%m%d-%H%M%S", &tm);
+    else {
+        std::strftime(buf, sizeof buf, "%Y-%m-%d %H:%M:%S", &tm);
+        std::snprintf(buf + std::strlen(buf), sizeof buf - std::strlen(buf), ".%03d", static_cast<int>(ms));
+    }
+    return buf;
+}
+
+void writeLine(LogLevel level, const char* cat, const std::string& text) {
+    if (level < g_logLevel) return;
+    const char lv = "TDIWEO"[static_cast<int>(level)];
+    const std::string line = "[" + stamp(false) + "] [" + lv + "] [" + cat + "] " + text + "\n";
+    std::fputs(line.c_str(), level >= LogLevel::Warn ? stderr : stdout);
+    if (g_logFile) {
+        std::fputs(line.c_str(), g_logFile);
+        std::fflush(g_logFile);
+    }
+}
+
+#if defined(__GNUC__)
+__attribute__((format(printf, 1, 2)))
+#endif
+void logf(const char* fmt, ...) {
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    std::string text = buf;
+    while (!text.empty() && text.back() == '\n') text.pop_back();
+    writeLine(LogLevel::Info, "bot", text);
+}
 
 struct Args {
     bool host = false;
@@ -42,6 +100,8 @@ struct Args {
     std::string pattern = "circle";
     bool copyHost = true;
     Impairment net;
+    std::string logDir = ".";
+    std::string logLevel = "debug";
 };
 
 bool parse(int argc, char** argv, Args& a) {
@@ -58,6 +118,8 @@ bool parse(int argc, char** argv, Args& a) {
         }
         if (!std::strcmp(argv[i], "--port")) a.port = static_cast<std::uint16_t>(std::atoi(argv[i + 1]));
         else if (!std::strcmp(argv[i], "--name")) a.name = argv[i + 1];
+        else if (!std::strcmp(argv[i], "--log-dir")) a.logDir = argv[i + 1];
+        else if (!std::strcmp(argv[i], "--log-level")) a.logLevel = argv[i + 1];
         else if (!std::strcmp(argv[i], "--seconds")) a.seconds = std::atoi(argv[i + 1]);
         else if (!std::strcmp(argv[i], "--pattern")) a.pattern = argv[i + 1];
         else if (!std::strcmp(argv[i], "--lag")) a.net.latencyMs = std::atof(argv[i + 1]);
@@ -174,14 +236,31 @@ ActorState movePattern(const std::string& pattern, NetId id, Tick t, float radiu
 SessionCallbacks printer() {
     SessionCallbacks cb;
     cb.onPlayerJoined = [](const PlayerInfo& p, NetId av) {
-        std::printf("[join] player %u \"%s\" avatar %u\n", p.id, p.name.c_str(), av);
+        logf("[join] player %u \"%s\" avatar %u\n", p.id, p.name.c_str(), av);
     };
-    cb.onPlayerLeft = [](PlayerId id) { std::printf("[left] player %u\n", id); };
-    cb.onChat = [](const Chat& c) { std::printf("[chat] %u: %s\n", c.from, c.text.c_str()); };
+    cb.onPlayerLeft = [](PlayerId id) { logf("[left] player %u\n", id); };
+    cb.onChat = [](const Chat& c) { logf("[chat] %u: %s\n", c.from, c.text.c_str()); };
     cb.onRejected = [](const Reject& r) {
-        std::printf("[rejected] %s %s\n", toString(r.reason), r.detail.c_str());
+        logf("[rejected] %s %s\n", toString(r.reason), r.detail.c_str());
+    };
+    cb.onLog = [](LogLevel l, const std::string& text) { writeLine(l, "net", text); };
+    cb.onPacket = [](const PacketTrace& p) {
+        if (g_logLevel > LogLevel::Trace) return;
+        writeLine(LogLevel::Trace, "pkt", std::string(p.outgoing ? "out " : "in  ") + "player " +
+                                              std::to_string(p.player) + " " + msgTypeName(p.type) + " " +
+                                              std::to_string(p.bytes) + " bytes" +
+                                              (p.outgoing ? (p.channel == Channel::Reliable ? " reliable" : " unreliable") : ""));
     };
     return cb;
+}
+
+std::string linkText(const LinkStats& s) {
+    char buf[200];
+    std::snprintf(buf, sizeof buf, "player %u: rtt %.0f ms (avg %.0f, jitter %.0f), loss %.0f%%, %llu/%llu packets, %llu/%llu KB in/out",
+                  s.player, s.rttMs, s.rttAvgMs, s.jitterMs, s.lossPercent,
+                  static_cast<unsigned long long>(s.packetsIn), static_cast<unsigned long long>(s.packetsOut),
+                  static_cast<unsigned long long>(s.bytesIn / 1024), static_cast<unsigned long long>(s.bytesOut / 1024));
+    return buf;
 }
 
 }  // namespace
@@ -192,13 +271,29 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: wp_bot host [--port N] [--seconds N] [--lag MS] [--jitter MS] [--loss PCT]\n"
                              "       wp_bot join HOST:PORT [--name NAME] [--seconds N] [--pattern NAME] [--no-copy]\n"
                              "                 [--lag MS] [--jitter MS] [--loss PCT]\n"
+                             "       [--log-dir DIR] [--log-level trace|debug|info]\n"
                              "patterns: circle follow wander sneak combat teleport tour\n");
         return 2;
     }
 
+    g_logLevel = parseLogLevel(a.logLevel, LogLevel::Debug);
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(a.logDir, ec);
+        const auto path = (std::filesystem::path(a.logDir) /
+                           ("wp_bot-" + (a.host ? std::string("host") : "join-" + a.name) + "-" + stamp(true) + ".log"))
+                              .string();
+        g_logFile = std::fopen(path.c_str(), "w");
+        logf("wp_bot, protocol %u, log level %s, log file %s", kProtocolVersion, toString(g_logLevel),
+             g_logFile ? path.c_str() : "(could not open)");
+        std::string cmd;
+        for (int i = 0; i < argc; ++i) cmd += std::string(i ? " " : "") + argv[i];
+        logf("command line: %s", cmd.c_str());
+    }
+
     auto net = makeEnetTransport();
     if (a.net.latencyMs > 0 || a.net.jitterMs > 0 || a.net.lossPercent > 0) {
-        std::printf("simulating %.0f ms lag, %.0f ms jitter, %.0f%% loss\n", a.net.latencyMs, a.net.jitterMs,
+        logf("simulating %.0f ms lag, %.0f ms jitter, %.0f%% loss\n", a.net.latencyMs, a.net.jitterMs,
                     a.net.lossPercent);
         net = makeImpairedTransport(std::move(net), a.net);
     }
@@ -215,10 +310,10 @@ int main(int argc, char** argv) {
     if (a.host) {
         HostSession host(*net, cfg, printer());
         if (!host.start(a.port)) {
-            std::fprintf(stderr, "could not listen on UDP %u\n", a.port);
+            logf("could not listen on UDP %u", a.port);
             return 1;
         }
-        std::printf("hosting on UDP %u\n", a.port);
+        logf("hosting on UDP %u", a.port);
         Tick last = 0;
         while (stopAt == 0 || last < stopAt) {
             const Tick t = elapsedTicks();
@@ -227,9 +322,11 @@ int main(int argc, char** argv) {
                 auto st = walk(host.avatar(), t, 300.0f);
                 finish(st);
                 host.publish(st);
-                if (t / (kTickRate * 5) != last / (kTickRate * 5))
-                    std::printf("[status] %zu players, %zu forged snapshots dropped\n",
-                                host.players().size(), host.droppedSnapshots());
+                if (t / (kTickRate * 5) != last / (kTickRate * 5)) {
+                    logf("[status] %zu players, %zu forged snapshots dropped", host.players().size(),
+                         host.droppedSnapshots());
+                    for (const auto& l : host.linkStats()) logf("[link] %s", linkText(l).c_str());
+                }
                 last = t;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -247,10 +344,10 @@ int main(int argc, char** argv) {
     };
     ClientSession guest(*net, cfg, cb);
     if (!guest.join(a.address)) {
-        std::fprintf(stderr, "bad address %s\n", a.address.c_str());
+        logf("bad address %s", a.address.c_str());
         return 1;
     }
-    std::printf("joining %s as %s, pattern %s\n", a.address.c_str(), a.name.c_str(), a.pattern.c_str());
+    logf("joining %s as %s, pattern %s\n", a.address.c_str(), a.name.c_str(), a.pattern.c_str());
     Wander wander;
     std::string lastPattern;
     std::uint32_t copiedLook = 0, copiedGear = 0;
@@ -262,12 +359,12 @@ int main(int argc, char** argv) {
             guest.update(t);
             if (guest.state() == ClientSession::State::Rejected ||
                 guest.state() == ClientSession::State::Disconnected) {
-                std::printf("session ended\n");
+                logf("session ended");
                 return 1;
             }
             if (guest.state() == ClientSession::State::InSession) {
                 if (!announced) {
-                    std::printf("in session as player %u, avatar %u\n", guest.playerId(), guest.avatar());
+                    logf("in session as player %u, avatar %u\n", guest.playerId(), guest.avatar());
                     guest.sendChat("hello from " + a.name);
                     announced = true;
                 }
@@ -275,12 +372,12 @@ int main(int argc, char** argv) {
                     if (const auto* look = guest.appearanceOf(hostAvatar); look && look->revision != copiedLook) {
                         guest.publishAppearance(*look);
                         copiedLook = look->revision;
-                        std::printf("[copy] wearing the host's face (%zu head parts)\n", look->headParts.size());
+                        logf("[copy] wearing the host's face (%zu head parts)\n", look->headParts.size());
                     }
                     if (const auto* gear = guest.equipmentOf(hostAvatar); gear && gear->revision != copiedGear) {
                         guest.publishEquipment(*gear);
                         copiedGear = gear->revision;
-                        std::printf("[copy] wearing the host's gear (%zu items)\n", gear->items.size());
+                        logf("[copy] wearing the host's gear (%zu items)\n", gear->items.size());
                     }
                 }
                 // Where the host is, as smoothly as the game draws it.
@@ -291,15 +388,19 @@ int main(int argc, char** argv) {
                     if (a.pattern == "tour") {
                         const std::string now = kTour[(t / (kTickRate * 30)) % std::size(kTour)];
                         if (now != lastPattern) {
-                            std::printf("[tour] now: %s\n", now.c_str());
+                            logf("[tour] now: %s\n", now.c_str());
                             guest.sendChat("bot pattern: " + now);
                             lastPattern = now;
                         }
                     }
                 }
-                if (t % (kTickRate * 5) == 0 && host)
-                    std::printf("[host avatar] x=%.0f y=%.0f, bot circling at %.0f units\n", host->pos.x,
-                                host->pos.y, 150.0f + 50.0f * guest.playerId());
+                if (t % (kTickRate * 5) == 0 && host) {
+                    logf("[host avatar] x=%.0f y=%.0f z=%.0f, bot circling at %.0f units", host->pos.x, host->pos.y,
+                         host->pos.z, 150.0f + 50.0f * guest.playerId());
+                    auto link = guest.linkStats();
+                    link.player = kHostPlayer;
+                    logf("[link] %s", linkText(link).c_str());
+                }
             }
             last = t;
         }

@@ -1,5 +1,7 @@
 #include "crash_log.h"
 
+#include "diag.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
@@ -23,6 +25,7 @@ namespace {
 LPTOP_LEVEL_EXCEPTION_FILTER g_previous = nullptr;
 std::atomic_flag g_inCrash = ATOMIC_FLAG_INIT;
 bool g_symbols = false;
+std::string g_dumpMode = "small";
 
 // Fallout4.exe offsets sorted, with their Address Library ids, built at install time so
 // the crash handler only has to search it.
@@ -38,9 +41,9 @@ void loadIds() {
         }
         g_ids.assign(o2i->begin(), o2i->end());
         std::ranges::sort(g_ids, {}, &REL::IDDB::MAPPING::offset);
-        REX::INFO("co-op: crash log ready ({} Address Library ids)", g_ids.size());
+        LOG_I(Crash, "crash log ready ({} Address Library ids)", g_ids.size());
     } catch (...) {
-        REX::WARN("co-op: crash log could not read the Address Library; offsets only");
+        LOG_W(Crash, "crash log could not read the Address Library; offsets only");
     }
 }
 
@@ -111,14 +114,42 @@ const char* codeName(DWORD code) {
     }
 }
 
+// Crash lines are written whatever the log levels say.
+#define CRASH_LINE(...) ::wp::plugin::diag::write(::wp::plugin::diag::Cat::Crash, ::wp::LogLevel::Error, std::format(__VA_ARGS__))
+
+// A minidump next to the logs, for opening in Visual Studio or WinDbg with the .pdb.
+void writeDump(EXCEPTION_POINTERS* info) {
+    if (g_dumpMode == "off") return;
+    const auto folder = diag::logFolder();
+    if (folder.empty()) return;
+    SYSTEMTIME t{};
+    GetLocalTime(&t);
+    const auto path = folder / std::format("crash-{:04}{:02}{:02}-{:02}{:02}{:02}.dmp", t.wYear, t.wMonth, t.wDay,
+                                           t.wHour, t.wMinute, t.wSecond);
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        CRASH_LINE("CRASH could not create {}", path.string());
+        return;
+    }
+    MINIDUMP_EXCEPTION_INFORMATION mei{GetCurrentThreadId(), info, FALSE};
+    const auto type = g_dumpMode == "full"
+                          ? static_cast<MINIDUMP_TYPE>(MiniDumpWithFullMemory | MiniDumpWithHandleData |
+                                                       MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules)
+                          : static_cast<MINIDUMP_TYPE>(MiniDumpWithIndirectlyReferencedMemory | MiniDumpScanMemory |
+                                                       MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules);
+    const BOOL ok = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file, type, &mei, nullptr, nullptr);
+    CloseHandle(file);
+    CRASH_LINE("CRASH dump {}: {}", ok ? "written" : "FAILED", path.string());
+}
+
 LONG WINAPI onCrash(EXCEPTION_POINTERS* info) {
     if (!g_inCrash.test_and_set()) {
         const auto* rec = info->ExceptionRecord;
         const auto* ctx = info->ContextRecord;
-        REX::INFO("co-op: CRASH ===== {} ({:08X}) at {}", codeName(rec->ExceptionCode), rec->ExceptionCode,
+        CRASH_LINE("CRASH ===== {} ({:08X}) at {}", codeName(rec->ExceptionCode), rec->ExceptionCode,
                   describe(reinterpret_cast<std::uintptr_t>(rec->ExceptionAddress)));
         if (rec->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && rec->NumberParameters >= 2)
-            REX::INFO("co-op: CRASH {} address {:016X}",
+            CRASH_LINE("CRASH {} address {:016X}",
                       rec->ExceptionInformation[0] == 0 ? "reading" : rec->ExceptionInformation[0] == 1 ? "writing" : "executing",
                       rec->ExceptionInformation[1]);
         const std::pair<const char*, DWORD64> regs[] = {
@@ -127,7 +158,7 @@ LONG WINAPI onCrash(EXCEPTION_POINTERS* info) {
             {"R10", ctx->R10}, {"R11", ctx->R11}, {"R12", ctx->R12}, {"R13", ctx->R13}, {"R14", ctx->R14},
             {"R15", ctx->R15}};
         for (const auto& [name, value] : regs)
-            REX::INFO("co-op: CRASH {:>3} {:016X} {}", name, value, isCode(value) ? describe(value) : "");
+            CRASH_LINE("CRASH {:>3} {:016X} {}", name, value, isCode(value) ? describe(value) : "");
         // Probable call stack: return addresses found on the stack.
         int found = 0;
         MEMORY_BASIC_INFORMATION mbi{};
@@ -136,16 +167,27 @@ LONG WINAPI onCrash(EXCEPTION_POINTERS* info) {
             for (auto p = static_cast<std::uintptr_t>(ctx->Rsp); p + 8 <= end && p < ctx->Rsp + 0x4000 && found < 40; p += 8) {
                 const auto value = *reinterpret_cast<const std::uintptr_t*>(p);
                 if (!isCode(value)) continue;
-                REX::INFO("co-op: CRASH stack [RSP+{:X}] {}", p - ctx->Rsp, describe(value));
+                CRASH_LINE("CRASH stack [RSP+{:X}] {}", p - ctx->Rsp, describe(value));
                 ++found;
             }
         }
-        REX::INFO("co-op: CRASH ===== end of report");
+        const auto& c = diag::counters();
+        CRASH_LINE("CRASH counters: {} spawns, {} despawns, {} gear items, {} snaps, {} drift warnings, {} Papyrus calls, "
+                   "{} warnings, {} errors",
+                   c.spawns.load(), c.despawns.load(), c.gearApplied.load(), c.snaps.load(), c.driftWarnings.load(),
+                   c.papyrusCalls.load(), c.warnings.load(), c.errors.load());
+        CRASH_LINE("CRASH thread {}", GetCurrentThreadId());
+        diag::flush();
+        writeDump(info);
+        CRASH_LINE("CRASH ===== end of report");
+        diag::flush();
     }
     return g_previous ? g_previous(info) : EXCEPTION_CONTINUE_SEARCH;
 }
 
 }  // namespace
+
+void setDumpMode(const std::string& mode) { g_dumpMode = mode; }
 
 void install() {
     loadIds();
@@ -160,7 +202,7 @@ void install() {
     }
     const auto previous = SetUnhandledExceptionFilter(onCrash);
     if (previous != onCrash) g_previous = previous;
-    REX::INFO("co-op: crash log installed (symbols {})", g_symbols ? "on" : "off");
+    LOG_I(Crash, "crash log installed (symbols {}, dump {})", g_symbols ? "on" : "off", g_dumpMode);
 }
 
 }  // namespace wp::plugin::crash_log

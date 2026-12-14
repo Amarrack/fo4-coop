@@ -1,4 +1,5 @@
 #include "steam_probe.h"
+#include "diag.h"
 
 #include <format>
 
@@ -66,7 +67,7 @@ const Info& probe() {
 
     HMODULE mod = GetModuleHandleW(L"steam_api64.dll");
     if (!mod) {
-        REX::WARN("co-op steam: steam_api64.dll is not loaded (GOG or Game Pass?); direct IP only");
+        LOG_W(Steam, "steam_api64.dll is not loaded (GOG or Game Pass?); direct IP only");
         return info;
     }
     info.loaded = true;
@@ -114,10 +115,10 @@ const Info& probe() {
             if (const char* name = getName(friends)) info.personaName = name;
     }
 
-    REX::INFO("co-op steam: steam_api64.dll {} - friends {}, lobbies {}, relay {}", info.dllVersion,
+    LOG_I(Steam, "steam_api64.dll {} - friends {}, lobbies {}, relay {}", info.dllVersion,
               info.friends ? "yes" : "no", info.lobbies ? "yes" : "no", info.relay ? "yes" : "no");
-    for (const auto& n : info.found) REX::INFO("co-op steam:   found   {}", n);
-    for (const auto& n : info.missing) REX::INFO("co-op steam:   missing {}", n);
+    for (const auto& n : info.found) LOG_I(Steam, "  found   {}", n);
+    for (const auto& n : info.missing) LOG_I(Steam, "  missing {}", n);
     return info;
 }
 

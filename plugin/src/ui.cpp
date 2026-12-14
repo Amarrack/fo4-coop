@@ -1,6 +1,9 @@
 #include "ui.h"
 
 #include <algorithm>
+#include <atomic>
+#include <mutex>
+#include <thread>
 #include <cstdio>
 #include <cstring>
 #include <format>
@@ -9,11 +12,22 @@
 #include <imgui.h>
 
 #include "coop_service.h"
+#include "diag.h"
 #include "puppets.h"
 #include "main_thread.h"
 #include "steam_net.h"
 #include "steam_probe.h"
 #include "ui_theme.h"
+
+#ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#    define NOMINMAX
+#endif
+#include <windows.h>
+#include <shellapi.h>
+#undef ERROR
 
 namespace wp::plugin::ui {
 namespace {
@@ -24,6 +38,99 @@ char g_chat[201] = {};
 int  g_port = 27015;
 bool g_inited = false;
 bool g_focusChat = false;
+bool g_debugTab = false;
+char g_logFilter[64] = {};
+
+// The report bundle is written on its own thread; this is what the Debug tab shows about it.
+std::mutex  g_reportMtx;
+std::string g_reportText;
+std::atomic<bool> g_reportBusy = false;
+
+void startReport() {
+    if (g_reportBusy.exchange(true)) return;
+    {
+        std::scoped_lock lock(g_reportMtx);
+        g_reportText = "Saving report...";
+    }
+    std::thread([] {
+        std::string error;
+        const auto path = diag::saveReportBundle(error);
+        std::scoped_lock lock(g_reportMtx);
+        g_reportText = path.empty() ? "Report failed: " + error : "Saved " + path.string();
+        g_reportBusy = false;
+    }).detach();
+}
+
+void drawDebugTab(float scale) {
+    // Summary: build, session, links, counters (rebuilt twice a second).
+    static std::string summary;
+    static double summaryAt = -1.0;
+    if (ImGui::GetTime() - summaryAt > 0.5) {
+        summary = diag::summaryText();
+        summaryAt = ImGui::GetTime();
+    }
+    theme::section("STATE");
+    ImGui::TextWrapped("%s", summary.c_str());
+
+    theme::section("STAND-INS");
+    const auto lines = Puppets::get().debugLines();
+    if (lines.empty()) ImGui::TextDisabled("none");
+    for (const auto& l : lines) ImGui::TextWrapped("%s", l.c_str());
+
+    theme::section("REPORT");
+    if (theme::button("SAVE REPORT", 160 * scale)) startReport();
+    ImGui::SameLine();
+    if (theme::button("COPY SUMMARY", 160 * scale)) ImGui::SetClipboardText(diag::summaryText().c_str());
+    ImGui::SameLine();
+    if (theme::button("OPEN LOG FOLDER", 180 * scale)) {
+        const auto folder = diag::logFolder();
+        main_thread::post([folder] { ShellExecuteW(nullptr, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL); });
+    }
+    {
+        std::scoped_lock lock(g_reportMtx);
+        if (!g_reportText.empty()) ImGui::TextWrapped("%s", g_reportText.c_str());
+    }
+    ImGui::TextDisabled("SAVE REPORT zips the logs, crash dumps, INI files and load order to send with a bug.");
+
+    theme::section("LOG LEVELS");
+    static constexpr const char* kLevels[] = {"trace", "debug", "info", "warn", "error", "off"};
+    if (ImGui::BeginTable("levels", 4, ImGuiTableFlags_SizingStretchSame)) {
+        for (std::size_t i = 0; i < diag::kCatCount; ++i) {
+            const auto cat = static_cast<diag::Cat>(i);
+            ImGui::TableNextColumn();
+            int cur = static_cast<int>(diag::level(cat));
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(diag::name(cat));
+            ImGui::SameLine(70.f * scale);
+            ImGui::SetNextItemWidth(-1.f);
+            if (ImGui::Combo(std::format("##lvl{}", i).c_str(), &cur, kLevels,
+                             static_cast<int>(std::size(kLevels)))) {
+                diag::setLevel(cat, static_cast<LogLevel>(cur));
+                LOG_I(Ui, "log level of {} set to {} from the Debug tab", diag::name(cat), kLevels[cur]);
+            }
+        }
+        ImGui::EndTable();
+    }
+
+    theme::section("LOG");
+    ImGui::SetNextItemWidth(-1.f);
+    ImGui::InputTextWithHint("##logfilter", "Filter (e.g. net, gear, WARN)", g_logFilter, sizeof(g_logFilter));
+    const float h = ImGui::GetContentRegionAvail().y - 4.f;
+    if (ImGui::BeginChild("log", ImVec2(0, std::max(h, 120.f * scale)), ImGuiChildFlags_Borders,
+                          ImGuiWindowFlags_HorizontalScrollbar)) {
+        const std::string filter = g_logFilter;
+        for (const auto& line : diag::recentLines(400)) {
+            if (!filter.empty() && line.find(filter) == std::string::npos) continue;
+            const bool warn = line.find("] [W] ") != std::string::npos;
+            const bool err = line.find("] [E] ") != std::string::npos || line.find("] [C] ") != std::string::npos;
+            if (err) ImGui::TextColored(ImVec4(0.95f, 0.38f, 0.3f, 1.f), "%s", line.c_str());
+            else if (warn) ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.3f, 1.f), "%s", line.c_str());
+            else ImGui::TextUnformatted(line.c_str());
+        }
+        if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 4.f) ImGui::SetScrollHereY(1.0f);
+    }
+    ImGui::EndChild();
+}
 
 RE::BSTSmartPointer<RE::BSInputEnableLayer> g_inputLayer;
 
@@ -70,6 +177,16 @@ void drawCoopWindow(const CoopStatus& st, float scale) {
         return;
     }
     theme::titleBar("WASTELAND PARTY", "F6  CLOSE");
+    if (theme::option("PARTY", !g_debugTab)) g_debugTab = false;
+    ImGui::SameLine();
+    if (theme::option("DEBUG", g_debugTab)) g_debugTab = true;
+    ImGui::Separator();
+    if (g_debugTab) {
+        drawDebugTab(scale);
+        theme::scanlines();
+        ImGui::End();
+        return;
+    }
 
     ImGui::TextColored(modeColor(st.mode), "STATUS: %s", modeText(st.mode));
     if (!st.detail.empty()) ImGui::TextWrapped("%s", st.detail.c_str());

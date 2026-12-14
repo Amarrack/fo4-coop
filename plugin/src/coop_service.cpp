@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include "diag.h"
 #include "looks.h"
 #include "main_thread.h"
 #include "puppets.h"
@@ -84,7 +85,8 @@ void CoopService::start(const Settings& s) {
     impl_ = std::make_unique<Impl>(*this);
     impl_->settings = s;
     impl_->worker = std::jthread([impl = impl_.get()](std::stop_token st) { impl->run(st); });
-    REX::INFO("co-op: started in {} mode", s.mode);
+    LOG_I(Core, "session starting in {} mode (name '{}', address {}, port {}, move {}, gear {}, looks {})", s.mode, s.name,
+          s.address, s.port, s.moveMode, s.syncGear, s.syncLooks);
 }
 
 void CoopService::host(std::uint16_t port, const std::string& name) {
@@ -122,7 +124,7 @@ void CoopService::stopSession() {
         status_.mode = CoopStatus::Mode::Off;
         status_.party.clear();
     }
-    REX::INFO("co-op: stopped");
+    LOG_I(Core, "session stopped");
 }
 
 bool CoopService::running() const {
@@ -177,13 +179,13 @@ void CoopService::Impl::sampleAnimation(RE::PlayerCharacter* player, ActorState&
         float v = 0.f;
         const bool ok = player->GetGraphVariableImplFloat(animFloats[i], v);
         s.anim[i] = v;
-        if (!animLogged) REX::INFO("co-op: anim float {} {}", animFloats[i].c_str(), ok ? "found" : "MISSING");
+        if (!animLogged) LOG_I(Anim, "anim float {} {}", animFloats[i].c_str(), ok ? "found" : "MISSING");
     }
     for (std::size_t i = 0; i < animBools.size(); ++i) {
         bool v = false;
         const bool ok = player->GetGraphVariableImplBool(animBools[i], v);
         if (v) s.animBools |= static_cast<std::uint16_t>(1u << i);
-        if (!animLogged) REX::INFO("co-op: anim bool {} {}", animBools[i].c_str(), ok ? "found" : "MISSING");
+        if (!animLogged) LOG_I(Anim, "anim bool {} {}", animBools[i].c_str(), ok ? "found" : "MISSING");
     }
     animLogged = true;
 }
@@ -224,6 +226,15 @@ void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
             const float maxHp = player->GetPermanentActorValue(*avs->health);
             if (maxHp > 0.f) s.health = std::clamp(player->GetActorValue(*avs->health) / maxHp, 0.f, 1.f);
         }
+        LOG_T(Move, "local tick {} pos ({:.0f}, {:.0f}, {:.0f}) yaw {:.2f} vel ({:.0f}, {:.0f}) loco {} flags {:02X} "
+                    "hp {:.2f} cell {:08X}",
+              tick, s.pos.x, s.pos.y, s.pos.z, s.yaw, s.vel.x, s.vel.y, s.locomotion, s.flags, s.health,
+              player->parentCell->GetFormID());
+        if (lastLocal && (lastLocal->flags & ActorFlags::kSneaking) != (s.flags & ActorFlags::kSneaking))
+            LOG_D(Anim, "we {} sneaking", (s.flags & ActorFlags::kSneaking) ? "started" : "stopped");
+        if (lastLocal && (lastLocal->flags & ActorFlags::kWeaponDrawn) != (s.flags & ActorFlags::kWeaponDrawn))
+            LOG_D(Anim, "we {} our weapon", (s.flags & ActorFlags::kWeaponDrawn) ? "drew" : "put away");
+        if (s.flags & ActorFlags::kTeleported) LOG_D(Move, "we moved far in one step (load door, fast travel?)");
         lastLocal = s;
 
         // Look and gear: checked every half second and second, sent only when changed.
@@ -234,7 +245,9 @@ void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
             auto bytes = encode(e);
             if (bytes != lastGearBytes) {
                 lastGearBytes = std::move(bytes);
-                REX::INFO("co-op: our gear changed ({} items equipped)", e.items.size());
+                LOG_I(Gear, "our gear changed ({} items equipped)", e.items.size());
+                if (diag::on(diag::Cat::Gear, LogLevel::Debug))
+                    for (const auto& it : e.items) LOG_D(Gear, "  our gear {:08X} ({} mods)", it.form, it.mods.size());
                 gear = std::move(e);
             }
         }
@@ -243,7 +256,7 @@ void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
             auto bytes = encode(a);
             if (bytes != lastLookBytes) {
                 lastLookBytes = std::move(bytes);
-                REX::INFO("co-op: our look changed ({} head parts, {} morphs)", a.headParts.size(), a.morphSliders.size());
+                LOG_I(Looks, "our look changed ({} head parts, {} morphs)", a.headParts.size(), a.morphSliders.size());
                 look = std::move(a);
             }
         }
@@ -276,25 +289,37 @@ void CoopService::Impl::run(std::stop_token stop) {
     if (const auto d = ownDifficulty.load(); d != 255) cfg.difficulty = d;
     // Later: fill gameVersion from REL::Module and loadOrderHash from the data handler.
 
+    cfg.loadOrderHash = 0;  // the join check doesn't compare load orders (diag logs the hash)
+    LOG_I(Net, "transport: {}; our load order hash {:016X} (logged, not enforced)",
+          steam::netAvailable() ? "Steam relay + direct IP" : "direct IP only", diag::loadOrderHash());
+
     std::unordered_map<PlayerId, std::string> names;  // for chat lines
     SessionCallbacks cb;
+    cb.onLog = [](LogLevel l, const std::string& text) {
+        if (diag::on(diag::Cat::Net, l)) diag::write(diag::Cat::Net, l, text);
+    };
+    cb.onPacket = [](const PacketTrace& t) {
+        LOG_T(Net, "{} player {} {} {} bytes{}", t.outgoing ? "out" : "in ", static_cast<int>(t.player),
+              msgTypeName(t.type), t.bytes,
+              t.outgoing ? (t.channel == Channel::Reliable ? " reliable" : " unreliable") : "");
+    };
     cb.onPlayerJoined = [this](const PlayerInfo& p, NetId av) {
-        REX::INFO("co-op: {} joined as player {} (avatar {})", p.name, static_cast<int>(p.id), av);
+        LOG_I(Net, "{} joined as player {} (avatar {})", p.name, static_cast<int>(p.id), av);
         owner.addChatLine(std::format("* {} joined", p.name));
     };
     cb.onPlayerLeft = [this](PlayerId id) {
-        REX::INFO("co-op: player {} left", static_cast<int>(id));
+        LOG_I(Net, "player {} left", static_cast<int>(id));
         owner.addChatLine(std::format("* player {} left", static_cast<int>(id)));
     };
     std::string rejectText;
     cb.onRejected = [&rejectText](const Reject& r) {
         rejectText = std::format("{} {}", toString(r.reason), r.detail);
-        REX::WARN("co-op: rejected: {}", rejectText);
+        LOG_W(Net, "rejected: {}", rejectText);
     };
     cb.onChat = [this, &names](const Chat& c) {
         const auto it = names.find(c.from);
         const std::string who = it != names.end() ? it->second : std::format("player {}", static_cast<int>(c.from));
-        REX::INFO("co-op chat {}: {}", who, c.text);
+        LOG_I(Net, "chat {}: {}", who, c.text);
         owner.addChatLine(std::format("{}: {}", who, c.text));
     };
 
@@ -305,7 +330,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         host.emplace(*net, cfg, cb);
         if (steam::netAvailable()) main_thread::post([] { steam::hostLobby(4); });  // invites need a lobby
         if (!host->start(settings.port)) {
-            REX::ERROR("co-op: could not listen on UDP {}", settings.port);
+            LOG_E(Net, "could not listen on UDP {}", settings.port);
             st.mode = CoopStatus::Mode::Disconnected;
             st.detail = std::format("Could not listen on UDP port {}. Is another game using it?", settings.port);
             owner.publishStatus(st);
@@ -314,7 +339,7 @@ void CoopService::Impl::run(std::stop_token stop) {
     } else {
         guest.emplace(*net, cfg, cb);
         if (!guest->join(settings.address)) {
-            REX::ERROR("co-op: bad address {}", settings.address);
+            LOG_E(Net, "bad address {}", settings.address);
             st.mode = CoopStatus::Mode::Disconnected;
             st.detail = "Bad address. Use host:port, for example 203.0.113.5:27015, or accept a Steam invite.";
             owner.publishStatus(st);
@@ -358,7 +383,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         if (guest && !difficultyWarned && guest->state() == ClientSession::State::InSession && ownD != 255) {
             difficultyWarned = true;
             const auto hostD = guest->hostDifficulty();
-            REX::INFO("co-op: host difficulty {} ({}), ours {} ({})", hostD, difficultyName(hostD), ownD,
+            LOG_I(Core, "host difficulty {} ({}), ours {} ({})", hostD, difficultyName(hostD), ownD,
                       difficultyName(ownD));
             if (hostD != ownD) {
                 const auto msg = std::format("Co-op: the host plays on {}. Their difficulty applies to this session.",
@@ -444,6 +469,39 @@ void CoopService::Impl::run(std::stop_token stop) {
         }
         main_thread::post([remotes = std::move(remotes)] { Puppets::get().sync(remotes); });
 
+        // Diagnostics: what the Debug tab shows, and a stats line in the log every minute.
+        if (tick % (kTickRate / 2) == 0) {
+            diag::NetView v;
+            v.role = host ? "host" : "guest";
+            v.tick = tick;
+            if (host) {
+                v.state = "hosting";
+                v.links = host->linkStats();
+                for (const auto& p : host->players()) v.players.push_back(std::format("{} {}", static_cast<int>(p.id), p.name));
+            } else {
+                switch (guest->state()) {
+                    case ClientSession::State::InSession: v.state = "in session"; break;
+                    case ClientSession::State::Connecting: v.state = "connecting"; break;
+                    case ClientSession::State::Rejected: v.state = "rejected: " + rejectText; break;
+                    case ClientSession::State::Disconnected: v.state = "disconnected"; break;
+                    default: v.state = "idle"; break;
+                }
+                if (guest->state() == ClientSession::State::InSession) v.links.push_back(guest->linkStats());
+                for (const auto& [id, n] : guest->players()) v.players.push_back(std::format("{} {}", static_cast<int>(id), n));
+            }
+            for (const auto& l : v.links)
+                if (tick % (kTickRate * 60) == 0)
+                    LOG_I(Net, "stats: player {} rtt {:.0f} ms (avg {:.0f}, min {:.0f}, max {:.0f}, jitter {:.0f}), "
+                               "loss {:.0f}%, {} / {} packets, {} / {} KB in/out",
+                          static_cast<int>(l.player), l.rttMs, l.rttAvgMs, l.rttMinMs, l.rttMaxMs, l.jitterMs,
+                          l.lossPercent, l.packetsIn, l.packetsOut, l.bytesIn / 1024, l.bytesOut / 1024);
+            for (const auto& l : v.links)
+                if (l.lossPercent >= 20 && tick % (kTickRate * 10) == 0)
+                    LOG_W(Net, "player {} link is losing {:.0f}% of packets (rtt {:.0f} ms)",
+                          static_cast<int>(l.player), l.lossPercent, l.rttMs);
+            diag::publishNet(std::move(v));
+        }
+
         // Status for the Co-op window and party frames.
         st = {};
         st.ownDifficulty = ownD;
@@ -481,6 +539,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         std::this_thread::sleep_until(next);
     }
     if (guest) guest->leave();
+    diag::publishNet({});
     main_thread::post([] { Puppets::get().clear(); });
 }
 

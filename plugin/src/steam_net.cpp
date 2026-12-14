@@ -1,4 +1,5 @@
 #include "steam_net.h"
+#include "diag.h"
 
 #include <atomic>
 #include <cstring>
@@ -185,7 +186,7 @@ public:
     bool listen(std::uint16_t) override {
         std::scoped_lock l(state_.m);
         state_.listening = true;
-        REX::INFO("co-op steam: accepting players over Steam");
+        LOG_I(Steam, "accepting players over Steam");
         return true;
     }
 
@@ -203,7 +204,7 @@ public:
         const ConnId c = state_.add(id);
         // Steam opens the session with the first message; the session's Hello is that.
         state_.events.push_back({TransportEvent::Type::Connected, c, {}});
-        REX::INFO("co-op steam: connecting to {} over Steam", id);
+        LOG_I(Steam, "connecting to {} over Steam", id);
         return c;
     }
 
@@ -260,7 +261,7 @@ private:
             else if (state_.listening && from) {
                 c = state_.add(from);
                 state_.events.push_back({TransportEvent::Type::Connected, c, {}});
-                REX::INFO("co-op steam: {} connected over Steam", from);
+                LOG_I(Steam, "{} connected over Steam", from);
             }
             if (c && data && size > 0) {
                 const auto* p = static_cast<const std::uint8_t*>(data);
@@ -287,7 +288,7 @@ void onLobbyEnter(const void* p) {
     LobbyEnter e;
     std::memcpy(&e, p, sizeof(e));
     if (e.response != 1) {
-        REX::WARN("co-op steam: could not enter lobby {} (response {})", e.lobby, e.response);
+        LOG_W(Steam, "could not enter lobby {} (response {})", e.lobby, e.response);
         g_creating = false;
         return;
     }
@@ -297,7 +298,7 @@ void onLobbyEnter(const void* p) {
         g_hosting = true;
         g_api.setLobbyData(g_api.matchmaking, e.lobby, "wp_game", "WastelandParty");
         g_api.setLobbyData(g_api.matchmaking, e.lobby, "wp_proto", std::to_string(kProtocolVersion).c_str());
-        REX::INFO("co-op steam: lobby {} is open; friends can join from Steam", e.lobby);
+        LOG_I(Steam, "lobby {} is open; friends can join from Steam", e.lobby);
         return;
     }
     // We joined someone else's lobby: connect to its owner.
@@ -305,7 +306,7 @@ void onLobbyEnter(const void* p) {
     const char* game = g_api.getLobbyData(g_api.matchmaking, e.lobby, "wp_game");
     const char* proto = g_api.getLobbyData(g_api.matchmaking, e.lobby, "wp_proto");
     const char* name = g_api.friendName ? g_api.friendName(g_api.friends, owner) : "";
-    REX::INFO("co-op steam: entered lobby {} of {} ({}), game '{}', protocol '{}'", e.lobby, owner, name ? name : "",
+    LOG_I(Steam, "entered lobby {} of {} ({}), game '{}', protocol '{}'", e.lobby, owner, name ? name : "",
               game ? game : "", proto ? proto : "");
     if (!owner) return;
     if (g_onJoin) g_onJoin(std::format("{}{}", kAddressPrefix, owner), name ? name : "");
@@ -314,7 +315,7 @@ void onLobbyEnter(const void* p) {
 void onJoinRequested(const void* p) {
     GameLobbyJoinRequested r;
     std::memcpy(&r, p, sizeof(r));
-    REX::INFO("co-op steam: invite accepted: joining lobby {} (from {})", r.lobby, r.friendId);
+    LOG_I(Steam, "invite accepted: joining lobby {} (from {})", r.lobby, r.friendId);
     if (g_lobby) leaveLobby();
     g_api.joinLobby(g_api.matchmaking, r.lobby);
 }
@@ -326,9 +327,9 @@ void onSessionRequest(const void* p) {
     std::scoped_lock l2(g_state->m);
     if (g_state->listening || g_state->byId.contains(id)) {
         g_api.accept(g_api.messages, identityOf(id));
-        REX::INFO("co-op steam: accepted a session from {}", id);
+        LOG_I(Steam, "accepted a session from {}", id);
     } else {
-        REX::INFO("co-op steam: ignored a session from {} (not hosting)", id);
+        LOG_I(Steam, "ignored a session from {} (not hosting)", id);
     }
 }
 
@@ -339,7 +340,7 @@ void onSessionFailed(const void* p) {
     std::scoped_lock l2(g_state->m);
     const auto it = g_state->byId.find(id);
     if (it == g_state->byId.end()) return;
-    REX::WARN("co-op steam: the connection to {} failed", id);
+    LOG_W(Steam, "the connection to {} failed", id);
     g_state->events.push_back({TransportEvent::Type::Disconnected, it->second, {}});
     g_state->bySteam.erase(it->second);
     g_state->byId.erase(it);
@@ -352,7 +353,7 @@ bool netInit() {
     g_tried = true;
     HMODULE mod = GetModuleHandleW(L"steam_api64.dll");
     if (!mod) {
-        REX::INFO("co-op steam: no steam_api64.dll; Steam invites and relay are off");
+        LOG_I(Steam, "no steam_api64.dll; Steam invites and relay are off");
         return false;
     }
     std::vector<std::string> missing;
@@ -380,9 +381,9 @@ bool netInit() {
         g_api.utils = accessor(mod, {"SteamAPI_SteamNetworkingUtils_SteamAPI_v004", "SteamAPI_SteamNetworkingUtils_SteamAPI_v003"}, missing);
         ok = g_api.matchmaking && g_api.friends && g_api.messages && g_api.utils;
     }
-    for (const auto& n : missing) REX::WARN("co-op steam: missing {}", n);
+    for (const auto& n : missing) LOG_W(Steam, "missing {}", n);
     if (!ok) {
-        REX::WARN("co-op steam: Steam invites and relay are off (this steam_api64.dll lacks what they need)");
+        LOG_W(Steam, "Steam invites and relay are off (this steam_api64.dll lacks what they need)");
         return false;
     }
     g_api.initRelay(g_api.utils);  // start finding relays now, so the first connection is quick
@@ -398,7 +399,7 @@ bool netInit() {
         g_callbacks.push_back(std::move(cb));
     }
     g_ready = true;
-    REX::INFO("co-op steam: lobbies, invites and relay ready");
+    LOG_I(Steam, "lobbies, invites and relay ready");
     return true;
 }
 
@@ -409,7 +410,7 @@ void pump() {
     g_api.runCallbacks();
     if (g_pendingLobby) {
         const auto lobby = std::exchange(g_pendingLobby, 0);
-        REX::INFO("co-op steam: joining lobby {} from the command line", lobby);
+        LOG_I(Steam, "joining lobby {} from the command line", lobby);
         g_api.joinLobby(g_api.matchmaking, lobby);
     }
 }
@@ -423,13 +424,13 @@ void hostLobby(int maxMembers) {
     if (!g_ready || g_lobby || g_creating) return;
     g_creating = true;
     g_api.createLobby(g_api.matchmaking, 1 /* friends only */, maxMembers);
-    REX::INFO("co-op steam: creating a friends-only lobby for {}", maxMembers);
+    LOG_I(Steam, "creating a friends-only lobby for {}", maxMembers);
 }
 
 void leaveLobby() {
     if (!g_ready || !g_lobby) return;
     g_api.leaveLobby(g_api.matchmaking, g_lobby);
-    REX::INFO("co-op steam: left lobby {}", g_lobby.load());
+    LOG_I(Steam, "left lobby {}", g_lobby.load());
     g_lobby = 0;
     g_hosting = false;
 }
@@ -452,7 +453,7 @@ void checkCommandLine() {
     if (at == std::string::npos) return;
     try {
         g_pendingLobby = std::stoull(cmd.substr(at + std::strlen("+connect_lobby")));
-        REX::INFO("co-op steam: started from an invite to lobby {}", g_pendingLobby);
+        LOG_I(Steam, "started from an invite to lobby {}", g_pendingLobby);
     } catch (...) {
     }
 }

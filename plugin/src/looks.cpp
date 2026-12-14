@@ -1,4 +1,5 @@
 #include "looks.h"
+#include "diag.h"
 
 #include <format>
 #include <memory>
@@ -120,7 +121,7 @@ void applyLook(RE::TESNPC* npc, const Appearance& look, const std::vector<std::s
         return false;
     };
     if (want("sex") && look.female != npc->IsFemale()) {
-        REX::INFO("co-op: step: sex -> {} (tint layers dropped: they belong to the other sex)",
+        LOG_D(Looks, "step: sex -> {} (tint layers dropped: they belong to the other sex)",
                   look.female ? "female" : "male");
         if (look.female) npc->actorData.actorBaseFlags.set(RE::ACTOR_BASE_DATA::Flag::kFemale);
         else npc->actorData.actorBaseFlags.reset(RE::ACTOR_BASE_DATA::Flag::kFemale);
@@ -128,7 +129,7 @@ void applyLook(RE::TESNPC* npc, const Appearance& look, const std::vector<std::s
     }
     if (want("race"))
         if (auto* race = formAs<RE::TESRace>(look.race)) {
-            REX::INFO("co-op: step: race {:08X}", look.race);
+            LOG_D(Looks, "step: race {:08X}", look.race);
             npc->formRace = race;
         }
 
@@ -138,14 +139,14 @@ void applyLook(RE::TESNPC* npc, const Appearance& look, const std::vector<std::s
         for (auto id : look.headParts)
             if (auto* p = formAs<RE::BGSHeadPart>(id)) parts.push_back(p);
     if (!parts.empty()) {
-        REX::INFO("co-op: step: {} head parts", parts.size());
+        LOG_D(Looks, "step: {} head parts", parts.size());
         auto** arr = RE::calloc<RE::BGSHeadPart*>(parts.size());
         std::copy(parts.begin(), parts.end(), arr);
         npc->headParts = arr;
         npc->numHeadParts = static_cast<std::int8_t>(parts.size());
     }
     if (want("colors")) {
-        REX::INFO("co-op: step: hair colours and face details");
+        LOG_D(Looks, "step: hair colours and face details");
         auto* head = RE::calloc<RE::TESNPC::HeadRelatedData>(1);
         head->hairColor = formAs<RE::BGSColorForm>(look.hairColor);
         head->facialHairColor = formAs<RE::BGSColorForm>(look.facialHairColor);
@@ -153,14 +154,14 @@ void applyLook(RE::TESNPC* npc, const Appearance& look, const std::vector<std::s
         npc->headRelatedData = head;
     }
     if (want("body")) {
-        REX::INFO("co-op: step: body shape {:.2f}/{:.2f}/{:.2f}, height {:.2f}", look.morphWeight[0],
+        LOG_D(Looks, "step: body shape {:.2f}/{:.2f}/{:.2f}, height {:.2f}", look.morphWeight[0],
                   look.morphWeight[1], look.morphWeight[2], look.height);
         npc->morphWeight = RE::NiPoint3(look.morphWeight[0], look.morphWeight[1], look.morphWeight[2]);
         // The player's base may not carry a usable height (0 would shrink the stand-in to nothing).
         if (look.height > 0.5f && look.height < 2.0f) npc->height = look.height;
     }
     if (want("morphs")) {
-        REX::INFO("co-op: step: {} region sliders, {} morph sliders", look.regionSliders.size(),
+        LOG_D(Looks, "step: {} region sliders, {} morph sliders", look.regionSliders.size(),
                   look.morphSliders.size());
         auto* regions = new RE::BSTArray<float>();
         for (float v : look.regionSliders) regions->push_back(v);
@@ -172,7 +173,7 @@ void applyLook(RE::TESNPC* npc, const Appearance& look, const std::vector<std::s
         npc->morphSliderValues = morphs;
     }
     if (want("bones")) {
-        REX::INFO("co-op: step: {} face bone sliders", look.boneSliders.size());
+        LOG_D(Looks, "step: {} face bone sliders", look.boneSliders.size());
         using BoneMap = RE::BSTHashMap<std::uint32_t, RE::BGSCharacterMorph::Transform>;
         auto* bones = gameNew<BoneMap>();
         for (const auto& b : look.boneSliders) {
@@ -191,30 +192,30 @@ RE::TESNPC* makeStandInBase(RE::TESNPC* tmpl, const Appearance* look, const std:
     if (!tmpl) return nullptr;
     // Every step is logged before it runs: the log is flushed per line, so after a
     // crash its last line names the step.
-    REX::INFO("co-op: step: create base NPC");
+    LOG_D(Looks, "step: create base NPC");
     auto factories = RE::IFormFactory::GetFormFactories();
     auto* factory = factories[std::to_underlying(RE::ENUM_FORM_ID::kNPC_)];
     auto* form = factory ? factory->DoCreate() : nullptr;
     auto* npc = form ? form->As<RE::TESNPC>() : nullptr;
     if (!npc) {
-        REX::WARN("co-op: the game would not create a stand-in base NPC");
+        LOG_W(Looks, "the game would not create a stand-in base NPC");
         return nullptr;
     }
-    REX::INFO("co-op: step: copy template {:08X}", tmpl->GetFormID());
+    LOG_D(Looks, "step: copy template {:08X}", tmpl->GetFormID());
     npc->Copy(tmpl);
-    REX::INFO("co-op: copied {:08X}: race {:08X}, skin {:08X}, height {:.2f}, {} head parts", tmpl->GetFormID(),
+    LOG_I(Looks, "copied {:08X}: race {:08X}, skin {:08X}, height {:.2f}, {} head parts", tmpl->GetFormID(),
               idOf(npc->formRace), idOf(npc->formSkin), npc->height, static_cast<int>(npc->numHeadParts));
     if (!npc->formRace) {
-        REX::WARN("co-op: copying the template base failed (no race); using the template itself");
+        LOG_W(Looks, "copying the template base failed (no race); using the template itself");
         return nullptr;
     }
     if (!(npc->height > 0.5f && npc->height < 2.0f)) npc->height = 1.0f;
     if (!npc->formSkin && npc->formRace && npc->formRace->formSkin) {
-        REX::INFO("co-op: step: no skin on the copy; using the race's {:08X}", npc->formRace->formSkin->GetFormID());
+        LOG_D(Looks, "step: no skin on the copy; using the race's {:08X}", npc->formRace->formSkin->GetFormID());
         npc->formSkin = npc->formRace->formSkin;
     }
 
-    REX::INFO("co-op: step: strip AI, voice, outfit, templates");
+    LOG_D(Looks, "step: strip AI, voice, outfit, templates");
     // Never an NPC: no packages, no voice (so no greetings or chatter), no outfit,
     // no templates (which would replace the face), nothing to give or steal.
     std::construct_at(&npc->aiPackList);  // forget the copied list without freeing the template's
@@ -232,11 +233,11 @@ RE::TESNPC* makeStandInBase(RE::TESNPC* tmpl, const Appearance* look, const std:
     if (look) applyLook(npc, *look, partList);
 
     const auto id = g_nextFormID++;
-    REX::INFO("co-op: step: assign FormID {:08X}", id);
+    LOG_D(Looks, "step: assign FormID {:08X}", id);
     npc->SetFormID(id, false);
     if (RE::TESForm::GetFormByID(id) != npc)
-        REX::WARN("co-op: stand-in base {:08X} is not registered; Papyrus calls on it may fail", id);
-    REX::INFO("co-op: made stand-in base {:08X} from {:08X}{}", id, tmpl->GetFormID(), look ? " with the player's look" : "");
+        LOG_W(Looks, "stand-in base {:08X} is not registered; Papyrus calls on it may fail", id);
+    LOG_I(Looks, "made stand-in base {:08X} from {:08X}{}", id, tmpl->GetFormID(), look ? " with the player's look" : "");
     return npc;
 }
 

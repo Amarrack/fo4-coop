@@ -5,6 +5,7 @@ add_executable(wp_tests
   test_registry.cpp
   test_interpolation.cpp
   test_session.cpp
-  test_enet.cpp)
+  test_enet.cpp
+  test_diagnostics.cpp)
 target_link_libraries(wp_tests PRIVATE wp_core doctest::doctest)
 add_test(NAME wp_tests COMMAND wp_tests)

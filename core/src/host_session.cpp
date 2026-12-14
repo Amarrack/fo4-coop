@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <format>
 
 #include "wp/session.h"
 
@@ -21,8 +22,15 @@ HostSession::HostSession(ITransport& transport, SessionConfig cfg, SessionCallba
     : transport_(transport), cfg_(std::move(cfg)), cb_(std::move(cb)) {}
 
 bool HostSession::start(std::uint16_t port) {
-    if (!transport_.listen(port)) return false;
+    if (!transport_.listen(port)) {
+        log(LogLevel::Error, std::format("host: could not listen on port {}", port));
+        return false;
+    }
     avatar_ = registry_.create(EntityKind::PlayerAvatar, kHostPlayer);
+    log(LogLevel::Info, std::format("host: listening on port {}, protocol {}, game {}, mod {}, load order {:016X}, "
+                                    "difficulty {}, host avatar {}",
+                                    port, kProtocolVersion, cfg_.gameVersion, cfg_.modVersion, cfg_.loadOrderHash,
+                                    static_cast<int>(cfg_.difficulty), avatar_));
     return true;
 }
 
@@ -32,9 +40,13 @@ void HostSession::update(Tick now) {
     while (transport_.poll(ev)) {
         switch (ev.type) {
             case TransportEvent::Type::Connected:
-                peers_[ev.conn] = Peer{ev.conn, kNoPlayer, {}, kInvalidNetId, now_};
+                peers_[ev.conn] = Peer{ev.conn, kNoPlayer, {}, kInvalidNetId, now_, LinkMeter{}};
+                log(LogLevel::Info, std::format("host: connection {} opened; waiting for its Hello", ev.conn));
                 break;
-            case TransportEvent::Type::Disconnected: onLeave(ev.conn); break;
+            case TransportEvent::Type::Disconnected:
+                log(LogLevel::Info, std::format("host: connection {} closed by the other side", ev.conn));
+                onLeave(ev.conn);
+                break;
             case TransportEvent::Type::Data: {
                 auto it = peers_.find(ev.conn);
                 if (it != peers_.end()) onData(it->second, ev.data);
@@ -46,7 +58,12 @@ void HostSession::update(Tick now) {
     // Drop silent peers.
     std::vector<ConnId> stale;
     for (auto& [conn, p] : peers_)
-        if (now_ - p.lastHeard > cfg_.timeoutAfter) stale.push_back(conn);
+        if (now_ - p.lastHeard > cfg_.timeoutAfter) {
+            stale.push_back(conn);
+            log(LogLevel::Warn, std::format("host: player {} ({}, connection {}) silent for {:.1f} s; dropping",
+                                            static_cast<int>(p.id), p.name, conn,
+                                            static_cast<double>(now_ - p.lastHeard) / kTickRate));
+        }
     for (ConnId c : stale) {
         transport_.disconnect(c);
         onLeave(c);
@@ -56,16 +73,64 @@ void HostSession::update(Tick now) {
         lastHeartbeat_ = now_;
         broadcast(Heartbeat{now_});
     }
+
+    // Round trips and loss, per guest.
+    const auto ms = nowMs();
+    for (auto& [c, p] : peers_) {
+        if (p.id == kNoPlayer) continue;
+        p.meter.expire(ms);
+        if (auto ping = p.meter.due(ms, cfg_.pingEveryMs)) sendTo(p, *ping);
+    }
+}
+
+void HostSession::count(Peer& peer, const std::vector<std::uint8_t>& bytes, Channel ch, bool outgoing) {
+    if (outgoing) peer.meter.countOut(bytes);
+    else peer.meter.countIn(bytes);
+    if (cb_.onPacket)
+        cb_.onPacket(PacketTrace{outgoing, peer.id, bytes.empty() ? std::uint8_t{0} : bytes[0], bytes.size(), ch});
+}
+
+std::vector<LinkStats> HostSession::linkStats() const {
+    std::vector<LinkStats> out;
+    for (auto& [c, p] : peers_) {
+        if (p.id == kNoPlayer) continue;
+        out.push_back(p.meter.stats());
+        out.back().player = p.id;
+    }
+    std::sort(out.begin(), out.end(), [](auto& a, auto& b) { return a.player < b.player; });
+    return out;
 }
 
 void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
     peer.lastHeard = now_;
+    count(peer, bytes, Channel::Reliable, false);
     auto msg = decode(bytes);
-    if (!msg) return;
+    if (!msg) {
+        log(LogLevel::Warn, std::format("host: unreadable packet from connection {} (player {}): {} bytes, {}",
+                                        peer.conn, static_cast<int>(peer.id), bytes.size(),
+                                        bytes.empty() ? std::string("empty") : msgTypeName(bytes[0])));
+        return;
+    }
 
     if (peer.id == kNoPlayer) {
         if (auto* hello = std::get_if<Hello>(&*msg)) onHello(peer, *hello);
-        else reject(peer, RejectReason::Malformed, "expected Hello");
+        else if (std::holds_alternative<Ping>(*msg) || std::holds_alternative<Pong>(*msg) ||
+                 std::holds_alternative<Heartbeat>(*msg)) {
+            // A ping that overtook the Hello: harmless.
+        } else {
+            log(LogLevel::Warn, std::format("host: connection {} sent {} before Hello", peer.conn,
+                                            msgTypeName(bytes[0])));
+            reject(peer, RejectReason::Malformed, "expected Hello");
+        }
+        return;
+    }
+
+    if (auto* ping = std::get_if<Ping>(&*msg)) {
+        sendTo(peer, Pong{ping->seq, ping->sentMs});
+        return;
+    }
+    if (auto* pong = std::get_if<Pong>(&*msg)) {
+        peer.meter.onPong(*pong, nowMs());
         return;
     }
 
@@ -73,6 +138,11 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         // Only the owner may move an actor. Anything else is a bug or a cheat.
         if (!registry_.isOwner(snap->state.id, peer.id)) {
             ++droppedSnapshots_;
+            // The first few and then every 100th, so a flood can't fill the log.
+            if (forgedLogged_++ < 5 || droppedSnapshots_ % 100 == 0)
+                log(LogLevel::Debug, std::format("host: dropped a snapshot of {} from player {}: not its owner "
+                                                 "({} dropped so far)",
+                                                 snap->state.id, static_cast<int>(peer.id), droppedSnapshots_));
             return;
         }
         remote_[snap->state.id].push(snap->state, now_);
@@ -80,12 +150,25 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         broadcast(*snap, peer.id);
     } else if (auto* req = std::get_if<InteractRequest>(&*msg)) {
         const InteractResult res = decide(*req, peer.id);
+        log(LogLevel::Debug, std::format("host: player {} asks action {} on {:08X} (request {}): {}",
+                                         static_cast<int>(peer.id), static_cast<int>(req->action), req->refForm,
+                                         req->requestId, res.accepted ? "accepted" : "refused"));
         broadcast(res);
         if (cb_.onInteractResult) cb_.onInteractResult(res);
     } else if (auto* hit = std::get_if<HitEvent>(&*msg)) {
-        if (!registry_.isOwner(hit->attacker, peer.id)) return;  // can't attack as someone else
+        if (!registry_.isOwner(hit->attacker, peer.id)) {  // can't attack as someone else
+            log(LogLevel::Debug, std::format("host: player {} sent a hit as {}, which it doesn't own; ignored",
+                                             static_cast<int>(peer.id), hit->attacker));
+            return;
+        }
         const auto* target = registry_.find(hit->target);
-        if (!target) return;
+        if (!target) {
+            log(LogLevel::Debug, std::format("host: hit on unknown target {} from player {}; ignored", hit->target,
+                                             static_cast<int>(peer.id)));
+            return;
+        }
+        log(LogLevel::Debug, std::format("host: hit {} -> {} ({:.1f} damage), target owned by player {}",
+                                         hit->attacker, hit->target, hit->damage, static_cast<int>(target->owner)));
         if (target->owner == kHostPlayer) {
             if (cb_.onHit) cb_.onHit(*hit);
         } else if (Peer* owner = peerByPlayer(target->owner)) {
@@ -96,13 +179,25 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         if (cb_.onChat) cb_.onChat(c);
         broadcast(c);
     } else if (auto* look = std::get_if<Appearance>(&*msg)) {
-        if (look->avatar != peer.avatar) return;  // only your own character
+        if (look->avatar != peer.avatar) {  // only your own character
+            log(LogLevel::Warn, std::format("host: player {} sent a look for avatar {}, not its own; ignored",
+                                            static_cast<int>(peer.id), look->avatar));
+            return;
+        }
         look->revision = ++lookRevision_;
+        log(LogLevel::Info, std::format("host: player {} look update, revision {}, {} head parts",
+                                        static_cast<int>(peer.id), look->revision, look->headParts.size()));
         appearance_[look->avatar] = *look;
         broadcast(*look, peer.id);
     } else if (auto* gear = std::get_if<Equipment>(&*msg)) {
-        if (gear->avatar != peer.avatar) return;
+        if (gear->avatar != peer.avatar) {
+            log(LogLevel::Warn, std::format("host: player {} sent gear for avatar {}, not its own; ignored",
+                                            static_cast<int>(peer.id), gear->avatar));
+            return;
+        }
         gear->revision = ++lookRevision_;
+        log(LogLevel::Info, std::format("host: player {} gear update, revision {}, {} items",
+                                        static_cast<int>(peer.id), gear->revision, gear->items.size()));
         equipment_[gear->avatar] = *gear;
         broadcast(*gear, peer.id);
     }
@@ -110,6 +205,10 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
 }
 
 void HostSession::onHello(Peer& peer, const Hello& hello) {
+    log(LogLevel::Info, std::format("host: Hello from connection {}: name '{}', protocol {}, game {}, mod {}, "
+                                    "load order {:016X}",
+                                    peer.conn, hello.name, hello.protocol, hello.gameVersion, hello.modVersion,
+                                    hello.loadOrderHash));
     if (hello.protocol != kProtocolVersion)
         return reject(peer, RejectReason::ProtocolMismatch, "host protocol " + std::to_string(kProtocolVersion));
     if (hello.gameVersion != cfg_.gameVersion)
@@ -144,6 +243,8 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
         if (p.id != kNoPlayer && p.id != slot) sendTo(peer, PlayerJoined{{p.id, p.name}, p.avatar});
 
     broadcast(PlayerJoined{{slot, peer.name}, peer.avatar}, slot);
+    log(LogLevel::Info, std::format("host: '{}' joined as player {}, avatar {}; {} players now", peer.name,
+                                    static_cast<int>(slot), peer.avatar, players().size()));
     if (cb_.onPlayerJoined) cb_.onPlayerJoined({slot, peer.name}, peer.avatar);
 
     // How everyone already here looks and what they carry.
@@ -155,6 +256,13 @@ void HostSession::onLeave(ConnId conn) {
     auto it = peers_.find(conn);
     if (it == peers_.end()) return;
     const PlayerId id = it->second.id;
+    {
+        const auto& st = it->second.meter.stats();
+        log(LogLevel::Info, std::format("host: connection {} gone (player {}, '{}'); link was rtt avg {:.0f} ms, "
+                                        "loss {:.0f}%, {} packets in / {} out",
+                                        conn, static_cast<int>(id), it->second.name, st.rttAvgMs, st.lossPercent,
+                                        st.packetsIn, st.packetsOut));
+    }
     remote_.erase(it->second.avatar);
     appearance_.erase(it->second.avatar);
     equipment_.erase(it->second.avatar);
@@ -162,6 +270,7 @@ void HostSession::onLeave(ConnId conn) {
     if (id == kNoPlayer) return;
 
     for (NetId moved : registry_.releasePlayer(id)) {
+        log(LogLevel::Info, std::format("host: {} goes back to the host (its owner left)", moved));
         broadcast(OwnershipChange{moved, kHostPlayer});
         if (cb_.onOwnershipChange) cb_.onOwnershipChange(moved, kHostPlayer);
     }
@@ -170,6 +279,8 @@ void HostSession::onLeave(ConnId conn) {
 }
 
 void HostSession::reject(Peer& peer, RejectReason reason, std::string detail) {
+    log(LogLevel::Warn, std::format("host: rejecting connection {} ('{}'): {}{}{}", peer.conn, peer.name,
+                                    toString(reason), detail.empty() ? "" : ": ", detail));
     sendTo(peer, Reject{reason, std::move(detail)});
     transport_.disconnect(peer.conn);
 }
@@ -187,6 +298,7 @@ NetId HostSession::spawnNpc(std::uint32_t formId) {
 bool HostSession::transferOwnership(NetId id, PlayerId to) {
     if (to != kHostPlayer && !peerByPlayer(to)) return false;
     if (!registry_.setOwner(id, to)) return false;
+    log(LogLevel::Info, std::format("host: {} now simulated by player {}", id, static_cast<int>(to)));
     broadcast(OwnershipChange{id, to});
     if (cb_.onOwnershipChange) cb_.onOwnershipChange(id, to);
     return true;
@@ -285,15 +397,21 @@ std::vector<PlayerInfo> HostSession::players() const {
     return out;
 }
 
-void HostSession::sendTo(const Peer& peer, const Message& msg) {
-    transport_.send(peer.conn, encode(msg), isReliable(msg) ? Channel::Reliable : Channel::Unreliable);
+void HostSession::sendTo(Peer& peer, const Message& msg) {
+    const auto bytes = encode(msg);
+    const auto ch = isReliable(msg) ? Channel::Reliable : Channel::Unreliable;
+    count(peer, bytes, ch, true);
+    transport_.send(peer.conn, bytes, ch);
 }
 
 void HostSession::broadcast(const Message& msg, PlayerId except) {
     const auto bytes = encode(msg);
     const auto ch = isReliable(msg) ? Channel::Reliable : Channel::Unreliable;
     for (auto& [c, p] : peers_)
-        if (p.id != kNoPlayer && p.id != except) transport_.send(c, bytes, ch);
+        if (p.id != kNoPlayer && p.id != except) {
+            count(p, bytes, ch, true);
+            transport_.send(c, bytes, ch);
+        }
 }
 
 HostSession::Peer* HostSession::peerByPlayer(PlayerId id) {

@@ -1,3 +1,5 @@
+#include <format>
+
 #include "wp/session.h"
 
 namespace wp {
@@ -7,12 +9,24 @@ ClientSession::ClientSession(ITransport& transport, SessionConfig cfg, SessionCa
 
 bool ClientSession::join(const std::string& address) {
     conn_ = transport_.connect(address);
-    if (!conn_) return false;
+    if (!conn_) {
+        log(LogLevel::Error, std::format("guest: could not start connecting to '{}'", address));
+        return false;
+    }
     state_ = State::Connecting;
+    log(LogLevel::Info, std::format("guest: connecting to '{}' (connection {}) as '{}', protocol {}, game {}, mod {}, "
+                                    "load order {:016X}",
+                                    address, conn_, cfg_.playerName, kProtocolVersion, cfg_.gameVersion,
+                                    cfg_.modVersion, cfg_.loadOrderHash));
     return true;
 }
 
 void ClientSession::leave() {
+    const auto& st = meter_.stats();
+    log(LogLevel::Info, std::format("guest: leaving; link was rtt avg {:.0f} ms (min {:.0f}, max {:.0f}), loss {:.0f}%, "
+                                    "{} packets in / {} out",
+                                    st.rttAvgMs, st.rttMinMs, st.rttMaxMs, st.lossPercent, st.packetsIn,
+                                    st.packetsOut));
     if (conn_) transport_.disconnect(conn_);
     state_ = State::Disconnected;
 }
@@ -24,6 +38,7 @@ void ClientSession::update(Tick now) {
         if (ev.conn != conn_) continue;
         switch (ev.type) {
             case TransportEvent::Type::Connected: {
+                log(LogLevel::Info, "guest: connected; sending Hello");
                 Hello h;
                 h.gameVersion = cfg_.gameVersion;
                 h.modVersion = cfg_.modVersion;
@@ -33,6 +48,12 @@ void ClientSession::update(Tick now) {
                 break;
             }
             case TransportEvent::Type::Disconnected:
+                log(state_ == State::Rejected ? LogLevel::Info : LogLevel::Warn,
+                    std::format("guest: connection to the host closed ({})",
+                                state_ == State::Connecting   ? "while connecting: host unreachable or refused"
+                                : state_ == State::Rejected   ? "after a rejection"
+                                : state_ == State::InSession  ? "during the session"
+                                                              : "after leaving"));
                 if (state_ != State::Rejected) state_ = State::Disconnected;
                 break;
             case TransportEvent::Type::Data: onData(ev.data); break;
@@ -42,11 +63,32 @@ void ClientSession::update(Tick now) {
         lastHeartbeat_ = now_;
         send(Heartbeat{now_});
     }
+    if (state_ == State::InSession) {
+        const auto ms = nowMs();
+        meter_.expire(ms);
+        if (auto ping = meter_.due(ms, cfg_.pingEveryMs)) send(*ping);
+    }
 }
 
 void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
+    meter_.countIn(bytes);
+    if (cb_.onPacket)
+        cb_.onPacket(PacketTrace{false, kHostPlayer, bytes.empty() ? std::uint8_t{0} : bytes[0], bytes.size(),
+                                 Channel::Reliable});
     auto msg = decode(bytes);
-    if (!msg) return;
+    if (!msg) {
+        log(LogLevel::Warn, std::format("guest: unreadable packet from the host: {} bytes, {}", bytes.size(),
+                                        bytes.empty() ? std::string("empty") : msgTypeName(bytes[0])));
+        return;
+    }
+    if (auto* ping = std::get_if<Ping>(&*msg)) {
+        send(Pong{ping->seq, ping->sentMs});
+        return;
+    }
+    if (auto* pong = std::get_if<Pong>(&*msg)) {
+        meter_.onPong(*pong, nowMs());
+        return;
+    }
 
     if (auto* w = std::get_if<Welcome>(&*msg)) {
         state_ = State::InSession;
@@ -56,14 +98,23 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         registry_.insert({avatar_, EntityKind::PlayerAvatar, id_, 0});
         players_[id_] = cfg_.playerName;
         for (const auto& p : w->players) players_[p.id] = p.name;
+        log(LogLevel::Info, std::format("guest: welcomed as player {}, avatar {}, host tick {}, host difficulty {}, "
+                                        "{} players in the session",
+                                        static_cast<int>(id_), avatar_, w->hostTick, static_cast<int>(hostDifficulty_),
+                                        players_.size()));
     } else if (auto* r = std::get_if<Reject>(&*msg)) {
         state_ = State::Rejected;
+        log(LogLevel::Warn, std::format("guest: the host rejected us: {}{}{}", toString(r->reason),
+                                        r->detail.empty() ? "" : ": ", r->detail));
         if (cb_.onRejected) cb_.onRejected(*r);
     } else if (auto* j = std::get_if<PlayerJoined>(&*msg)) {
         players_[j->player.id] = j->player.name;
+        log(LogLevel::Info, std::format("guest: '{}' is player {}, avatar {}", j->player.name,
+                                        static_cast<int>(j->player.id), j->avatar));
         registry_.insert({j->avatar, EntityKind::PlayerAvatar, j->player.id, 0});
         if (cb_.onPlayerJoined) cb_.onPlayerJoined(j->player, j->avatar);
     } else if (auto* l = std::get_if<PlayerLeft>(&*msg)) {
+        log(LogLevel::Info, std::format("guest: player {} left", static_cast<int>(l->id)));
         players_.erase(l->id);
         for (const auto& e : registry_.list(EntityKind::PlayerAvatar))
             if (e.owner == l->id) {
@@ -82,18 +133,29 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (!registry_.find(o->id)) registry_.insert({o->id, EntityKind::Npc, o->owner, 0});
         else registry_.setOwner(o->id, o->owner);
         if (o->owner == id_) remote_.erase(o->id);  // we simulate it now
+        log(LogLevel::Info, std::format("guest: {} now simulated by player {}{}", o->id, static_cast<int>(o->owner),
+                                        o->owner == id_ ? " (us)" : ""));
         if (cb_.onOwnershipChange) cb_.onOwnershipChange(o->id, o->owner);
     } else if (auto* res = std::get_if<InteractResult>(&*msg)) {
+        log(LogLevel::Debug, std::format("guest: action {} on {:08X} by player {} (request {}): {}",
+                                         static_cast<int>(res->action), res->refForm, static_cast<int>(res->by),
+                                         res->requestId, res->accepted ? "accepted" : "refused"));
         if (cb_.onInteractResult) cb_.onInteractResult(*res);
     } else if (auto* hit = std::get_if<HitEvent>(&*msg)) {
+        log(LogLevel::Debug, std::format("guest: hit {} -> {} ({:.1f} damage) for us to apply", hit->attacker,
+                                         hit->target, hit->damage));
         if (cb_.onHit) cb_.onHit(*hit);
     } else if (auto* c = std::get_if<Chat>(&*msg)) {
         if (cb_.onChat) cb_.onChat(*c);
     } else if (auto* look = std::get_if<Appearance>(&*msg)) {
         look->revision = ++lookRevision_;
+        log(LogLevel::Info, std::format("guest: look of avatar {}, revision {}, {} head parts", look->avatar,
+                                        look->revision, look->headParts.size()));
         appearance_[look->avatar] = *look;
     } else if (auto* gear = std::get_if<Equipment>(&*msg)) {
         gear->revision = ++lookRevision_;
+        log(LogLevel::Info, std::format("guest: gear of avatar {}, revision {}, {} items", gear->avatar,
+                                        gear->revision, gear->items.size()));
         equipment_[gear->avatar] = *gear;
     }
 }
@@ -159,7 +221,11 @@ std::vector<NetId> ClientSession::remoteAvatars() const {
 
 void ClientSession::send(const Message& msg) {
     if (!conn_) return;
-    transport_.send(conn_, encode(msg), isReliable(msg) ? Channel::Reliable : Channel::Unreliable);
+    const auto bytes = encode(msg);
+    const auto ch = isReliable(msg) ? Channel::Reliable : Channel::Unreliable;
+    meter_.countOut(bytes);
+    if (cb_.onPacket) cb_.onPacket(PacketTrace{true, kHostPlayer, bytes[0], bytes.size(), ch});
+    transport_.send(conn_, bytes, ch);
 }
 
 }  // namespace wp

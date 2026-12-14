@@ -1,8 +1,10 @@
 // WastelandParty F4SE plugin entry point.
+#include <cstring>
 #include <format>
 #include <string>
 
 #include "coop_service.h"
+#include "diag.h"
 #include "crash_log.h"
 #include "main_thread.h"
 #include "overlay.h"
@@ -14,12 +16,40 @@ namespace {
 
 constexpr const char* kIniPath = "Data/F4SE/Plugins/WastelandParty.ini";
 
+const char* messageName(std::uint32_t type) {
+    using M = F4SE::MessagingInterface;
+    switch (type) {
+        case M::kPostLoad: return "PostLoad";
+        case M::kPostPostLoad: return "PostPostLoad";
+        case M::kPreLoadGame: return "PreLoadGame";
+        case M::kPostLoadGame: return "PostLoadGame";
+        case M::kPreSaveGame: return "PreSaveGame";
+        case M::kPostSaveGame: return "PostSaveGame";
+        case M::kDeleteGame: return "DeleteGame";
+        case M::kInputLoaded: return "InputLoaded";
+        case M::kNewGame: return "NewGame";
+        case M::kGameLoaded: return "GameLoaded";
+        case M::kGameDataReady: return "GameDataReady";
+        default: return "other";
+    }
+}
+
 void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
+    {
+        using M = F4SE::MessagingInterface;
+        std::string save;  // the save file's name, for load and save messages
+        if ((msg->type == M::kPreLoadGame || msg->type == M::kPreSaveGame || msg->type == M::kPostSaveGame ||
+             msg->type == M::kDeleteGame) && msg->data && msg->dataLen)
+            save = std::string(static_cast<const char*>(msg->data), strnlen(static_cast<const char*>(msg->data), msg->dataLen));
+        LOG_D(Core, "F4SE message {} ({}){}{}", messageName(msg->type), msg->type, save.empty() ? "" : ": ", save);
+    }
     switch (msg->type) {
         case F4SE::MessagingInterface::kGameDataReady: {
-            REX::INFO("WastelandParty: game data ready");
-            wp::plugin::crash_log::install();
+            LOG_I(Core, "game data ready");
+            wp::plugin::diag::writeLoadOrder();
             auto settings = wp::plugin::loadSettings(kIniPath);
+            wp::plugin::crash_log::setDumpMode(settings.crashDump);
+            wp::plugin::crash_log::install();
             // Use the Steam name unless the INI sets one.
             const auto& steamInfo = wp::plugin::steam::probe();
             if (settings.name == wp::plugin::Settings{}.name && !steamInfo.personaName.empty())
@@ -30,7 +60,7 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
                 wp::plugin::steam::checkCommandLine();
                 wp::plugin::steam::setJoinHandler([](const std::string& address, const std::string& hostName) {
                     auto& coop = wp::plugin::CoopService::get();
-                    REX::INFO("co-op: joining {} ({}) from a Steam invite", hostName, address);
+                    LOG_I(Core, "joining {} ({}) from a Steam invite", hostName, address);
                     coop.addChatLine(std::format("* joining {} through Steam", hostName.empty() ? "your friend" : hostName));
                     coop.join(address, coop.settings().name);
                 });
@@ -58,11 +88,15 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
 {
     // Keep the last five logs (WastelandParty.1.log ...), so a crash's log survives the relaunch.
     F4SE::Init(a_f4se, { .logRotate = 5 });
-    REX::INFO("WastelandParty 0.1.0 loaded");
+    {
+        const auto settings = wp::plugin::loadSettings(kIniPath);
+        wp::plugin::diag::init(settings, a_f4se->RuntimeVersion(), a_f4se->F4SEVersion());
+    }
+    LOG_I(Core, "WastelandParty loaded");
     wp::plugin::main_thread::install();
 
     if (!F4SE::GetMessagingInterface()->RegisterListener(onF4SEMessage)) {
-        REX::ERROR("WastelandParty: could not register for F4SE messages");
+        LOG_E(Core, "WastelandParty: could not register for F4SE messages");
         return false;
     }
     return true;

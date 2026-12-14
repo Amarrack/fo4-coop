@@ -74,6 +74,12 @@ Settings loadSettings(const std::string& path) {
         else if (key == "overlay") s.overlay = toBool(val);
         else if (key == "menu_key") s.menuKey = static_cast<int>(std::stoul(val, nullptr, 16));
         else if (key == "party_frames") s.partyFrames = toBool(val);
+        else if (key == "log_level") s.logLevel = val;
+        else if (key == "log_keep") s.logKeep = std::stoi(val);
+        else if (key == "crash_dump") s.crashDump = val;
+        else if (key == "standin_state_every") s.standinStateEvery = std::stoi(val);
+        else if (key == "drift_warn_m") s.driftWarnMeters = std::stof(val);
+        else if (key.starts_with("log_")) s.logCategories.emplace_back(key.substr(4), val);
         else if (key == "puppet_base") s.puppetBase = static_cast<std::uint32_t>(std::stoul(val, nullptr, 16));
     }
     return s;

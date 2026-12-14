@@ -1,4 +1,5 @@
 #include "overlay.h"
+#include "diag.h"
 
 #include <algorithm>
 #include <atomic>
@@ -74,7 +75,7 @@ bool init(IDXGISwapChain* sc) {
     if (!ImGui_ImplWin32_Init(g_hwnd) || !ImGui_ImplDX11_Init(g_device, g_context)) return false;
     g_wndProc = reinterpret_cast<WNDPROC>(
         SetWindowLongPtrW(g_hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&hookWndProc)));
-    REX::INFO("co-op overlay: ready ({}x{})", desc.BufferDesc.Width, desc.BufferDesc.Height);
+    LOG_I(Ui, "ready ({}x{})", desc.BufferDesc.Width, desc.BufferDesc.Height);
     return true;
 }
 
@@ -108,7 +109,7 @@ HRESULT WINAPI hookPresent(IDXGISwapChain* sc, UINT syncInterval, UINT flags) {
     if (!g_ready && !g_failed) {
         g_ready = init(sc);
         g_failed = !g_ready;
-        if (g_failed) REX::ERROR("co-op overlay: could not start ImGui; the Co-op window is unavailable");
+        if (g_failed) LOG_E(Ui, "could not start ImGui; the Co-op window is unavailable");
     }
     if (g_ready) {
         pollInput();
@@ -142,21 +143,21 @@ void install(int menuKey) {
     auto* rd = RE::BSGraphics::GetRendererData();
     auto* sc = rd ? reinterpret_cast<IDXGISwapChain*>(rd->renderWindow[0].swapChain) : nullptr;
     if (!sc) {
-        REX::ERROR("co-op overlay: no swap chain yet; the Co-op window is unavailable");
+        LOG_E(Ui, "no swap chain yet; the Co-op window is unavailable");
         return;
     }
     // Present is slot 8 of IDXGISwapChain's vtable (IUnknown 0-2, IDXGIObject 3-6, GetDevice 7).
     auto** vtbl = *reinterpret_cast<void***>(sc);
     DWORD old = 0;
     if (!VirtualProtect(&vtbl[8], sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) {
-        REX::ERROR("co-op overlay: could not hook Present");
+        LOG_E(Ui, "could not hook Present");
         return;
     }
     g_present = reinterpret_cast<PresentFn>(vtbl[8]);
     vtbl[8] = reinterpret_cast<void*>(&hookPresent);
     VirtualProtect(&vtbl[8], sizeof(void*), old, &old);
     installed = true;
-    REX::INFO("co-op overlay: hooked Present; press the menu key ({:X}) in game", g_menuKey);
+    LOG_I(Ui, "hooked Present; press the menu key ({:X}) in game", g_menuKey);
 }
 
 bool isOpen() { return g_open; }

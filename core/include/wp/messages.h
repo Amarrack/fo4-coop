@@ -11,7 +11,7 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 3;
+inline constexpr std::uint16_t kProtocolVersion = 4;
 
 enum class MsgType : std::uint8_t {
     Hello = 1,
@@ -28,6 +28,8 @@ enum class MsgType : std::uint8_t {
     Chat,
     Appearance,
     Equipment,
+    Ping,
+    Pong,
 };
 
 enum class RejectReason : std::uint8_t {
@@ -85,6 +87,10 @@ struct Reject {
 struct PlayerJoined { PlayerInfo player; NetId avatar = kInvalidNetId; };
 struct PlayerLeft   { PlayerId id = kNoPlayer; };
 struct Heartbeat    { Tick tick = 0; };
+// Round-trip measurement (unreliable). The receiver answers a Ping with a Pong that
+// echoes both fields, so the sender needs no clock agreement with the other side.
+struct Ping         { std::uint32_t seq = 0; std::uint32_t sentMs = 0; };
+struct Pong         { std::uint32_t seq = 0; std::uint32_t sentMs = 0; };
 
 // Movement state of one actor, sent by its owner (unreliable channel).
 struct ActorSnapshot { ActorState state; };
@@ -175,7 +181,7 @@ struct Equipment {
 
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat,
                              ActorSnapshot, OwnershipChange, InteractRequest, InteractResult,
-                             HitEvent, Chat, Appearance, Equipment>;
+                             HitEvent, Chat, Appearance, Equipment, Ping, Pong>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

@@ -8,7 +8,9 @@ add_library(wp_core STATIC
   src/multi_transport.cpp
   src/enet_transport.cpp
   src/host_session.cpp
-  src/client_session.cpp)
+  src/client_session.cpp
+  src/diagnostics.cpp
+  src/zip_writer.cpp)
 
 target_include_directories(wp_core PUBLIC include)
 target_include_directories(wp_core PRIVATE ${enet_SOURCE_DIR}/include)

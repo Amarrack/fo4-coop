@@ -103,6 +103,16 @@ struct Encoder {
         w.writeU8(static_cast<std::uint8_t>(MsgType::Heartbeat));
         w.writeU32(m.tick);
     }
+    void operator()(const Ping& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::Ping));
+        w.writeU32(m.seq);
+        w.writeU32(m.sentMs);
+    }
+    void operator()(const Pong& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::Pong));
+        w.writeU32(m.seq);
+        w.writeU32(m.sentMs);
+    }
     void operator()(const ActorSnapshot& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::ActorSnapshot));
         put(w, m.state);
@@ -237,6 +247,20 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
         }
         case MsgType::PlayerLeft: out = PlayerLeft{r.readU8()}; break;
         case MsgType::Heartbeat: out = Heartbeat{r.readU32()}; break;
+        case MsgType::Ping: {
+            Ping m;
+            m.seq = r.readU32();
+            m.sentMs = r.readU32();
+            out = m;
+            break;
+        }
+        case MsgType::Pong: {
+            Pong m;
+            m.seq = r.readU32();
+            m.sentMs = r.readU32();
+            out = m;
+            break;
+        }
         case MsgType::ActorSnapshot: out = ActorSnapshot{getActorState(r)}; break;
         case MsgType::OwnershipChange: {
             OwnershipChange m;
@@ -339,7 +363,8 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
 }
 
 bool isReliable(const Message& msg) {
-    return !std::holds_alternative<ActorSnapshot>(msg) && !std::holds_alternative<Heartbeat>(msg);
+    return !std::holds_alternative<ActorSnapshot>(msg) && !std::holds_alternative<Heartbeat>(msg) &&
+           !std::holds_alternative<Ping>(msg) && !std::holds_alternative<Pong>(msg);
 }
 
 }  // namespace wp
