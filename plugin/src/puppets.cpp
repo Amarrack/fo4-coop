@@ -91,6 +91,20 @@ RE::BSTSmartPointer<RE::BSScript::Object> boundObject(RE::TESObjectREFR* ref, co
     return object;
 }
 
+// A callback that does nothing. Retest 3's Papyrus log had the game see our first
+// KeepOffsetFromActor with no arguments at all ("Expected 1, got 0"), while calls
+// sent with a callback (PlaceActorAtMe) always got theirs. So a refused call is
+// tried again with one of these.
+class NoopCallback final : public RE::BSScript::IStackCallbackFunctor {
+public:
+    void operator()(RE::BSScript::Variable) override {}
+    void CallQueued() override {}
+    void CallCanceled() override {}
+    void StartMultiDispatch() override {}
+    void EndMultiDispatch() override {}
+};
+int g_callbackRetryLogs = 0;
+
 template <class A>
 void prebind(A a) {
     if constexpr (std::is_pointer_v<A>) {
@@ -120,6 +134,13 @@ bool callOn(RE::TESObjectREFR* ref, const char* fn, CallbackPtr cb, Args... args
         if (ensureBound(ref, isActor(ref) ? RE::BSScript::kActor : RE::BSScript::kObjectReference)) {
             LOG_D(Papyrus, "step: bound a script object to {:08X}; retrying {}", ref->GetFormID(), fn);
             ok = v->DispatchMethodCall(h, scriptName(ref), fn, cb, args...);
+        }
+    }
+    if (!ok && !cb) {
+        ok = v->DispatchMethodCall(h, scriptName(ref), fn, CallbackPtr{new NoopCallback}, args...);
+        if (g_callbackRetryLogs < 20) {
+            ++g_callbackRetryLogs;
+            LOG_I(Papyrus, "{} on {:08X} retried with a callback: {}", fn, ref->GetFormID(), ok ? "ACCEPTED" : "refused");
         }
     }
     LOG_T(Papyrus, "{} on {:08X} ({} args{}): {}", fn, ref->GetFormID(), sizeof...(Args), cb ? ", callback" : "",
@@ -158,8 +179,14 @@ bool keepOffsetFromActor(RE::Actor* actor, RE::Actor* target, float ox, float oy
         a.at(8) = followRadius;
         return true;
     };
-    const bool ok = v->DispatchMethodCall(h, RE::BSFixedString("Actor"), RE::BSFixedString("KeepOffsetFromActor"), pack,
-                                          RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>{});
+    bool ok = v->DispatchMethodCall(h, RE::BSFixedString("Actor"), RE::BSFixedString("KeepOffsetFromActor"), pack,
+                                    RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>{});
+    if (!ok) {
+        ok = v->DispatchMethodCall(h, RE::BSFixedString("Actor"), RE::BSFixedString("KeepOffsetFromActor"), pack,
+                                   CallbackPtr{new NoopCallback});
+        static int logs = 0;
+        if (logs++ < 5) LOG_I(Papyrus, "KeepOffsetFromActor retried with a callback: {}", ok ? "ACCEPTED" : "refused");
+    }
     static int detailed = 0;
     if (!ok && detailed++ < 5)
         LOG_W(Papyrus, "KeepOffsetFromActor refused on {:08X}: handle {:X}, own Actor object {}, target {:08X} handle {:X} "
