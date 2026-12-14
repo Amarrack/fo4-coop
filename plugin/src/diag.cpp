@@ -264,6 +264,12 @@ void applyLevels(const Settings& s) {
     head("log levels: " + text);
 }
 
+namespace {
+std::mutex                                          g_liveMtx;
+std::function<std::vector<std::string>()>           g_liveExtra;
+std::jthread                                        g_liveThread;
+}  // namespace
+
 void init(const Settings& s, const REL::Version& runtime, const REL::Version& f4se) {
     auto logger = spdlog::default_logger();
     const auto f4seFolder = documents() / "My Games" / std::string(F4SE::GetSaveFolderName()) / "F4SE";
@@ -381,12 +387,6 @@ std::string summaryText() {
     o << "\nlogs: " << g_folder.string() << "\n";
     return o.str();
 }
-
-namespace {
-std::mutex                                          g_liveMtx;
-std::function<std::vector<std::string>()>           g_liveExtra;
-std::jthread                                        g_liveThread;
-}  // namespace
 
 void setLiveExtra(std::function<std::vector<std::string>()> extra) {
     std::scoped_lock lock(g_liveMtx);
