@@ -135,7 +135,7 @@ private:
     int stateEvery_ = 5;
     float driftWarnMeters_ = 4.f;
     bool gearHead_ = false;
-    bool gearHidden_ = true;
+    bool gearHidden_ = false;
     bool nativeGear_ = false;
     bool standinTraits_ = false;
     bool runtimeHead_ = true;

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <format>
 #include <type_traits>
+#include <unordered_map>
 #include <unordered_set>
 
 #include "looks.h"
@@ -52,6 +53,7 @@ std::size_t handleFor(RE::TESObjectREFR* ref) {
 // a Leather Chest Piece). So we create and bind the object first, through the right
 // slot; the packing then finds it and never reaches the broken call.
 std::size_t g_createObjectSlot = 0x17;  // CreateObject(name, out object); INI papyrus_create_slot
+std::unordered_map<std::size_t, RE::BSTSmartPointer<RE::BSScript::Object>> g_keepAlive;  // game thread
 
 bool ensureBound(const RE::TESForm* form, std::uint32_t typeId) {
     auto v = vm();
@@ -74,7 +76,19 @@ bool ensureBound(const RE::TESForm* form, std::uint32_t typeId) {
         return false;
     }
     v->GetObjectBindPolicy().BindObject(object, handle);
+    // Hold on to it: an object nothing else references is released again, and the
+    // retest logs showed our stand-ins needing a new one every few seconds.
+    g_keepAlive[handle] = object;
     return true;
+}
+
+// The script object bound to `ref` as `className`, if any (diagnostics and manual packing).
+RE::BSTSmartPointer<RE::BSScript::Object> boundObject(RE::TESObjectREFR* ref, const char* className) {
+    RE::BSTSmartPointer<RE::BSScript::Object> object;
+    auto v = vm();
+    const auto h = handleFor(ref);
+    if (v && h) v->FindBoundObject(h, className, false, object, false);
+    return object;
 }
 
 template <class A>
@@ -111,6 +125,48 @@ bool callOn(RE::TESObjectREFR* ref, const char* fn, CallbackPtr cb, Args... args
     LOG_T(Papyrus, "{} on {:08X} ({} args{}): {}", fn, ref->GetFormID(), sizeof...(Args), cb ? ", callback" : "",
           ok ? "queued" : "REFUSED");
     if (!ok) LOG_W(Papyrus, "the Papyrus VM refused {} on {:08X}", fn, ref->GetFormID());
+    return ok;
+}
+
+// Actor.KeepOffsetFromActor(Actor arTarget, float afOffsetX, afOffsetY, afOffsetZ,
+//   afOffsetAngleX, afOffsetAngleY, afOffsetAngleZ, afCatchUpRadius, afFollowRadius)
+// The retests had the VM refuse this call every time, while calls without an object
+// argument (DrawWeapon, Enable) went through on the same stand-in. So the target is
+// packed by hand here, as the script object already bound to it, and a refusal logs
+// what was and wasn't found.
+bool keepOffsetFromActor(RE::Actor* actor, RE::Actor* target, float ox, float oy, float angleZ, float catchUp,
+                         float followRadius) {
+    auto v = vm();
+    const auto h = handleFor(actor);
+    if (!v || !h || !target) return false;
+    auto self = boundObject(actor, "Actor");
+    if (!self && ensureBound(actor, RE::BSScript::kActor)) self = boundObject(actor, "Actor");
+    auto other = boundObject(target, "Actor");
+    if (!other && ensureBound(target, RE::BSScript::kActor)) other = boundObject(target, "Actor");
+    ++diag::counters().papyrusCalls;
+    const auto pack = [other, ox, oy, angleZ, catchUp, followRadius](RE::BSScrapArray<RE::BSScript::Variable>& a) {
+        a = RE::BSScrapArray<RE::BSScript::Variable>{9};
+        if (other) a.at(0) = other;
+        else a.at(0) = nullptr;
+        a.at(1) = ox;
+        a.at(2) = oy;
+        a.at(3) = 0.0f;
+        a.at(4) = 0.0f;
+        a.at(5) = 0.0f;
+        a.at(6) = angleZ;
+        a.at(7) = catchUp;
+        a.at(8) = followRadius;
+        return true;
+    };
+    const bool ok = v->DispatchMethodCall(h, RE::BSFixedString("Actor"), RE::BSFixedString("KeepOffsetFromActor"), pack,
+                                          RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>{});
+    static int detailed = 0;
+    if (!ok && detailed++ < 5)
+        LOG_W(Papyrus, "KeepOffsetFromActor refused on {:08X}: handle {:X}, own Actor object {}, target {:08X} handle {:X} "
+                       "Actor object {}, ObjectReference object {}",
+              actor->GetFormID(), h, self ? "found" : "MISSING", target->GetFormID(), handleFor(target),
+              other ? "found" : "MISSING", boundObject(actor, "ObjectReference") ? "found" : "missing");
+    LOG_T(Papyrus, "KeepOffsetFromActor on {:08X}: {}", actor->GetFormID(), ok ? "queued" : "REFUSED");
     return ok;
 }
 
@@ -679,8 +735,7 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
         }
         // Actor.KeepOffsetFromActor(Actor arTarget, float afOffsetX, afOffsetY, afOffsetZ,
         //   afOffsetAngleX, afOffsetAngleY, afOffsetAngleZ, afCatchUpRadius, afFollowRadius)
-        if (!fire(actor, "KeepOffsetFromActor", static_cast<RE::Actor*>(me), ox2, oy2, 0.0f, 0.0f, 0.0f, angle, catchUp,
-                  15.0f)) {
+        if (!keepOffsetFromActor(actor, me, ox2, oy2, angle, catchUp, 15.0f)) {
             if (!p.followRefused)
                 LOG_W(Move, "avatar {}'s stand-in can't walk (Papyrus refused KeepOffsetFromActor); placing it exactly "
                             "until that works",
@@ -745,7 +800,9 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
 // stand-in is placed exactly (in Path mode its own movement drives Speed and Direction).
 void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
     if (animSync_) {
-        if (moveMode_ == MoveMode::Teleport || !actor->Get3D()) {
+        // Placed exactly (teleport mode, no 3D yet, or walking refused): its own
+        // movement doesn't drive Speed and Direction, so copy the player's.
+        if (moveMode_ == MoveMode::Teleport || !actor->Get3D() || p.followRefused) {
             const auto floats = std::min<std::size_t>(s.animCount, animFloats_.size());
             for (std::size_t i = 0; i < floats; ++i) actor->SetGraphVariableFloat(animFloats_[i], s.anim[i]);
             p.animWrites += static_cast<int>(floats);

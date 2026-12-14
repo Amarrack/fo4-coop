@@ -51,7 +51,7 @@ struct Settings {
     bool                     gearHead = true;
     // Hide the stand-in (Disable) while its gear changes, then show it again (Enable),
     // so the game builds the body once with everything on instead of while it is drawn.
-    bool                     gearHidden = true;
+    bool                     gearHidden = false;
     // How gear is put on: papyrus (EquipItem) or native (the engine's equip manager,
     // no Papyrus; ignores weapon and armor mods for now).
     std::string              gearMethod = "native";
