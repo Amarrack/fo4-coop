@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <deque>
 #include <format>
 #include <memory>
 #include <optional>
@@ -45,6 +46,13 @@ struct CoopService::Impl {
     // Game-thread only.
     std::vector<std::uint8_t>      lastLookBytes, lastGearBytes;
     std::optional<ActorState>      lastLocal;
+    // Where our character was in the last few frames (game thread), for its velocity.
+    struct PastLocal {
+        std::chrono::steady_clock::time_point at;
+        Vec3                                  pos;
+    };
+    std::deque<PastLocal>          pastLocal;
+    bool                           holdLocalVel = false;  // this frame came after a long one
     Tick                           nextSelfLog = 0;  // game thread
     std::vector<RE::BSFixedString> animFloats, animBools;  // names from the INI
     std::vector<bool>              animFloatIsInt;
@@ -315,15 +323,40 @@ void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
         s.pos = {p.x, p.y, p.z};
         s.yaw = player->data.angle.z;
 
+        // Velocity: how far we got over the last eighth of a second of real time. It was
+        // the step since the previous sample divided by one tick, but samples are taken
+        // when a frame runs, not on the tick: after a frame that took long, two or three
+        // samples see the same position and said "standing still" in the middle of a run
+        // (retest 13: the other side's copy dropped to its standing gait about every
+        // three seconds, and while sneaking its feet then stayed still), and the one
+        // before them saw several ticks of movement as one.
+        const auto sampledAt = std::chrono::steady_clock::now();
         if (lastLocal && tick > lastLocal->tick) {
-            const Vec3 d = s.pos - lastLocal->pos;
-            const float dist = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+            const Vec3 step = s.pos - lastLocal->pos;
+            const float dist = std::sqrt(step.x * step.x + step.y * step.y + step.z * step.z);
             if (dist > SnapshotBuffer::kSnapDistance) {
                 s.flags |= ActorFlags::kTeleported;  // load door, fast travel, coc
-            } else {
-                s.vel = d * (static_cast<float>(kTickRate) / static_cast<float>(tick - lastLocal->tick));
+                pastLocal.clear();
             }
         }
+        while (!pastLocal.empty() && sampledAt - pastLocal.front().at > std::chrono::milliseconds(125) &&
+               (pastLocal.size() > 1 && sampledAt - pastLocal[1].at >= std::chrono::milliseconds(60)))
+            pastLocal.pop_front();
+        if (!pastLocal.empty()) {
+            const float dt = std::chrono::duration<float>(sampledAt - pastLocal.front().at).count();
+            const float sinceFrame = std::chrono::duration<float>(sampledAt - pastLocal.back().at).count();
+            // Right after a long frame the position may not have caught up yet: this
+            // frame's samples keep the last velocity, the next frame measures across it.
+            // Never two frames in a row, so a slow PC still gets measured.
+            if (sinceFrame > 0.003f) holdLocalVel = sinceFrame > 0.07f && sinceFrame < 0.5f && !holdLocalVel;
+            if (holdLocalVel && lastLocal) s.vel = lastLocal->vel;
+            else if (dt >= 0.02f && dt < 0.5f) s.vel = (s.pos - pastLocal.front().pos) * (1.f / dt);
+            else if (dt < 0.02f && lastLocal) s.vel = lastLocal->vel;  // nothing older yet: keep what we had
+        }
+        // One entry per frame: samples taken in the same frame add nothing.
+        if (pastLocal.empty() || sampledAt - pastLocal.back().at > std::chrono::milliseconds(3))
+            pastLocal.push_back({sampledAt, s.pos});
+        if (pastLocal.size() > 32) pastLocal.pop_front();
         const float speed = std::sqrt(s.vel.x * s.vel.x + s.vel.y * s.vel.y);
         s.locomotion = speed < 15.f ? 0 : speed < 160.f ? 1 : speed < 420.f ? 2 : 3;
         // Sprinting from the game's own flag when our animation has it (speed alone

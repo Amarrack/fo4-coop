@@ -535,13 +535,24 @@ void Puppets::applyGait(RE::Actor* actor, Puppet& p, NetId id, int gait) {
     // itself sends its NPCs ("Walk" was recorded in retest 10, "Run" was accepted).
     const auto cls = [](int g) { return g <= 0 ? 0 : (std::min)(g, 3); };
     const int before = cls(p.gait), now = cls(gait);
+    bool anyTaken = false;
     if (now != 0 && now != before) {
         anim_spy::Origin origin(now == 1 ? "our walk gait" : now == 2 ? "our jog gait" : "our run gait");
         for (const auto& ev : now == 1 ? gaitWalkEvents_ : now == 2 ? gaitJogEvents_ : gaitRunEvents_) {
             const bool ok = actor->NotifyAnimationGraphImpl(ev);
             tried += std::format("{} {}, ", ev.c_str(), ok ? "taken" : "not taken");
-            if (ok) break;
+            if (ok) {
+                anyTaken = true;
+                break;
+            }
         }
+    }
+    // Sneaking, from standing into a gait: none of the gait events is taken in a crouch,
+    // so the move start is what gets the feet going.
+    if (before == 0 && now != 0 && !anyTaken && actor->IsSneaking() && !animMoveStart_.empty()) {
+        anim_spy::Origin origin("our move start/stop");
+        const bool ok = actor->NotifyAnimationGraphImpl(animMoveStart_);
+        tried += std::format("{} {}, ", animMoveStart_.c_str(), ok ? "taken" : "not taken");
     }
     if (p.gaitLogs < 60) {
         ++p.gaitLogs;
@@ -1104,13 +1115,34 @@ void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
             // (the speed they are read from wobbles around the limits).
             // Walk, jog and run from its player's speed (80, 155 and 351 on Nick's
             // character), sprint from its player's own sprint flag.
+            // A blink of "standing" in the middle of a run (under 0.3 s, the same wait as
+            // for the stop event above) keeps the gait: dropping to the standing gait and
+            // back restarts nothing while sneaking, where the gait events aren't taken,
+            // and the feet then stayed still (retest 13).
             const float planar = std::hypot(s.vel.x, s.vel.y);
-            const int gaitNow = s.locomotion == 0 ? 0 : s.locomotion >= 3 ? 4 : planar < 105.f ? 1 : planar < 250.f ? 2 : 3;
+            const int gaitNow = s.locomotion == 0 ? (moving ? p.gaitWant : 0)
+                                : s.locomotion >= 3 ? 4 : planar < 105.f ? 1 : planar < 250.f ? 2 : 3;
             if (gaitNow != p.gaitWant) {
                 p.gaitWant = gaitNow;
                 p.gaitTicks = 0;
             } else if (p.gaitTicks < 1000) {
                 ++p.gaitTicks;
+            }
+            // Going into or out of a crouch while moving: the crouch animation starts
+            // from its standing pose, so the move start is given again once it is in.
+            const int sneakingNow = actor->IsSneaking() ? 1 : 0;
+            if (sneakingNow != p.sneakSeen) {
+                p.sneakSeen = sneakingNow;
+                p.moveKick = 8;
+            }
+            if (p.moveKick > 0 && --p.moveKick == 0 && moving && actor->Get3D() && !animMoveStart_.empty()) {
+                anim_spy::Origin origin("our move start/stop");
+                const bool ok = actor->NotifyAnimationGraphImpl(animMoveStart_);
+                if (p.eventLogs < 40) {
+                    ++p.eventLogs;
+                    LOG_D(Anim, "step: move start again on avatar {}'s stand-in after it {} sneaking: {}", s.id,
+                          sneakingNow ? "started" : "stopped", ok ? "taken" : "not taken (already moving)");
+                }
             }
             if (p.sprintHold > 0) --p.sprintHold;
             if (actor->Get3D() && p.gaitTicks >= 3) {

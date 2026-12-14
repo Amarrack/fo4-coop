@@ -118,6 +118,8 @@ private:
         int  gait = -1;                  // gait its animation was last told: 0 standing, 1 walk, 2 jog, 3 run, 4 sprint
         int  gaitWant = -1;              // gait its player reports, and for how many ticks
         int  gaitTicks = 0;
+        int  sneakSeen = -1;             // the stand-in's own sneak state last tick
+        int  moveKick = 0;               // ticks until the move start is given again (after a sneak change)
         int  gaitLogs = 0;
         int  readyTicks = 0;             // ticks since the body (3D) loaded; gear waits for it
         int  jobGap = 0;                 // ticks to wait before the next Papyrus call
