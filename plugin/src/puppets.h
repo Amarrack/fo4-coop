@@ -84,6 +84,8 @@ private:
         int  sneakWant = -1;             // last sneak state its player reported
         int  sneakTries = 0;             // toggles tried since then
         bool strippedOutfit = false;     // its own starting clothes taken off
+        int  stateTicks = 0;             // for the 5-second state log line
+        int  animWrites = 0;             // graph floats written since the last state log
         int  weaponCooldown = 0;
         int  readyTicks = 0;             // ticks since the body (3D) loaded; gear waits for it
         int  jobGap = 0;                 // ticks to wait before the next Papyrus call

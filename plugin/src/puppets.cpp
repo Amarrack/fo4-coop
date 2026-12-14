@@ -222,6 +222,19 @@ void walk3D(RE::NiAVObject* obj, Tree3D& t, int depth) {
     }
 }
 
+// What the stand-in is doing, for tracking down poses we didn't ask for (sitting, kneeling).
+void logState(RE::Actor* actor, const ActorState& s, int animWrites, bool following) {
+    static const RE::BSFixedString kSpeed{"Speed"}, kDirection{"Direction"};
+    float speed = -1.f, direction = -1.f;
+    actor->GetGraphVariableImplFloat(kSpeed, speed);
+    actor->GetGraphVariableImplFloat(kDirection, direction);
+    REX::INFO("co-op: state avatar {}: sit/sleep {}, life {}, knock {}, sneaking {} (wants {}), weapon drawn {}, "
+              "graph Speed {:.0f} Direction {:.2f}, our graph writes {}, 3D {}, following {}",
+              s.id, static_cast<int>(actor->DoGetSitSleepState()), static_cast<int>(actor->lifeState),
+              static_cast<int>(actor->knockState), actor->IsSneaking(), (s.flags & ActorFlags::kSneaking) != 0,
+              actor->GetWeaponMagicDrawn(), speed, direction, animWrites, actor->Get3D() != nullptr, following);
+}
+
 float dist2d(const RE::NiPoint3& a, const Vec3& b) {
     const float dx = a.x - b.x, dy = a.y - b.y;
     return std::sqrt(dx * dx + dy * dy);
@@ -494,6 +507,11 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
             setDisplayName(actor, p.name);
             p.appliedName = p.name;
         }
+        if (++p.stateTicks >= 5 * kTickRate) {
+            p.stateTicks = 0;
+            logState(actor, s, p.animWrites, p.following);
+            p.animWrites = 0;
+        }
         move(actor, p, s);
         animate(actor, p, s);
         // Gear goes on only once the body has loaded and settled for two seconds: equipping
@@ -652,6 +670,7 @@ void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
         if (moveMode_ == MoveMode::Teleport || !actor->Get3D()) {
             const auto floats = std::min<std::size_t>(s.animCount, animFloats_.size());
             for (std::size_t i = 0; i < floats; ++i) actor->SetGraphVariableFloat(animFloats_[i], s.anim[i]);
+            p.animWrites += static_cast<int>(floats);
         }
         for (std::size_t i = 0; i < animBools_.size(); ++i)
             actor->SetGraphVariableBool(animBools_[i], (s.animBools >> i) & 1u);
@@ -724,8 +743,10 @@ void Puppets::applyGear(Puppet& p, RE::Actor* actor, const Equipment& gear) {
             if (keep) continue;
             const auto form = own.form;
             REX::INFO("co-op: taking off the stand-in's own {:08X}", form);
-            p.jobs.push_back({std::format("native unequip {:08X} (own outfit)", form), [form](RE::Actor* a, CallbackPtr cb) {
-                return runNative(a, cb, form, false);
+            // The engine's unequip refuses outfit items (86c11c3 test); Papyrus UnequipItem
+            // with abPreventEquip also stops the outfit from putting them back on.
+            p.jobs.push_back({std::format("UnequipItem {:08X} (own outfit)", form), [form](RE::Actor* a, CallbackPtr cb) {
+                return callWithItem(a, "UnequipItem", cb, form, true, true);  // (Form, abPreventEquip, abSilent)
             }});
         }
     }
