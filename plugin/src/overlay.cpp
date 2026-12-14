@@ -4,6 +4,7 @@
 #include <atomic>
 
 #include "ui.h"
+#include "ui_theme.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #    define WIN32_LEAN_AND_MEAN
@@ -68,11 +69,7 @@ bool init(IDXGISwapChain* sc) {
     auto& io = ImGui::GetIO();
     io.IniFilename = nullptr;  // nothing written next to the game
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-    ImGui::StyleColorsDark();
-    auto& style = ImGui::GetStyle();
-    style.WindowRounding = 4.f;
-    style.FrameRounding = 3.f;
-    style.Colors[ImGuiCol_WindowBg].w = 0.92f;
+    ui::theme::init(static_cast<float>(desc.BufferDesc.Height) / 1080.0f);
 
     if (!ImGui_ImplWin32_Init(g_hwnd) || !ImGui_ImplDX11_Init(g_device, g_context)) return false;
     g_wndProc = reinterpret_cast<WNDPROC>(

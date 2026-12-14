@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include <format>
+#include <utility>
 
 #include <imgui.h>
 
@@ -12,6 +13,7 @@
 #include "main_thread.h"
 #include "steam_net.h"
 #include "steam_probe.h"
+#include "ui_theme.h"
 
 namespace wp::plugin::ui {
 namespace {
@@ -48,25 +50,14 @@ const char* modeText(CoopStatus::Mode m) {
 
 ImVec4 modeColor(CoopStatus::Mode m) {
     switch (m) {
-        case CoopStatus::Mode::Hosting:
-        case CoopStatus::Mode::InSession: return {0.45f, 0.85f, 0.45f, 1.f};
-        case CoopStatus::Mode::Connecting: return {0.95f, 0.8f, 0.35f, 1.f};
         case CoopStatus::Mode::Rejected:
-        case CoopStatus::Mode::Disconnected: return {0.95f, 0.45f, 0.4f, 1.f};
-        default: return {0.8f, 0.8f, 0.8f, 1.f};
+        case CoopStatus::Mode::Disconnected: return {0.95f, 0.38f, 0.3f, 1.f};
+        case CoopStatus::Mode::Off: return theme::hudVec(0.6f);
+        default: return theme::hudVec(1.f);
     }
 }
 
-void healthBar(float health, float width, float height) {
-    const float h = std::clamp(health, 0.f, 1.f);
-    const ImVec4 color = h > 0.5f ? ImVec4(0.35f, 0.8f, 0.35f, 1.f)
-                       : h > 0.25f ? ImVec4(0.9f, 0.75f, 0.25f, 1.f)
-                                   : ImVec4(0.9f, 0.3f, 0.25f, 1.f);
-    ImGui::PushStyleColor(ImGuiCol_PlotHistogram, color);
-    const auto label = std::format("{:.0f}%", h * 100.f);
-    ImGui::ProgressBar(h, ImVec2(width, height), label.c_str());
-    ImGui::PopStyleColor();
-}
+void healthBar(float health, float width, float height) { theme::bar(health, width, height); }
 
 void drawCoopWindow(const CoopStatus& st, float scale) {
     auto& coop = CoopService::get();
@@ -74,12 +65,13 @@ void drawCoopWindow(const CoopStatus& st, float scale) {
     ImGui::SetNextWindowSize(ImVec2(520 * scale, 600 * scale), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_FirstUseEver,
                             ImVec2(0.5f, 0.5f));
-    if (!ImGui::Begin("Co-op  (F6 to close)", nullptr, ImGuiWindowFlags_NoCollapse)) {
+    if (!ImGui::Begin("Co-op", nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar)) {
         ImGui::End();
         return;
     }
+    theme::titleBar("WASTELAND PARTY", "F6  CLOSE");
 
-    ImGui::TextColored(modeColor(st.mode), "%s", modeText(st.mode));
+    ImGui::TextColored(modeColor(st.mode), "STATUS: %s", modeText(st.mode));
     if (!st.detail.empty()) ImGui::TextWrapped("%s", st.detail.c_str());
     if (st.mode == CoopStatus::Mode::Hosting)
         ImGui::TextDisabled("Friends join with your IP and port %d (UDP, forwarded on your router).", g_port);
@@ -90,13 +82,13 @@ void drawCoopWindow(const CoopStatus& st, float scale) {
     if (!active) {
         ImGui::InputText("Your name", g_name, sizeof(g_name));
         ImGui::Spacing();
-        ImGui::SeparatorText("Host");
+        theme::section("HOST");
         ImGui::InputInt("Port", &g_port, 0, 0);
         g_port = std::clamp(g_port, 1024, 65535);
-        if (ImGui::Button("Host game", ImVec2(160 * scale, 0))) coop.host(static_cast<std::uint16_t>(g_port), g_name);
-        ImGui::SeparatorText("Join");
+        if (theme::button("HOST GAME", 180 * scale)) coop.host(static_cast<std::uint16_t>(g_port), g_name);
+        theme::section("JOIN");
         ImGui::InputText("Address", g_address, sizeof(g_address));
-        if (ImGui::Button("Join game", ImVec2(160 * scale, 0))) coop.join(g_address, g_name);
+        if (theme::button("JOIN GAME", 180 * scale)) coop.join(g_address, g_name);
         ImGui::Spacing();
         const auto& steamInfo = steam::probe();
         if (!steamInfo.loaded) {
@@ -113,7 +105,7 @@ void drawCoopWindow(const CoopStatus& st, float scale) {
     } else {
         if (st.mode == CoopStatus::Mode::Hosting || (st.mode == CoopStatus::Mode::InSession && !st.party.empty() && st.party.front().isHost)) {
             if (steam::inLobby()) {
-                if (ImGui::Button("Invite friends", ImVec2(160 * scale, 0)))
+                if (theme::button("INVITE FRIENDS", 180 * scale))
                     main_thread::post([] { steam::openInviteDialog(); });
                 ImGui::SameLine();
                 ImGui::TextDisabled("opens the Steam overlay");
@@ -121,11 +113,11 @@ void drawCoopWindow(const CoopStatus& st, float scale) {
                 ImGui::TextDisabled("Opening a Steam lobby...");
             }
         }
-        if (ImGui::Button("Leave session", ImVec2(160 * scale, 0))) coop.stop();
+        if (theme::button("LEAVE SESSION", 180 * scale)) coop.stop();
     }
 
     if (!st.party.empty()) {
-        ImGui::SeparatorText("Players");
+        theme::section("PLAYERS");
         for (const auto& m : st.party) {
             const auto label = std::format("{}{}{}", m.name.empty() ? "(unnamed)" : m.name, m.isHost ? "  [host]" : "",
                                            m.isLocal ? "  (you)" : "");
@@ -144,17 +136,24 @@ void drawCoopWindow(const CoopStatus& st, float scale) {
     if (active) {
         // For testing: switch how stand-ins follow their players, live.
         int mode = static_cast<int>(Puppets::get().moveMode());
-        ImGui::TextUnformatted("Stand-in movement:");
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("STAND-IN MOVEMENT");
         ImGui::SameLine();
-        bool changed = ImGui::RadioButton("Follow (animated)", &mode, static_cast<int>(MoveMode::Follow));
-        ImGui::SameLine();
-        changed |= ImGui::RadioButton("Path", &mode, static_cast<int>(MoveMode::Path));
-        ImGui::SameLine();
-        changed |= ImGui::RadioButton("Exact (slides)", &mode, static_cast<int>(MoveMode::Teleport));
+        bool changed = false;
+        const std::pair<const char*, MoveMode> choices[] = {
+            {"FOLLOW", MoveMode::Follow}, {"PATH", MoveMode::Path}, {"EXACT", MoveMode::Teleport}};
+        for (const auto& [label, m] : choices) {
+            if (theme::option(label, mode == static_cast<int>(m))) {
+                mode = static_cast<int>(m);
+                changed = true;
+            }
+            ImGui::SameLine();
+        }
+        ImGui::NewLine();
         if (changed) Puppets::get().setMoveMode(static_cast<MoveMode>(mode));
     }
 
-    ImGui::SeparatorText("Chat");
+    theme::section("CHAT");
     const float chatHeight = ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() - 4.f;
     if (ImGui::BeginChild("chatlog", ImVec2(0, std::max(chatHeight, 60.f * scale)), ImGuiChildFlags_Borders)) {
         for (const auto& line : st.chat) ImGui::TextWrapped("%s", line.c_str());
@@ -174,6 +173,7 @@ void drawCoopWindow(const CoopStatus& st, float scale) {
         g_focusChat = true;
     }
     ImGui::EndDisabled();
+    theme::scanlines();
     ImGui::End();
 }
 
@@ -186,14 +186,14 @@ void drawPartyFrames(const CoopStatus& st, float scale) {
 
     const auto& io = ImGui::GetIO();
     ImGui::SetNextWindowPos(ImVec2(16.f * scale, io.DisplaySize.y * 0.30f));
-    ImGui::SetNextWindowBgAlpha(0.35f);
+    ImGui::SetNextWindowBgAlpha(0.0f);  // HUD-style: text and bars over the game
     const auto flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                        ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
                        ImGuiWindowFlags_NoSavedSettings;
     if (ImGui::Begin("##partyframes", nullptr, flags)) {
         for (const auto* m : others) {
             const auto label = std::format("{}{}{}", m->isHost ? "* " : "", m->name.empty() ? "(unnamed)" : m->name,
-                                           m->sneaking ? "  [sneaking]" : "");
+                                           m->sneaking ? "  [HIDDEN]" : "");
             ImGui::TextUnformatted(label.c_str());
             healthBar(m->health, 200.f * scale, 14.f * scale);
             ImGui::Spacing();
@@ -206,7 +206,8 @@ void drawPartyFrames(const CoopStatus& st, float scale) {
 
 void draw(bool menuOpen, float scale) {
     initFields();
-    ImGui::GetIO().FontGlobalScale = scale;
+    theme::update();
+    ImGui::GetIO().FontGlobalScale = theme::fontScale(scale);
     const auto st = CoopService::get().status();
     if (CoopService::get().settings().partyFrames &&
         (st.mode == CoopStatus::Mode::Hosting || st.mode == CoopStatus::Mode::InSession))
