@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <chrono>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -38,11 +39,13 @@ public:
     // INI: puppet_base, anim_sync, anim_floats, anim_bools, puppet_ai, move_mode ...
     void configure(const Settings& s);
     // Switchable from the Co-op window while testing; any thread.
-    void setMoveMode(MoveMode m) { moveMode_ = m == MoveMode::Follow ? MoveMode::Path : m; }
+    void setMoveMode(MoveMode m) { moveMode_ = m == MoveMode::Path ? MoveMode::Path : MoveMode::Teleport; }
     MoveMode moveMode() const { return moveMode_; }
 
     // Spawns missing stand-ins, moves existing ones, removes those of players who left.
     void sync(const std::vector<RemoteView>& remotes);
+    // Game thread, every rendered frame: exact placement between network samples.
+    void frame();
     void clear();
     // One line per stand-in for the F6 Debug tab; refreshed twice a second, safe from any thread.
     std::vector<std::string> debugLines() const;
@@ -102,6 +105,9 @@ private:
         int  jobGap = 0;                 // ticks to wait before the next Papyrus call
         Vec3 lastTarget{};       // last position its player reported (for jump logging)
         bool  haveTarget = false;
+        ActorState frameTarget{};   // exact mode: last sample, carried forward each frame
+        std::chrono::steady_clock::time_point frameTargetAt{};
+        bool  haveFrameTarget = false;
         int   driftTicks = 0;           // ticks spent too far from its player
         float driftMax = 0.f;             // worst distance in this drift, meters
         int   sentAge = 0;                // ticks since the last follow log line
@@ -118,7 +124,7 @@ private:
 
     std::uint32_t baseForm_ = 0x00020593;  // generic settler: the template for stand-ins
     std::unordered_map<NetId, Puppet> puppets_;
-    std::atomic<MoveMode> moveMode_ = MoveMode::Path;
+    std::atomic<MoveMode> moveMode_ = MoveMode::Teleport;
     bool animSync_ = true;
     bool puppetAi_ = true;
     bool slideAiOff_ = true;

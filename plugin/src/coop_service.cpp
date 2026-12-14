@@ -45,6 +45,7 @@ struct CoopService::Impl {
     std::optional<ActorState>      lastLocal;
     Tick                           nextSelfLog = 0;  // game thread
     std::vector<RE::BSFixedString> animFloats, animBools;  // names from the INI
+    std::vector<bool>              animFloatIsInt;
     bool                           animLogged = false;
 
     // Worker only.
@@ -192,22 +193,35 @@ std::vector<std::string> CoopService::takeOutgoingChat() {
 void CoopService::Impl::sampleAnimation(RE::PlayerCharacter* player, ActorState& s) {
     if (animFloats.empty() && animBools.empty()) {
         for (const auto& n : settings.animFloats)
-            if (animFloats.size() < static_cast<std::size_t>(kMaxAnimFloats)) animFloats.emplace_back(n.c_str());
+            if (animFloats.size() < static_cast<std::size_t>(kMaxAnimFloats)) {
+                const bool isInt = n.rfind("int:", 0) == 0;  // "int:Name": an int variable, sent as a number
+                animFloats.emplace_back(isInt ? n.c_str() + 4 : n.c_str());
+                animFloatIsInt.push_back(isInt);
+            }
         for (const auto& n : settings.animBools)
             if (animBools.size() < 16) animBools.emplace_back(n.c_str());
     }
     s.animCount = static_cast<std::uint8_t>(animFloats.size());
     for (std::size_t i = 0; i < animFloats.size(); ++i) {
         float v = 0.f;
-        const bool ok = player->GetGraphVariableImplFloat(animFloats[i], v);
+        bool ok = false;
+        if (animFloatIsInt[i]) {
+            std::int32_t n = 0;
+            ok = player->GetGraphVariableImplInt(animFloats[i], n);
+            v = static_cast<float>(n);
+        } else {
+            ok = player->GetGraphVariableImplFloat(animFloats[i], v);
+        }
         s.anim[i] = v;
-        if (!animLogged) LOG_I(Anim, "anim float {} {}", animFloats[i].c_str(), ok ? "found" : "MISSING");
+        if (!animLogged)
+            LOG_I(Anim, "anim {} {} {} (now {:.1f})", animFloatIsInt[i] ? "int" : "float", animFloats[i].c_str(),
+                  ok ? "found" : "MISSING", v);
     }
     for (std::size_t i = 0; i < animBools.size(); ++i) {
         bool v = false;
         const bool ok = player->GetGraphVariableImplBool(animBools[i], v);
         if (v) s.animBools |= static_cast<std::uint16_t>(1u << i);
-        if (!animLogged) LOG_I(Anim, "anim bool {} {}", animBools[i].c_str(), ok ? "found" : "MISSING");
+        if (!animLogged) LOG_I(Anim, "anim bool {} {} (now {})", animBools[i].c_str(), ok ? "found" : "MISSING", v);
     }
     animLogged = true;
 }
@@ -260,6 +274,14 @@ void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
         // What we send, every 5 s, so the other side's log can be checked against it.
         if (tick >= nextSelfLog) {
             nextSelfLog = tick + 5 * kTickRate;
+            if (settings.animSync) {
+                std::string values;
+                for (std::size_t i = 0; i < animFloats.size(); ++i)
+                    values += std::format("{}{}={:.1f}", i ? ", " : "", animFloats[i].c_str(), s.anim[i]);
+                for (std::size_t i = 0; i < animBools.size(); ++i)
+                    values += std::format(", {}={}", animBools[i].c_str(), (s.animBools >> i) & 1u);
+                LOG_D(Anim, "our animation values: {}", values);
+            }
             // The 3D's own position as a cross-check: in the first two-PC test the host's
             // reference position never changed although Nick walked (over Remote Desktop).
             RE::NiPoint3 world{};

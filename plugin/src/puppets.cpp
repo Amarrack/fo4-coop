@@ -10,6 +10,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "anim_drive.h"
 #include "looks.h"
 #include "main_thread.h"
 
@@ -329,6 +330,11 @@ void logState(RE::Actor* actor, const ActorState& s, int animWrites, bool follow
           static_cast<int>(actor->knockState), actor->IsSneaking(), (s.flags & ActorFlags::kSneaking) != 0,
           actor->GetWeaponMagicDrawn(), (s.flags & ActorFlags::kWeaponDrawn) != 0, s.health, speed, direction,
           animWrites, actor->Get3D() != nullptr, actor->IsDisabled(), following);
+    const auto d = anim_drive::stats(actor);
+    LOG_D(Anim, "anim drive avatar {}: hooked {}, {} graph updates, first value sent {:.1f}, wrote {:.1f}, graph has {:.1f} "
+                "after its update ({}), player loco {}, speed {:.0f}",
+          s.id, d.hooked, d.preUpdates, s.animCount > 0 ? s.anim[0] : 0.f, d.wrote, d.readBack,
+          d.readOk ? "read ok" : "not read", s.locomotion, std::hypot(s.vel.x, s.vel.y));
 }
 
 float dist2d(const RE::NiPoint3& a, const Vec3& b) {
@@ -388,17 +394,47 @@ void Puppets::configure(const Settings& s) {
     // Fallout 4 has no KeepOffsetFromActor (it is a Skyrim function; the game's Actor
     // script doesn't define it), so "follow" never walked: it always meant sliding.
     // Path mode walks with PathToReference, which Fallout 4 has; follow now means path.
-    moveMode_ = s.moveMode == "teleport" ? MoveMode::Teleport : MoveMode::Path;
-    if (s.moveMode == "follow") LOG_I(Move, "move_mode follow is now path (Fallout 4 has no KeepOffsetFromActor)");
+    // Exact is the default: the stand-in is placed where its player is every frame and
+    // animated from its player's own animation values (anim_drive). Path mode (walking
+    // after a marker) lagged behind in the two-PC test and is only kept for comparison.
+    moveMode_ = s.moveMode == "path" ? MoveMode::Path : MoveMode::Teleport;
     nativeSpawn_ = s.spawnMethod == "engine";
     templateFromPlayer_ = s.standinTemplate != "puppet_base";
     lookParts_ = s.lookParts;
     animFloats_.clear();
     animBools_.clear();
+    std::vector<anim_drive::Var> vars;
     for (const auto& n : s.animFloats)
-        if (animFloats_.size() < static_cast<std::size_t>(kMaxAnimFloats)) animFloats_.emplace_back(n.c_str());
+        if (animFloats_.size() < static_cast<std::size_t>(kMaxAnimFloats)) {
+            vars.push_back(anim_drive::parseVar(n));
+            animFloats_.push_back(vars.back().name);
+        }
     for (const auto& n : s.animBools)
         if (animBools_.size() < 16) animBools_.emplace_back(n.c_str());
+    anim_drive::configure(std::move(vars), animBools_);
+    static bool framed = false;
+    if (!framed) {
+        framed = true;
+        main_thread::everyFrame([] { Puppets::get().frame(); });
+    }
+}
+
+// Every rendered frame: stand-ins in exact mode are placed where their player is now,
+// carrying the last network sample forward with its velocity (samples come 30 times a
+// second, frames more often).
+void Puppets::frame() {
+    if (moveMode_ != MoveMode::Teleport) return;
+    const auto now = std::chrono::steady_clock::now();
+    for (auto& [id, p] : puppets_) {
+        if (!p.haveFrameTarget || p.pending) continue;
+        auto ref = p.handle.get();
+        auto* actor = ref ? ref->As<RE::Actor>() : nullptr;
+        if (!actor || actor->IsDisabled()) continue;
+        const float dt = std::min(std::chrono::duration<float>(now - p.frameTargetAt).count(), 0.1f);
+        const auto& s = p.frameTarget;
+        actor->SetPosition(RE::NiPoint3(s.pos.x + s.vel.x * dt, s.pos.y + s.vel.y * dt, s.pos.z + s.vel.z * dt), true);
+        actor->SetHeading(s.yaw);
+    }
 }
 
 void Puppets::spawn(NetId id, const RemoteView& view) {
@@ -708,6 +744,12 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
         // stand-in sits on the ground instead of fighting the terrain.
         float z = cur.z;
         if (std::abs(s.pos.z - cur.z) > kHeightSlack || teleported || off > snap) z = s.pos.z;
+        if (mode == MoveMode::Teleport) {  // exact means exact, height included
+            z = s.pos.z;
+            p.frameTarget = s;
+            p.frameTargetAt = std::chrono::steady_clock::now();
+            p.haveFrameTarget = true;
+        }
         if (walk) {
             ++diag::counters().snaps;
             LOG_I(Move, "snapped avatar {}'s stand-in to its player ({:.1f} m off, teleport flag {})", s.id, off / 70.f,
@@ -807,8 +849,12 @@ void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
         // Placed exactly (teleport mode, no 3D yet, or walking refused): its own
         // movement doesn't drive Speed and Direction, so copy the player's.
         if (moveMode_ == MoveMode::Teleport || !actor->Get3D() || p.followRefused) {
+            // The values go in right before the game updates this stand-in's graph
+            // (anim_drive's hook). Until the hook reports calls, also write them here.
+            anim_drive::drive(actor, s);
             const auto floats = std::min<std::size_t>(s.animCount, animFloats_.size());
-            for (std::size_t i = 0; i < floats; ++i) actor->SetGraphVariableFloat(animFloats_[i], s.anim[i]);
+            if (anim_drive::stats(actor).preUpdates == 0)
+                for (std::size_t i = 0; i < floats; ++i) actor->SetGraphVariableFloat(animFloats_[i], s.anim[i]);
             p.animWrites += static_cast<int>(floats);
             // The walk cycle starts and stops on graph events, not on Speed alone.
             // Stop only after 0.3 s standing: locomotion flickers between 0 and 1 at
@@ -827,6 +873,7 @@ void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
                 p.animMoving = moving;
             }
         }
+        else anim_drive::release(actor);
         for (std::size_t i = 0; i < animBools_.size(); ++i)
             actor->SetGraphVariableBool(animBools_[i], (s.animBools >> i) & 1u);
     }
@@ -1042,11 +1089,15 @@ void Puppets::remove(Puppet& p) {
         LOG_I(Spawn, "removing stand-in {:08X} ('{}')", ref->GetFormID(), p.name);
 
         p.following = false;
-        fire(ref.get(), "Disable");
+        anim_drive::release(ref->As<RE::Actor>());
+        // Disable(bool abFadeOut): every argument must be given, or Papyrus logs
+        // "Incorrect number of arguments passed. Expected 1, got 0" (retests 3-5).
+        fire(ref.get(), "Disable", false);
         fire(ref.get(), "Delete");
     }
     if (auto marker = p.marker.get()) fire(marker.get(), "Delete");
     p.marker = {};
+    p.haveFrameTarget = false;
     p.jobs.clear();
     p.jobRunning = false;
     p.pathRunning = false;
@@ -1080,6 +1131,7 @@ void Puppets::trackDrift(RE::Actor* actor, Puppet& p, const ActorState& s) {
 void Puppets::clear() {
     for (auto& [id, p] : puppets_) remove(p);
     puppets_.clear();
+    anim_drive::releaseAll();
     std::scoped_lock lock(debugMtx_);
     debugLines_.clear();
 }

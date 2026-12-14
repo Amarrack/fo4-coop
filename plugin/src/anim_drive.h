@@ -1,0 +1,41 @@
+#pragma once
+// Our own animation replication for stand-ins. The player's animation-graph values
+// (Speed, Direction, sync states...) arrive with every snapshot; this writes them into
+// the stand-in's graph at the moment the game is about to update that graph, so nothing
+// the engine wrote earlier in the frame (a standing AI has Speed 0) survives.
+//
+// How: a vtable hook on the stand-in's IAnimationGraphManagerHolder
+// (PreUpdateAnimationGraphManager / PostUpdateAnimationGraphManager), installed from
+// the first live stand-in's own vtable pointer. The hooks can run on job threads.
+#include <string>
+#include <vector>
+
+#include "wp/types.h"
+
+namespace wp::plugin::anim_drive {
+
+// One graph variable to copy. Names from the INI; "int:Name" is written as an int.
+struct Var {
+    RE::BSFixedString name;
+    bool              isInt = false;
+};
+Var parseVar(const std::string& iniName);
+
+void configure(std::vector<Var> floats, std::vector<RE::BSFixedString> bools);
+
+// Game thread. `drive` hooks the actor's graph holder on first use and sets the values
+// to write before each of its graph updates. `release` stops driving it.
+void drive(RE::Actor* actor, const ActorState& s);
+void release(RE::Actor* actor);
+void releaseAll();
+
+struct Stats {
+    bool          hooked = false;
+    std::uint64_t preUpdates = 0;   // times the game asked to update this stand-in's graph
+    float         wrote = 0;        // first variable: what we wrote last
+    float         readBack = 0;     // ... and what the graph held after its update
+    bool          readOk = false;
+};
+Stats stats(RE::Actor* actor);
+
+}  // namespace wp::plugin::anim_drive

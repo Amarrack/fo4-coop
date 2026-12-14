@@ -17,8 +17,12 @@ struct Settings {
 
     // Animation sync. The same names must be listed on every PC (it is the same INI file).
     bool                     animSync = true;
-    std::vector<std::string> animFloats = {"Speed", "Direction"};  // at most 6 sent
-    std::vector<std::string> animBools;                            // at most 16 sent
+    // Graph variables copied from each player to their stand-in. "int:Name" is an int.
+    // Names the game's graph lacks are logged as MISSING and do nothing. At most 6 and 16.
+    std::vector<std::string> animFloats = {"Speed", "Direction", "TurnDelta", "int:iSyncIdleLocomotion",
+                                           "int:iSyncForwardState", "int:iSyncSprintState"};
+    std::vector<std::string> animBools = {"IsSprinting", "IsSneaking", "bIsSneaking", "bInJumpState",
+                                          "IsJumping", "IsMoving", "IsRunning"};
     bool                     puppetAi = true;
     // When a stand-in can't walk on its own (KeepOffsetFromActor refused), it is placed
     // exactly and animated from the player's data: AI off so nothing overrides Speed,
@@ -26,7 +30,7 @@ struct Settings {
     bool                     slideAiOff = true;
     std::string              animMoveStart = "moveStart";
     std::string              animMoveStop = "moveStop";  // false: EnableAI(false) on stand-ins (teleport mode only)
-    std::string              moveMode = "path";     // path (follow = path) | teleport
+    std::string              moveMode = "exact";    // exact (teleport, follow) | path
     std::string              spawnMethod = "papyrus";  // papyrus (PlaceActorAtMe) | engine
     bool                     puppetCustomBase = false;  // experimental: own NPC-free base per stand-in
     // Use the blank stand-in characters in WastelandParty.esl (one per player slot).
