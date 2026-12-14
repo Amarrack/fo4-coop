@@ -56,3 +56,37 @@ jobs:
             build/windows/**/WastelandParty.pdb
             dist/WastelandParty.ini
             dist/WastelandParty.esl
+      - name: Stage files for the installer and the mod-manager zip
+        shell: pwsh
+        run: |
+          $plugins = "installer/stage/Data/F4SE/Plugins"
+          New-Item -ItemType Directory -Force $plugins | Out-Null
+          $dll = Get-ChildItem build/windows -Recurse -Filter WastelandParty.dll | Select-Object -First 1
+          $pdb = Get-ChildItem build/windows -Recurse -Filter WastelandParty.pdb | Select-Object -First 1
+          Copy-Item $dll.FullName $plugins
+          if ($pdb) { Copy-Item $pdb.FullName $plugins }
+          Copy-Item dist/WastelandParty.ini $plugins
+          Copy-Item dist/WastelandParty.esl installer/stage/Data/
+          $ver = "0.1.0-" + "${{ github.sha }}".Substring(0, 7)
+          "WP_VERSION=$ver" | Out-File -Append $env:GITHUB_ENV
+          # Mod-manager zip (MO2 / Vortex): Data-root layout plus fomod/info.xml
+          $mm = "installer/output/modmanager"
+          New-Item -ItemType Directory -Force "$mm/fomod" | Out-Null
+          Copy-Item -Recurse installer/stage/Data/* $mm
+          (Get-Content installer/fomod/info.xml) -replace 'VERSION', $ver | Set-Content "$mm/fomod/info.xml"
+          Compress-Archive -Path "$mm/*" -DestinationPath "installer/output/WastelandParty-$ver.zip"
+      - name: Build the installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc "/DAppVersion=$env:WP_VERSION" installer/WastelandParty.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v6
+        with:
+          name: WastelandParty-Setup
+          path: installer/output/WastelandParty-Setup.exe
+      - uses: actions/upload-artifact@v6
+        with:
+          name: WastelandParty-ModManager
+          path: installer/output/WastelandParty-*.zip

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<fomod>
+  <Name>WastelandParty (Fallout 4 Co-op)</Name>
+  <Author>WastelandParty contributors</Author>
+  <Version>VERSION</Version>
+  <Description>2-4 player co-op for Fallout 4. Needs F4SE and Address Library (both from Nexus Mods). Open the Co-op window in game with F6.</Description>
+  <Groups><element>Gameplay</element></Groups>
+</fomod>

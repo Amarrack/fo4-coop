@@ -3,3 +3,5 @@ build/
 vsxmake*/
 *.user
 compile_commands.json
+installer/stage/
+installer/output/
