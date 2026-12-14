@@ -23,7 +23,7 @@ struct Settings {
     std::string              spawnMethod = "papyrus";  // papyrus (PlaceActorAtMe) | engine
     bool                     puppetCustomBase = false;  // experimental: own NPC-free base per stand-in
     // Use the blank stand-in characters in WastelandParty.esl (one per player slot).
-    bool                     standinPlugin = false;
+    bool                     standinPlugin = true;
     // Use the second set in the ESL, which takes face and body from the settler (for
     // testing whether placement needs a ready-made face; can't show the player's look).
     bool                     standinTraits = false;
