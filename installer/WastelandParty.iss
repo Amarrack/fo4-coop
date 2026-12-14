@@ -179,7 +179,7 @@ begin
   if FindFirst(DownloadsDir() + Pattern, R) then begin
     try
       repeat
-        T := (Int64(R.LastWriteTimeHigh) shl 32) or R.LastWriteTimeLow;
+        T := Int64(R.LastWriteTime.dwHighDateTime) * 4294967296 + Int64(R.LastWriteTime.dwLowDateTime);
         if T > BestTime then begin
           BestTime := T;
           Result := DownloadsDir() + R.Name;
