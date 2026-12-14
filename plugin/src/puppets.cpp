@@ -96,7 +96,18 @@ bool callOn(RE::TESObjectREFR* ref, const char* fn, CallbackPtr cb, Args... args
     }
     (prebind(args), ...);
     ++diag::counters().papyrusCalls;
-    const bool ok = v->DispatchMethodCall(h, scriptName(ref), fn, cb, args...);
+    bool ok = v->DispatchMethodCall(h, scriptName(ref), fn, cb, args...);
+    if (!ok) {
+        // The call goes to the script object bound to `ref`. The game binds one only to
+        // references whose base carries scripts (settlers do, our ESL stand-ins don't),
+        // and without one the VM refuses every call (two-PC test, Dec 14: 256 refusals
+        // on the ESL stand-in, so it never walked). Bind one ourselves and try again.
+        // Only after a refusal, so references the game already bound are left alone.
+        if (ensureBound(ref, isActor(ref) ? RE::BSScript::kActor : RE::BSScript::kObjectReference)) {
+            LOG_D(Papyrus, "step: bound a script object to {:08X}; retrying {}", ref->GetFormID(), fn);
+            ok = v->DispatchMethodCall(h, scriptName(ref), fn, cb, args...);
+        }
+    }
     LOG_T(Papyrus, "{} on {:08X} ({} args{}): {}", fn, ref->GetFormID(), sizeof...(Args), cb ? ", callback" : "",
           ok ? "queued" : "REFUSED");
     if (!ok) LOG_W(Papyrus, "the Papyrus VM refused {} on {:08X}", fn, ref->GetFormID());
@@ -625,6 +636,12 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
     if (mode == MoveMode::Follow) {
         // The game keeps the stand-in at an offset from *our* character, walking or running
         // there with its own locomotion. We re-aim that offset several times a second.
+        if (p.followRefused && ++p.followRetry < 5 * kTickRate) {
+            actor->SetPosition(RE::NiPoint3(s.pos.x, s.pos.y, std::abs(s.pos.z - cur.z) > kHeightSlack ? s.pos.z : cur.z),
+                               true);
+            actor->SetHeading(s.yaw);
+            return;
+        }
         auto* me = RE::PlayerCharacter::GetSingleton();
         if (!me || ++p.followTicks < 6) return;
         p.followTicks = 0;
@@ -662,7 +679,19 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
         }
         // Actor.KeepOffsetFromActor(Actor arTarget, float afOffsetX, afOffsetY, afOffsetZ,
         //   afOffsetAngleX, afOffsetAngleY, afOffsetAngleZ, afCatchUpRadius, afFollowRadius)
-        fire(actor, "KeepOffsetFromActor", static_cast<RE::Actor*>(me), ox2, oy2, 0.0f, 0.0f, 0.0f, angle, catchUp, 15.0f);
+        if (!fire(actor, "KeepOffsetFromActor", static_cast<RE::Actor*>(me), ox2, oy2, 0.0f, 0.0f, 0.0f, angle, catchUp,
+                  15.0f)) {
+            if (!p.followRefused)
+                LOG_W(Move, "avatar {}'s stand-in can't walk (Papyrus refused KeepOffsetFromActor); placing it exactly "
+                            "until that works",
+                      s.id);
+            p.followRefused = true;
+            p.followRetry = 0;
+            p.following = false;
+            return;
+        }
+        if (p.followRefused) LOG_I(Move, "avatar {}'s stand-in walks again", s.id);
+        p.followRefused = false;
         p.following = true;
         return;
     }

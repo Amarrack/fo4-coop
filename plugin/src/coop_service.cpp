@@ -43,6 +43,7 @@ struct CoopService::Impl {
     // Game-thread only.
     std::vector<std::uint8_t>      lastLookBytes, lastGearBytes;
     std::optional<ActorState>      lastLocal;
+    Tick                           nextSelfLog = 0;  // game thread
     std::vector<RE::BSFixedString> animFloats, animBools;  // names from the INI
     bool                           animLogged = false;
 
@@ -256,6 +257,14 @@ void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
         if (lastLocal && (lastLocal->flags & ActorFlags::kWeaponDrawn) != (s.flags & ActorFlags::kWeaponDrawn))
             LOG_D(Anim, "we {} our weapon", (s.flags & ActorFlags::kWeaponDrawn) ? "drew" : "put away");
         if (s.flags & ActorFlags::kTeleported) LOG_D(Move, "we moved far in one step (load door, fast travel?)");
+        // What we send, every 5 s, so the other side's log can be checked against it.
+        if (tick >= nextSelfLog) {
+            nextSelfLog = tick + 5 * kTickRate;
+            LOG_D(Move, "we are at ({:.0f}, {:.0f}, {:.0f}) heading {:.2f}, speed {:.0f}, loco {}, flags {:02X}, "
+                        "graph Speed {:.0f}, cell {:08X} (avatar {}, tick {})",
+                  s.pos.x, s.pos.y, s.pos.z, s.yaw, std::hypot(s.vel.x, s.vel.y), s.locomotion, s.flags,
+                  s.animCount > 0 ? s.anim[0] : -1.f, player->parentCell->GetFormID(), avatar, tick);
+        }
         lastLocal = s;
 
         // Look and gear: checked every half second and second, sent only when changed.

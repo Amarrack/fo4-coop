@@ -66,6 +66,10 @@ private:
         int  markerTicks = 0;
         int  followTicks = 1000;
         bool following = false;
+        // Papyrus refused KeepOffsetFromActor: place the stand-in exactly instead, so it
+        // still keeps up with its player (it slides rather than walks). Retried every 5 s.
+        bool followRefused = false;
+        int  followRetry = 0;
         bool loggedMove = false;
         RE::NiPoint3 markerPos{};
         bool checked3D = false;
