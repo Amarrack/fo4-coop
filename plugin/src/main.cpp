@@ -6,6 +6,7 @@
 #include "coop_service.h"
 #include "diag.h"
 #include "crash_log.h"
+#include "intro_skip.h"
 #include "main_thread.h"
 #include "overlay.h"
 #include "settings.h"
@@ -49,6 +50,8 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::diag::writeLoadOrder();
             auto settings = wp::plugin::loadSettings(kIniPath);
             wp::plugin::crash_log::setDumpMode(settings.crashDump);
+            wp::plugin::intro_skip::configure(settings);
+            wp::plugin::intro_skip::install();
             wp::plugin::crash_log::install();
             // Use the Steam name unless the INI sets one.
             const auto& steamInfo = wp::plugin::steam::probe();
@@ -71,6 +74,7 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
         }
         case F4SE::MessagingInterface::kPostLoadGame:
         case F4SE::MessagingInterface::kNewGame: {
+            if (msg->type == F4SE::MessagingInterface::kNewGame) wp::plugin::intro_skip::onNewGame();
             // The Co-op window (F6) starts sessions. mode = host/join in the INI still
             // auto-starts one on load, for the test bot.
             wp::plugin::crash_log::install();  // again, in case something replaced it
