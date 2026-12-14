@@ -106,6 +106,13 @@ private:
         int  weaponWant = -1;            // last wanted drawn state (-1 = none yet)
         int  weaponTries = 0;            // draw/put-away tries since it changed
         bool weaponChecked = true;       // result of the last try logged
+        int  weaponHold = 0;             // ticks to leave the weapon alone after its player's own draw event
+        int  sprintOn = -1;              // sprint state last given to the game for it (-1 = none yet)
+        int  sprintHold = 0;             // ticks to leave sprint alone after its player's own sprint event
+        int  gait = -1;                  // gait its animation was last told: 0 standing, 1 walk, 2 run, 3 sprint
+        int  gaitWant = -1;              // gait its player reports, and for how many ticks
+        int  gaitTicks = 0;
+        int  gaitLogs = 0;
         int  readyTicks = 0;             // ticks since the body (3D) loaded; gear waits for it
         int  jobGap = 0;                 // ticks to wait before the next Papyrus call
         Vec3 lastTarget{};       // last position its player reported (for jump logging)
@@ -126,6 +133,8 @@ private:
     void move(RE::Actor* actor, Puppet& p, const ActorState& s);
     void trackDrift(RE::Actor* actor, Puppet& p, const ActorState& s);
     void animate(RE::Actor* actor, Puppet& p, const ActorState& s);
+    void applyGait(RE::Actor* actor, Puppet& p, NetId id, int gait);
+    void setSprint(RE::Actor* actor, Puppet& p, NetId id, bool on, const char* why);
     void applyGear(Puppet& p, RE::Actor* actor, const Equipment& gear);
     void pumpJobs(NetId id, Puppet& p);
 
@@ -137,6 +146,11 @@ private:
     bool slideAiOff_ = true;
     RE::BSFixedString animMoveStart_, animMoveStop_;
     bool weaponDrawNative_ = true;
+    bool actionReplay_ = true;           // INI action_replay: sprint, draw, attack ... as game actions
+    std::vector<RE::BSFixedString> gaitVars_;        // INI gait_vars
+    int gaitValues_[3] = {0, 1, 1};                  // INI gait_values: walk, run, sprint
+    RE::BSFixedString gaitMovingVar_;                // INI gait_moving_var
+    std::vector<RE::BSFixedString> gaitWalkEvents_, gaitRunEvents_;  // INI gait_walk_events / gait_run_events
     bool customBase_ = true;
     bool standinPlugin_ = false;
     bool warnedNoPlugin_ = false;

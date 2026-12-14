@@ -34,6 +34,14 @@ void drive(RE::Actor* actor, const ActorState& s);
 void release(RE::Actor* actor);
 void releaseAll();
 
+// Values we decide on this side instead of copying them from the player (the gait a
+// stand-in's own animation should use). Written before each graph update like the rest.
+struct Local {
+    RE::BSFixedString name;
+    std::int32_t      value = 0;
+};
+void setLocals(RE::Actor* actor, std::vector<Local> locals);
+
 struct Stats {
     bool          hooked = false;
     std::uint64_t preUpdates = 0;   // times the game asked to update this stand-in's graph

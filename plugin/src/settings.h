@@ -19,22 +19,25 @@ struct Settings {
     bool                     animSync = true;
     // Graph variables copied from each player to their stand-in. "int:Name" is an int.
     // Names the game's graph lacks are logged as MISSING and do nothing. At most 48 and 32.
-    std::vector<std::string> animFloats = {
-        "Speed", "Direction", "TurnDelta", "SpeedSmoothed", "TurnDeltaSmoothed", "Pitch", "SampledSpeed",
-        "speedDamped", "fSpeedWalk", "fSpeedRun", "WalkSpeedMult", "JogSpeedMult", "RunSpeedMult",
-        "fLocomotionWalkPlaybackSpeed", "fLocomotionJogPlaybackSpeed", "fLocomotionRunPlaybackSpeed",
-        "fLocomotionSneakWalkPlaybackSpeed", "fLocomotionSneakRunPlaybackSpeed", "AimHeadingCurrent",
-        "AimPitchCurrent", "int:iState", "int:iIsPlayer", "int:iSyncIdleLocomotion", "int:iSyncSprintState",
-        "int:iSyncTurnState", "int:iSyncWalkRun", "int:iSyncSneakWalkRun", "int:iSyncLocomotionSpeed",
-        "int:iLocomotionSpeedState", "int:iSyncRunDirection", "int:iSyncDirection", "int:iSyncForwardBackward",
-        "int:iSyncJumpState", "int:iSyncReadyAlertRelaxed", "int:iSyncGunDown", "int:iSyncSightedState",
-        "int:iSyncFireState", "int:iSyncShuffleState", "int:iAttackState", "int:iMeleeState", "int:iIsInSneak",
-        "int:iRifleDrawnStateID", "int:iWeaponChargeMode", "int:RifleDrawnCurrentState",
-        "int:CurrentJumpState"};
-    std::vector<std::string> animBools = {
-        "IsPlayer", "IsNPC", "TEMPIsPlayer", "IsSprinting", "isJumping", "bInJumpState", "IsSneaking",
-        "bIsSneaking", "isAttacking", "IsBlocking", "isReloading", "IsAttackReady", "isAttackNotReady",
-        "bAimActive", "bEquipOk", "bShouldBeDrawn", "bIsSynced", "isFiring", "bIsThrowing"};
+    // Only movement and aim: a player's and an NPC's animation don't share their inner
+    // state values (retest 9: copying those made things worse), so everything else goes
+    // through game actions and the gait settings below.
+    std::vector<std::string> animFloats = {"Speed", "Direction", "TurnDelta", "SpeedSmoothed", "TurnDeltaSmoothed",
+                                           "Pitch"};
+    std::vector<std::string> animBools;
+    // Sprint, draw, put away, attack, block and reload are given to the game as actions
+    // on the stand-in (what a key press becomes); the game picks the animation.
+    bool                     actionReplay = true;
+    // Record of the animation events and states of stand-ins and of real human NPCs.
+    bool                     animSpy = true;
+    // The gait told to a stand-in's own animation: these whole-number values are set to
+    // gaitValues (walk, run, sprint) while it moves, gaitMovingVar to 1 moving / 0
+    // standing, and the events are tried in order when it changes between walk and run.
+    std::vector<std::string> gaitVars = {"iSyncLocomotionSpeed", "iLocomotionSpeedState"};
+    std::vector<int>         gaitValues = {0, 1, 1};
+    std::string              gaitMovingVar = "iSyncIdleLocomotion";
+    std::vector<std::string> gaitWalkEvents = {"walkStart", "Walk"};
+    std::vector<std::string> gaitRunEvents = {"runStart", "Run", "Jog"};
     // One-off animations: the events our player's graph accepts are replayed on the
     // stand-ins elsewhere. animEventSkip: names never sent.
     bool                     animEvents = true;
@@ -47,8 +50,8 @@ struct Settings {
     std::string              animMoveStart = "moveStart";
     std::string              animMoveStop = "moveStop";  // false: EnableAI(false) on stand-ins (teleport mode only)
     std::string              moveMode = "exact";    // exact (teleport, follow) | path
-    // How a stand-in draws and puts away its weapon or fists: native (the actor's own
-    // draw function) or papyrus (the DrawWeapon script call, which retest 8 saw ignored).
+    // Only when action_replay is off: how a stand-in draws and puts away its weapon or
+    // fists: native (the actor's own draw function) or papyrus (the DrawWeapon script call).
     std::string              weaponDraw = "native";
     std::string              spawnMethod = "papyrus";  // papyrus (PlaceActorAtMe) | engine
     bool                     puppetCustomBase = false;  // experimental: own NPC-free base per stand-in
@@ -70,7 +73,7 @@ struct Settings {
     std::vector<std::string> lookParts = {"all"};
     bool                     syncGear = true;     // equipped armor, clothes and weapons
     bool                     syncMods = false;    // experimental: and the mods attached to them
-    bool                     syncWeapons = false; // experimental: weapons too (armor and clothes only when off)
+    bool                     syncWeapons = true;  // weapons too (armor and clothes only when off)
     // For narrowing down a gear crash: form ids never to put on a stand-in, and
     // how many items to put on at most (0 = no limit).
     std::vector<std::uint32_t> gearSkip;

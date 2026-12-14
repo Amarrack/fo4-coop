@@ -1,5 +1,6 @@
 #include "coop_service.h"
 #include "anim_events.h"
+#include "anim_spy.h"
 
 #include <algorithm>
 #include <atomic>
@@ -277,6 +278,12 @@ void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
         }
         const float speed = std::sqrt(s.vel.x * s.vel.x + s.vel.y * s.vel.y);
         s.locomotion = speed < 15.f ? 0 : speed < 160.f ? 1 : speed < 420.f ? 2 : 3;
+        // Sprinting from the game's own flag when our animation has it (speed alone
+        // also says "sprint" for a fast fall or a power armor run).
+        static const RE::BSFixedString kIsSprinting("IsSprinting");
+        if (bool sprinting = false; player->GetGraphVariableImplBool(kIsSprinting, sprinting) && s.locomotion > 0)
+            s.locomotion = sprinting ? 3 : (s.locomotion > 2 ? 2 : s.locomotion);
+        anim_spy::setPlayerRace(player->race);
 
         if (player->IsSneaking()) s.flags |= ActorFlags::kSneaking;
         if (player->GetWeaponMagicDrawn()) s.flags |= ActorFlags::kWeaponDrawn;
@@ -317,10 +324,11 @@ void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
             const auto* ui = RE::UI::GetSingleton();
             LOG_D(Move, "we are at ({:.0f}, {:.0f}, {:.0f}) heading {:.2f}, speed {:.0f}, loco {}, flags {:02X}, "
                         "graph Speed {:.0f}, cell {:08X}, 3D at {}({:.0f}, {:.0f}, {:.0f}), menu mode {} "
-                        "(avatar {}, tick {})",
+                        "(avatar {}, tick {}); our state: {}",
                   s.pos.x, s.pos.y, s.pos.z, s.yaw, std::hypot(s.vel.x, s.vel.y), s.locomotion, s.flags,
                   s.animCount > 0 ? s.anim[0] : -1.f, player->parentCell->GetFormID(), root ? "" : "(no 3D) ",
-                  world.x, world.y, world.z, ui ? static_cast<long long>(ui->menuMode) : -1LL, avatar, tick);
+                  world.x, world.y, world.z, ui ? static_cast<long long>(ui->menuMode) : -1LL, avatar, tick,
+                  anim_spy::actorState(player));
         }
         lastLocal = s;
 

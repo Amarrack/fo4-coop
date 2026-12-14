@@ -11,6 +11,7 @@
 #include <string>
 #include <utility>
 
+#include "anim_spy.h"
 #include "diag.h"
 #include "rtti_peek.h"
 
@@ -22,6 +23,7 @@ namespace {
 using Holder = RE::IAnimationGraphManagerHolder;
 using GraphMgr = RE::BSTSmartPointer<RE::BSAnimationGraphManager>;
 
+constexpr std::size_t kNotify = 0x01;      // NotifyAnimationGraphImpl
 constexpr std::size_t kPreUpdate = 0x16;   // PreUpdateAnimationGraphManager
 constexpr std::size_t kPostUpdate = 0x17;  // PostUpdateAnimationGraphManager
 constexpr std::size_t kSlots = 8;
@@ -54,6 +56,7 @@ struct Slot {
     std::uint32_t afterBoolFound = 0;
     bool          haveAfter = false;
     Values                     values;           // under g_mtx
+    std::vector<Local>         locals;           // under g_mtx
     std::atomic<std::uint64_t> preUpdates{0};
     std::atomic<float>         wrote{0}, readBack{0};
     std::atomic<bool>          readOk{false};
@@ -77,6 +80,19 @@ Slot* find(const Holder* h) {
     return nullptr;
 }
 
+// Every animation event sent to an actor that isn't the player (the player has its own
+// table) passes here. Nothing is changed: the event and the graph's answer are recorded
+// for stand-ins and for real human NPCs (anim_spy).
+using notify_t = bool (*)(Holder*, const RE::BSFixedString&);
+std::atomic<notify_t> g_origNotify{nullptr};
+
+bool notifyThunk(Holder* self, const RE::BSFixedString& event) {
+    const auto orig = g_origNotify.load();
+    const bool taken = orig ? orig(self, event) : false;
+    anim_spy::onActorEvent(self, event, taken, find(self) != nullptr);
+    return taken;
+}
+
 void preThunk(const Holder* self, const GraphMgr& mgr) {
     if (const auto orig = g_origPre.load()) orig(self, mgr);
     Slot* slot = find(self);
@@ -86,14 +102,17 @@ void preThunk(const Holder* self, const GraphMgr& mgr) {
     Values v;
     std::vector<Var> floats;
     std::vector<RE::BSFixedString> bools;
+    std::vector<Local> locals;
     {
         std::scoped_lock lock(g_mtx);
         if (slot->holder.load() != self) return;
         v = slot->values;
         floats = g_floats;
         bools = g_bools;
+        locals = slot->locals;
     }
     auto* holder = const_cast<Holder*>(self);
+    for (const auto& l : locals) holder->SetGraphVariableInt(l.name, l.value);
     const auto n = std::min<std::size_t>(static_cast<std::size_t>(v.count), floats.size());
     for (std::size_t i = 0; i < n; ++i) {
         if (floats[i].isInt) holder->SetGraphVariableInt(floats[i].name, static_cast<int>(std::lround(v.floats[i])));
@@ -146,6 +165,7 @@ void compareAfterUpdate(Slot& slot, const Holder* self) {
 void postThunk(const Holder* self, const GraphMgr& mgr) {
     if (const auto orig = g_origPost.load()) orig(self, mgr);
     Slot* slot = find(self);
+    anim_spy::sample(self, slot != nullptr);
     if (!slot) return;
     const auto update = slot->postUpdates.fetch_add(1, std::memory_order_relaxed) + 1;
     if (update % 30 == 0) compareAfterUpdate(*slot, self);
@@ -524,6 +544,14 @@ bool hook(const Holder* holder) {
         return false;
     }
     g_hookedVtable = address;
+    // The event recorder shares this table. The original must be the game's own.
+    if (const auto was = reinterpret_cast<std::uintptr_t>(vtbl[kNotify]); rtti::inGameImage(was)) {
+        g_origNotify = reinterpret_cast<notify_t>(vtbl[kNotify]);
+        const auto notify = reinterpret_cast<std::uintptr_t>(&notifyThunk);
+        if (REL::WriteSafe(reinterpret_cast<std::uintptr_t>(&vtbl[kNotify]), &notify, sizeof(notify)))
+            LOG_I(Anim, "animation event recorder on (notify was +{:X})", was - base);
+        else LOG_W(Anim, "could not install the animation event recorder");
+    }
     LOG_I(Anim, "animation drive hooked (pre-update was +{:X}, post-update +{:X})",
           reinterpret_cast<std::uintptr_t>(g_origPre.load()) - base, reinterpret_cast<std::uintptr_t>(g_origPost.load()) - base);
     return true;
@@ -558,6 +586,7 @@ void drive(RE::Actor* actor, const ActorState& s) {
         for (auto& candidate : g_slots)
             if (!candidate.holder.load()) {
                 candidate.values = {};
+                candidate.locals.clear();
                 candidate.preUpdates = 0;
                 candidate.readOk = false;
                 candidate.channelWrites = 0;
@@ -581,6 +610,12 @@ void drive(RE::Actor* actor, const ActorState& s) {
     slot->values.count = std::min<int>(s.animCount, kMaxAnimFloats);
     slot->values.floats = s.anim;
     slot->values.bools = s.animBools;
+}
+
+void setLocals(RE::Actor* actor, std::vector<Local> locals) {
+    if (!actor) return;
+    std::scoped_lock lock(g_mtx);
+    if (Slot* slot = find(static_cast<const Holder*>(actor))) slot->locals = std::move(locals);
 }
 
 void release(RE::Actor* actor) {

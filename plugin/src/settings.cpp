@@ -71,6 +71,21 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "anim_move_stop") s.animMoveStop = val;
         else if (key == "move_mode") s.moveMode = val;
         else if (key == "weapon_draw") s.weaponDraw = val;
+        else if (key == "action_replay") s.actionReplay = toBool(val);
+        else if (key == "anim_spy") s.animSpy = toBool(val);
+        else if (key == "gait_vars") s.gaitVars = splitList(val);
+        else if (key == "gait_moving_var") s.gaitMovingVar = val;
+        else if (key == "gait_walk_events") s.gaitWalkEvents = splitList(val);
+        else if (key == "gait_run_events") s.gaitRunEvents = splitList(val);
+        else if (key == "gait_values") {
+            s.gaitValues.clear();
+            for (const auto& n : splitList(val)) {
+                try {
+                    s.gaitValues.push_back(std::stoi(n));
+                } catch (...) {
+                }
+            }
+        }
         else if (key == "spawn_method") s.spawnMethod = val;
         else if (key == "puppet_custom_base") s.puppetCustomBase = toBool(val);
         else if (key == "sync_looks") s.syncLooks = toBool(val);

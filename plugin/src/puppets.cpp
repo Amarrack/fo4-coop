@@ -10,8 +10,10 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "actions.h"
 #include "anim_drive.h"
 #include "anim_events.h"
+#include "anim_spy.h"
 #include "looks.h"
 #include "main_thread.h"
 
@@ -340,6 +342,7 @@ void logState(RE::Actor* actor, const ActorState& s, int animWrites, bool follow
           d.readBack, d.readOk ? "read ok" : "not read", s.locomotion, std::hypot(s.vel.x, s.vel.y), eventsPlayed,
           eventsRefused);
     LOG_D(Anim, "anim values avatar {}: {}", s.id, anim_drive::describe(actor));
+    LOG_D(Anim, "stand-in state avatar {}: {}", s.id, anim_spy::actorState(actor));
 }
 
 float dist2d(const RE::NiPoint3& a, const Vec3& b) {
@@ -362,6 +365,17 @@ void Puppets::configure(const Settings& s) {
     animMoveStart_ = s.animMoveStart.c_str();
     animMoveStop_ = s.animMoveStop.c_str();
     weaponDrawNative_ = s.weaponDraw != "papyrus";
+    actionReplay_ = s.actionReplay;
+    anim_spy::setEnabled(s.animSpy);
+    gaitVars_.clear();
+    for (const auto& n : s.gaitVars) gaitVars_.emplace_back(n.c_str());
+    for (std::size_t i = 0; i < 3; ++i)
+        if (i < s.gaitValues.size()) gaitValues_[i] = s.gaitValues[i];
+    gaitMovingVar_ = s.gaitMovingVar.c_str();
+    gaitWalkEvents_.clear();
+    gaitRunEvents_.clear();
+    for (const auto& n : s.gaitWalkEvents) gaitWalkEvents_.emplace_back(n.c_str());
+    for (const auto& n : s.gaitRunEvents) gaitRunEvents_.emplace_back(n.c_str());
     customBase_ = s.puppetCustomBase;
     standinPlugin_ = s.standinPlugin;
     syncLooks_ = s.syncLooks;
@@ -433,7 +447,30 @@ void Puppets::playEvent(NetId avatar, const std::string& name) {
     auto ref = p.handle.get();
     auto* actor = ref ? ref->As<RE::Actor>() : nullptr;
     if (!actor || !actor->Get3D()) return;
-    const bool taken = actor->NotifyAnimationGraphImpl(RE::BSFixedString(name.c_str()));
+    // First as a game action, when the event stands for one (sprint, draw, attack,
+    // reload ...): the game then picks the animation that fits the stand-in's own state
+    // and weapon. Otherwise, or when the game refuses the action, as the plain event.
+    bool taken = false;
+    const char* how = "NOT taken";
+    std::optional<actions::Id> action;
+    if (actionReplay_) action = actions::forEvent(name);
+    if (action) {
+        taken = actions::perform(actor, *action);
+        if (taken) how = "played as a game action";
+        // Sprint and the weapon also arrive as state with every snapshot. The event is
+        // ahead of the snapshots, so the state check stands back for a moment.
+        if (*action == actions::Id::SprintStart || *action == actions::Id::SprintStop) {
+            p.sprintOn = *action == actions::Id::SprintStart ? 1 : 0;
+            p.sprintHold = kTickRate;
+        } else if (*action == actions::Id::Draw || *action == actions::Id::Sheath) {
+            p.weaponHold = 2 * kTickRate;
+        }
+    }
+    if (!taken) {
+        anim_spy::Origin origin("our replay of its player's event");
+        taken = actor->NotifyAnimationGraphImpl(RE::BSFixedString(name.c_str()));
+        if (taken) how = "played as a plain event";
+    }
     if (taken) ++p.eventsPlayed;
     else ++p.eventsRefused;
     // The player's own start/stop of moving arrived as an event: remember it, so the
@@ -446,8 +483,57 @@ void Puppets::playEvent(NetId avatar, const std::string& name) {
     }
     // Each distinct name and outcome once per session, so the log stays readable.
     static std::unordered_set<std::string> logged;
-    if (logged.size() < 400 && logged.insert(name + (taken ? "+" : "-")).second)
-        LOG_I(Anim, "animation event '{}' on avatar {}'s stand-in: {}", name, avatar, taken ? "played" : "NOT taken");
+    if (logged.size() < 400 && logged.insert(name + "|" + how).second)
+        LOG_I(Anim, "animation event '{}' on avatar {}'s stand-in: {}", name, avatar, how);
+}
+
+// Tells the stand-in's own animation which gait to use. An NPC's walk, jog and run are
+// not picked from Speed alone (retest 8: Speed 500, still walking): its animation keeps
+// a gait state, which the game sets when its own AI moves the NPC. A stand-in is moved
+// by us, so we set it. Which names and numbers the game uses is recorded from real NPCs
+// (anim_spy); until that is read, these are the INI's best guesses.
+void Puppets::applyGait(RE::Actor* actor, Puppet& p, NetId id, int gait) {
+    std::vector<anim_drive::Local> locals;
+    if (gait > 0)
+        for (const auto& var : gaitVars_) locals.push_back({var, gaitValues_[std::clamp(gait, 1, 3) - 1]});
+    if (!gaitMovingVar_.empty()) locals.push_back({gaitMovingVar_, gait > 0 ? 1 : 0});
+    anim_drive::setLocals(actor, std::move(locals));
+    std::string tried;
+    // Walk or run changed: also try the gait's events, in order, until one is taken.
+    const int before = p.gait <= 0 ? 0 : (p.gait == 1 ? 1 : 2), now = gait <= 0 ? 0 : (gait == 1 ? 1 : 2);
+    if (now != 0 && now != before) {
+        anim_spy::Origin origin(now == 1 ? "our walk gait" : "our run gait");
+        for (const auto& ev : now == 1 ? gaitWalkEvents_ : gaitRunEvents_) {
+            const bool ok = actor->NotifyAnimationGraphImpl(ev);
+            tried += std::format("{} {}, ", ev.c_str(), ok ? "taken" : "not taken");
+            if (ok) break;
+        }
+    }
+    if (p.gaitLogs < 40) {
+        ++p.gaitLogs;
+        static const char* const kNames[] = {"standing", "walk", "run", "sprint"};
+        LOG_D(Anim, "gait of avatar {}'s stand-in: {} -> {}; events: {}; {}", id, kNames[std::clamp(p.gait, 0, 3)],
+              kNames[std::clamp(gait, 0, 3)], tried.empty() ? "none sent" : tried, anim_spy::actorState(actor));
+    }
+    p.gait = gait;
+}
+
+// Sprint as the game does it: the sprint action, which the game answers with the right
+// animation for what the stand-in holds. The plain event is the fallback.
+void Puppets::setSprint(RE::Actor* actor, Puppet& p, NetId id, bool on, const char* why) {
+    bool ok = actions::perform(actor, on ? actions::Id::SprintStart : actions::Id::SprintStop);
+    const char* how = "game action";
+    if (!ok) {
+        anim_spy::Origin origin("our sprint event");
+        ok = actor->NotifyAnimationGraphImpl(RE::BSFixedString(on ? "sprintStart" : "sprintStop"));
+        how = "plain event";
+    }
+    if (p.gaitLogs < 40) {
+        ++p.gaitLogs;
+        LOG_D(Anim, "sprint {} on avatar {}'s stand-in ({}): {} {}", on ? "start" : "stop", id, why, how,
+              ok ? "accepted" : "REFUSED");
+    }
+    p.sprintOn = on ? 1 : 0;
 }
 
 // Every rendered frame: stand-ins in exact mode are placed where their player is now,
@@ -904,6 +990,22 @@ void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
                 }
                 p.animMoving = moving;
             }
+            // Gait and sprint, once its player has held them for a tenth of a second
+            // (the speed they are read from wobbles around the limits).
+            if (s.locomotion != p.gaitWant) {
+                p.gaitWant = s.locomotion;
+                p.gaitTicks = 0;
+            } else if (p.gaitTicks < 1000) {
+                ++p.gaitTicks;
+            }
+            if (p.sprintHold > 0) --p.sprintHold;
+            if (actor->Get3D() && p.gaitTicks >= 3) {
+                if (p.gaitWant != p.gait) applyGait(actor, p, s.id, p.gaitWant);
+                const int wantSprint = p.gaitWant == 3 ? 1 : 0;
+                if (p.sprintOn < 0 && !wantSprint) p.sprintOn = 0;
+                else if (actionReplay_ && p.sprintHold == 0 && wantSprint != p.sprintOn)
+                    setSprint(actor, p, s.id, wantSprint != 0, "from its player's state");
+            }
         }
         else {
             anim_drive::release(actor);
@@ -930,28 +1032,39 @@ void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
         p.sneakCooldown = kTickRate;
     }
     if (p.weaponCooldown > 0) --p.weaponCooldown;
+    if (p.weaponHold > 0) --p.weaponHold;
     const bool wantDrawn = (s.flags & ActorFlags::kWeaponDrawn) != 0;
     if (static_cast<int>(wantDrawn) != p.weaponWant) {
         p.weaponWant = wantDrawn;
         p.weaponTries = 0;
     }
-    if (wantDrawn != actor->GetWeaponMagicDrawn() && p.weaponCooldown == 0 && p.weaponTries < 6) {
+    if (wantDrawn != actor->GetWeaponMagicDrawn() && p.weaponCooldown == 0 && p.weaponHold == 0 && p.weaponTries < 6 &&
+        actor->Get3D()) {
         ++p.weaponTries;
-        // Retest 8: the DrawWeapon script call ran but the stand-in never drew (an NPC
-        // out of combat puts it away again), so fists and punches never showed. The
-        // actor's own draw function is the default; every third try falls back to the
-        // script call in case the native one is refused.
-        const bool native = weaponDrawNative_ && p.weaponTries % 3 != 0;
-        LOG_D(Anim, "step: {} ({}, try {}) on avatar {}'s stand-in", wantDrawn ? "draw weapon" : "put weapon away",
-              native ? "native" : "script", p.weaponTries, s.id);
-        if (native) actor->DrawWeaponMagicHands(wantDrawn);
-        else fire(actor, wantDrawn ? "DrawWeapon" : "SheatheWeapon");
-        p.weaponCooldown = kTickRate * 3 / 2;
+        // Three ways, in turn: the game's own draw/put-away action (what a key press
+        // becomes), the actor's draw function, and the script call. Retests 8 and 9:
+        // the last two ran but the stand-in never drew. The lines around each try say
+        // what the game answered and what the stand-in's weapon state did.
+        const int method = actionReplay_ ? (p.weaponTries - 1) % 3 : (weaponDrawNative_ && p.weaponTries % 3 != 0 ? 1 : 2);
+        static const char* const kMethods[] = {"game action", "the actor's own draw", "script"};
+        bool accepted = true;
+        if (method == 0) {
+            accepted = actions::perform(actor, wantDrawn ? actions::Id::Draw : actions::Id::Sheath);
+        } else if (method == 1) {
+            anim_spy::Origin origin("our draw call");
+            actor->DrawWeaponMagicHands(wantDrawn);
+        } else {
+            fire(actor, wantDrawn ? "DrawWeapon" : "SheatheWeapon");
+        }
+        LOG_D(Anim, "step: {} ({}, try {}) on avatar {}'s stand-in: {}; right after: {}",
+              wantDrawn ? "draw weapon" : "put weapon away", kMethods[method], p.weaponTries, s.id,
+              method == 0 ? (accepted ? "accepted" : "REFUSED") : "called", anim_spy::actorState(actor));
+        p.weaponCooldown = accepted ? kTickRate * 2 : kTickRate / 2;
         p.weaponChecked = false;
     } else if (!p.weaponChecked && p.weaponCooldown == 0) {
         p.weaponChecked = true;
-        LOG_D(Anim, "avatar {}'s stand-in weapon drawn: {} (its player: {}), after {} tries", s.id,
-              actor->GetWeaponMagicDrawn(), wantDrawn, p.weaponTries);
+        LOG_D(Anim, "avatar {}'s stand-in weapon drawn: {} (its player: {}), after {} tries; {}", s.id,
+              actor->GetWeaponMagicDrawn(), wantDrawn, p.weaponTries, anim_spy::actorState(actor));
     }
 }
 
