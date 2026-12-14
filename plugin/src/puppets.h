@@ -70,6 +70,9 @@ private:
         // still keeps up with its player (it slides rather than walks). Retried every 5 s.
         bool followRefused = false;
         int  followRetry = 0;
+        bool aiOff = false;      // we turned its AI off for sliding
+        int  animMoving = -1;    // last move event sent: -1 none, 0 stop, 1 start
+        int  eventLogs = 0;
         bool loggedMove = false;
         RE::NiPoint3 markerPos{};
         bool checked3D = false;
@@ -117,6 +120,8 @@ private:
     std::atomic<MoveMode> moveMode_ = MoveMode::Follow;
     bool animSync_ = true;
     bool puppetAi_ = true;
+    bool slideAiOff_ = true;
+    RE::BSFixedString animMoveStart_, animMoveStop_;
     bool customBase_ = true;
     bool standinPlugin_ = false;
     bool warnedNoPlugin_ = false;

@@ -19,7 +19,13 @@ struct Settings {
     bool                     animSync = true;
     std::vector<std::string> animFloats = {"Speed", "Direction"};  // at most 6 sent
     std::vector<std::string> animBools;                            // at most 16 sent
-    bool                     puppetAi = true;  // false: EnableAI(false) on stand-ins (teleport mode only)
+    bool                     puppetAi = true;
+    // When a stand-in can't walk on its own (KeepOffsetFromActor refused), it is placed
+    // exactly and animated from the player's data: AI off so nothing overrides Speed,
+    // and these graph events when its player starts and stops moving.
+    bool                     slideAiOff = true;
+    std::string              animMoveStart = "moveStart";
+    std::string              animMoveStop = "moveStop";  // false: EnableAI(false) on stand-ins (teleport mode only)
     std::string              moveMode = "follow";   // follow | path | teleport
     std::string              spawnMethod = "papyrus";  // papyrus (PlaceActorAtMe) | engine
     bool                     puppetCustomBase = false;  // experimental: own NPC-free base per stand-in

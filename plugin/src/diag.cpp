@@ -398,6 +398,10 @@ fs::path saveReportBundle(std::string& error) {
     for (const auto& p : newest(g_folder, "crash-", ".dmp", 2)) addFile(p, "crash/" + p.filename().string());
     addFile(f4seFolder / "f4se.log", "logs/f4se.log");
     addFile(f4seFolder / "f4se_loader.log", "logs/f4se_loader.log");
+    // The game's own script log says why it refuses a Papyrus call (bEnableLogging=1).
+    for (int i = 0; i < 3; ++i)
+        addFile(gameIniFolder() / "Logs" / "Script" / std::format("Papyrus.{}.log", i),
+                std::format("logs/Papyrus.{}.log", i));
     addFile("Data/F4SE/Plugins/WastelandParty.ini", "ini/WastelandParty.ini");
     addFile(g_folder / "user.ini", "ini/user.ini");
     addFile(gameIniFolder() / "Fallout4Custom.ini", "ini/Fallout4Custom.ini");

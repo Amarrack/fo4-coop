@@ -334,6 +334,9 @@ void Puppets::configure(const Settings& s) {
     baseForm_ = s.puppetBase;
     animSync_ = s.animSync;
     puppetAi_ = s.puppetAi;
+    slideAiOff_ = s.slideAiOff;
+    animMoveStart_ = s.animMoveStart.c_str();
+    animMoveStop_ = s.animMoveStop.c_str();
     customBase_ = s.puppetCustomBase;
     standinPlugin_ = s.standinPlugin;
     syncLooks_ = s.syncLooks;
@@ -736,16 +739,35 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
         // Actor.KeepOffsetFromActor(Actor arTarget, float afOffsetX, afOffsetY, afOffsetZ,
         //   afOffsetAngleX, afOffsetAngleY, afOffsetAngleZ, afCatchUpRadius, afFollowRadius)
         if (!keepOffsetFromActor(actor, me, ox2, oy2, angle, catchUp, 15.0f)) {
-            if (!p.followRefused)
+            if (!p.followRefused) {
                 LOG_W(Move, "avatar {}'s stand-in can't walk (Papyrus refused KeepOffsetFromActor); placing it exactly "
-                            "until that works",
+                            "and animating it from its player's data until that works",
                       s.id);
+                // Narrow down the refusal: a call with a float argument, and one with an
+                // object argument (the logs show calls with neither go through).
+                static bool probed = false;
+                if (!probed) {
+                    probed = true;
+                    const bool f = fire(actor, "SetAlpha", 1.0f, false);
+                    const bool o = fire(actor, "SetLookAt", static_cast<RE::TESObjectREFR*>(me), false);
+                    if (o) fire(actor, "ClearLookAt");
+                    LOG_I(Papyrus, "probe on {:08X}: SetAlpha(float) {}, SetLookAt(object) {}", actor->GetFormID(),
+                          f ? "accepted" : "REFUSED", o ? "accepted" : "REFUSED");
+                }
+                // With its AI running, the game resets Speed every frame on a stand-in
+                // that isn't walking by itself (retest 3), so the copied values never show.
+                if (slideAiOff_ && !p.aiOff) {
+                    p.aiOff = fire(actor, "EnableAI", false, false);
+                    LOG_I(Anim, "avatar {}'s stand-in: AI {} for sliding", s.id, p.aiOff ? "off" : "could NOT be turned off");
+                }
+            }
             p.followRefused = true;
             p.followRetry = 0;
             p.following = false;
             return;
         }
         if (p.followRefused) LOG_I(Move, "avatar {}'s stand-in walks again", s.id);
+        if (p.aiOff && fire(actor, "EnableAI", true, false)) p.aiOff = false;
         p.followRefused = false;
         p.following = true;
         return;
@@ -806,6 +828,18 @@ void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
             const auto floats = std::min<std::size_t>(s.animCount, animFloats_.size());
             for (std::size_t i = 0; i < floats; ++i) actor->SetGraphVariableFloat(animFloats_[i], s.anim[i]);
             p.animWrites += static_cast<int>(floats);
+            // The walk cycle starts and stops on graph events, not on Speed alone.
+            const int moving = s.locomotion > 0 ? 1 : 0;
+            if (moving != p.animMoving && actor->Get3D()) {
+                const auto& ev = moving ? animMoveStart_ : animMoveStop_;
+                const bool ok = !ev.empty() && actor->NotifyAnimationGraphImpl(ev);
+                if (p.eventLogs < 20) {
+                    ++p.eventLogs;
+                    LOG_D(Anim, "step: graph event {} on avatar {}'s stand-in: {}", ev.c_str(), s.id,
+                          ok ? "taken" : "not taken");
+                }
+                p.animMoving = moving;
+            }
         }
         for (std::size_t i = 0; i < animBools_.size(); ++i)
             actor->SetGraphVariableBool(animBools_[i], (s.animBools >> i) & 1u);
