@@ -11,7 +11,7 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 4;
+inline constexpr std::uint16_t kProtocolVersion = 5;
 
 enum class MsgType : std::uint8_t {
     Hello = 1,
@@ -30,6 +30,7 @@ enum class MsgType : std::uint8_t {
     Equipment,
     Ping,
     Pong,
+    AnimEvent,
 };
 
 enum class RejectReason : std::uint8_t {
@@ -135,6 +136,15 @@ struct Chat {
     std::string text;
 };
 
+// A one-off animation event an actor's owner saw on its own machine (jump, attack,
+// weapon draw, reload ...), replayed on that actor's stand-in everywhere else.
+// Reliable and ordered: a lost "attack start" would leave the stand-in out of step.
+inline constexpr std::size_t kMaxAnimEventName = 64;
+struct AnimEvent {
+    NetId       actor = kInvalidNetId;
+    std::string name;
+};
+
 // A player's look from character creation, applied to their stand-in on other PCs.
 // Forms are FormIDs, valid because the handshake requires matching load orders.
 inline constexpr std::size_t kMaxHeadParts = 24;
@@ -181,7 +191,7 @@ struct Equipment {
 
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat,
                              ActorSnapshot, OwnershipChange, InteractRequest, InteractResult,
-                             HitEvent, Chat, Appearance, Equipment, Ping, Pong>;
+                             HitEvent, Chat, Appearance, Equipment, Ping, Pong, AnimEvent>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

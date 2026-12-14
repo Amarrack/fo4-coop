@@ -145,6 +145,9 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         log(LogLevel::Debug, std::format("guest: hit {} -> {} ({:.1f} damage) for us to apply", hit->attacker,
                                          hit->target, hit->damage));
         if (cb_.onHit) cb_.onHit(*hit);
+    } else if (auto* ev = std::get_if<AnimEvent>(&*msg)) {
+        if (registry_.isOwner(ev->actor, id_)) return;  // ours: we already played it
+        if (cb_.onAnimEvent) cb_.onAnimEvent(*ev);
     } else if (auto* c = std::get_if<Chat>(&*msg)) {
         if (cb_.onChat) cb_.onChat(*c);
     } else if (auto* look = std::get_if<Appearance>(&*msg)) {
@@ -175,6 +178,12 @@ std::uint16_t ClientSession::requestInteract(InteractRequest req) {
 
 void ClientSession::sendHit(const HitEvent& hit) { send(hit); }
 void ClientSession::sendChat(const std::string& text) { send(Chat{id_, text}); }
+
+bool ClientSession::sendAnimEvent(NetId actor, const std::string& name) {
+    if (state_ != State::InSession || name.empty() || !registry_.isOwner(actor, id_)) return false;
+    send(AnimEvent{actor, name});
+    return true;
+}
 
 bool ClientSession::publishAppearance(Appearance a) {
     if (state_ != State::InSession) return false;

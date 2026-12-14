@@ -151,6 +151,11 @@ struct Encoder {
         w.writeU8(m.from);
         w.writeString(m.text.substr(0, kMaxChat));
     }
+    void operator()(const AnimEvent& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::AnimEvent));
+        w.writeU32(m.actor);
+        w.writeString(m.name.substr(0, kMaxAnimEventName));
+    }
     void operator()(const Appearance& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::Appearance));
         w.writeU32(m.avatar);
@@ -304,6 +309,14 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.from = r.readU8();
             m.text = r.readString();
             if (m.text.size() > kMaxChat) m.text.resize(kMaxChat);
+            out = m;
+            break;
+        }
+        case MsgType::AnimEvent: {
+            AnimEvent m;
+            m.actor = r.readU32();
+            m.name = r.readString();
+            if (m.name.empty() || m.name.size() > kMaxAnimEventName) return std::nullopt;
             out = m;
             break;
         }

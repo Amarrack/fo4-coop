@@ -343,3 +343,67 @@ TEST_CASE("a host takes guests from two transports at once (Steam and direct IP)
     CHECK(host.players().size() == 2);
     CHECK(b.state() == ClientSession::State::InSession);
 }
+
+TEST_CASE("animation events reach everyone except their sender, in order") {
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    std::vector<std::string> hostSaw, aSaw, bSaw;
+    SessionCallbacks hostCb;
+    hostCb.onAnimEvent = [&](const AnimEvent& e) { hostSaw.push_back(e.name); };
+    HostSession host{*hostNet, cfg("Host"), hostCb};
+    REQUIRE(host.start(27015));
+
+    auto aNet = makeLoopbackTransport(hub);
+    auto bNet = makeLoopbackTransport(hub);
+    SessionCallbacks aCb, bCb;
+    aCb.onAnimEvent = [&](const AnimEvent& e) { aSaw.push_back(e.name); };
+    bCb.onAnimEvent = [&](const AnimEvent& e) { bSaw.push_back(e.name); };
+    ClientSession a{*aNet, cfg("A"), aCb};
+    ClientSession b{*bNet, cfg("B"), bCb};
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+        }
+    };
+    a.join("host");
+    pump();
+    b.join("host");
+    pump();
+
+    // A guest's own avatar: the host and the other guest replay it, the sender doesn't.
+    CHECK(a.sendAnimEvent(a.avatar(), "JumpStart"));
+    CHECK(a.sendAnimEvent(a.avatar(), "JumpLand"));
+    pump();
+    CHECK(hostSaw == std::vector<std::string>{"JumpStart", "JumpLand"});
+    CHECK(bSaw == std::vector<std::string>{"JumpStart", "JumpLand"});
+    CHECK(aSaw.empty());
+
+    // The host's own avatar reaches both guests.
+    CHECK(host.sendAnimEvent(host.avatar(), "weaponDraw"));
+    pump();
+    CHECK(aSaw == std::vector<std::string>{"weaponDraw"});
+    CHECK(bSaw.size() == 3);
+
+    // Nobody animates an actor they don't own, and empty names go nowhere.
+    CHECK_FALSE(a.sendAnimEvent(b.avatar(), "attackStart"));
+    CHECK_FALSE(host.sendAnimEvent(a.avatar(), "attackStart"));
+    CHECK_FALSE(a.sendAnimEvent(a.avatar(), ""));
+    auto raw = makeLoopbackTransport(hub);
+    ConnId c = raw->connect("host");
+    raw->send(c, encode(Hello{kProtocolVersion, "1.11.240", "0.1.0", 7, "Cheater"}), Channel::Reliable);
+    pump();
+    raw->send(c, encode(AnimEvent{b.avatar(), "attackStart"}), Channel::Reliable);
+    pump();
+    CHECK(hostSaw.size() == 2);
+    CHECK(aSaw.size() == 1);
+
+    // Round trip, and an over-long name is cut on the way out.
+    const auto msg = decode(encode(AnimEvent{7, std::string(100, 'x')}));
+    REQUIRE(msg);
+    CHECK(std::get<AnimEvent>(*msg).name.size() == kMaxAnimEventName);
+    CHECK(isReliable(AnimEvent{1, "x"}));
+}

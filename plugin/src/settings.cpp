@@ -63,6 +63,8 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "anim_sync") s.animSync = toBool(val);
         else if (key == "anim_floats") s.animFloats = splitList(val);
         else if (key == "anim_bools") s.animBools = splitList(val);
+        else if (key == "anim_events") s.animEvents = toBool(val);
+        else if (key == "anim_event_skip") s.animEventSkip = splitList(val);
         else if (key == "puppet_ai") s.puppetAi = toBool(val);
         else if (key == "slide_ai_off") s.slideAiOff = toBool(val);
         else if (key == "anim_move_start") s.animMoveStart = val;

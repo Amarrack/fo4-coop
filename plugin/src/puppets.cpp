@@ -11,6 +11,7 @@
 #include <unordered_set>
 
 #include "anim_drive.h"
+#include "anim_events.h"
 #include "looks.h"
 #include "main_thread.h"
 
@@ -313,7 +314,8 @@ void walk3D(RE::NiAVObject* obj, Tree3D& t, int depth) {
 }
 
 // What the stand-in is doing, for tracking down poses we didn't ask for (sitting, kneeling).
-void logState(RE::Actor* actor, const ActorState& s, int animWrites, bool following) {
+void logState(RE::Actor* actor, const ActorState& s, int animWrites, bool following, int eventsPlayed,
+              int eventsRefused) {
     static const RE::BSFixedString kSpeed{"Speed"}, kDirection{"Direction"};
     float speed = -1.f, direction = -1.f;
     actor->GetGraphVariableImplFloat(kSpeed, speed);
@@ -331,10 +333,12 @@ void logState(RE::Actor* actor, const ActorState& s, int animWrites, bool follow
           actor->GetWeaponMagicDrawn(), (s.flags & ActorFlags::kWeaponDrawn) != 0, s.health, speed, direction,
           animWrites, actor->Get3D() != nullptr, actor->IsDisabled(), following);
     const auto d = anim_drive::stats(actor);
-    LOG_D(Anim, "anim drive avatar {}: hooked {}, {} graph updates, first value sent {:.1f}, wrote {:.1f}, graph has {:.1f} "
-                "after its update ({}), player loco {}, speed {:.0f}",
-          s.id, d.hooked, d.preUpdates, s.animCount > 0 ? s.anim[0] : 0.f, d.wrote, d.readBack,
-          d.readOk ? "read ok" : "not read", s.locomotion, std::hypot(s.vel.x, s.vel.y));
+    LOG_D(Anim, "anim drive avatar {}: hooked {}, {} graph updates, {} channels of its own found, {} channel values "
+                "replaced, first value sent {:.1f}, wrote {:.1f}, graph has {:.1f} after its update ({}), player loco {}, "
+                "speed {:.0f}, events played {} / refused {}",
+          s.id, d.hooked, d.preUpdates, d.channels, d.channelWrites, s.animCount > 0 ? s.anim[0] : 0.f, d.wrote,
+          d.readBack, d.readOk ? "read ok" : "not read", s.locomotion, std::hypot(s.vel.x, s.vel.y), eventsPlayed,
+          eventsRefused);
 }
 
 float dist2d(const RE::NiPoint3& a, const Vec3& b) {
@@ -412,11 +416,36 @@ void Puppets::configure(const Settings& s) {
     for (const auto& n : s.animBools)
         if (animBools_.size() < 16) animBools_.emplace_back(n.c_str());
     anim_drive::configure(std::move(vars), animBools_);
+    anim_events::configure(s.animSync && s.animEvents, s.animEventSkip);
     static bool framed = false;
     if (!framed) {
         framed = true;
         main_thread::everyFrame([] { Puppets::get().frame(); });
     }
+}
+
+void Puppets::playEvent(NetId avatar, const std::string& name) {
+    const auto it = puppets_.find(avatar);
+    if (it == puppets_.end() || it->second.pending) return;
+    auto& p = it->second;
+    auto ref = p.handle.get();
+    auto* actor = ref ? ref->As<RE::Actor>() : nullptr;
+    if (!actor || !actor->Get3D()) return;
+    const bool taken = actor->NotifyAnimationGraphImpl(RE::BSFixedString(name.c_str()));
+    if (taken) ++p.eventsPlayed;
+    else ++p.eventsRefused;
+    // The player's own start/stop of moving arrived as an event: remember it, so the
+    // start/stop we derive from its speed isn't sent on top.
+    if (!animMoveStart_.empty() && _stricmp(name.c_str(), animMoveStart_.c_str()) == 0) {
+        p.animMoving = 1;
+        p.stillTicks = 0;
+    } else if (!animMoveStop_.empty() && _stricmp(name.c_str(), animMoveStop_.c_str()) == 0) {
+        p.animMoving = 0;
+    }
+    // Each distinct name and outcome once per session, so the log stays readable.
+    static std::unordered_set<std::string> logged;
+    if (logged.size() < 400 && logged.insert(name + (taken ? "+" : "-")).second)
+        LOG_I(Anim, "animation event '{}' on avatar {}'s stand-in: {}", name, avatar, taken ? "played" : "NOT taken");
 }
 
 // Every rendered frame: stand-ins in exact mode are placed where their player is now,
@@ -651,7 +680,7 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
         }
         if (stateEvery_ > 0 && ++p.stateTicks >= stateEvery_ * kTickRate) {
             p.stateTicks = 0;
-            logState(actor, s, p.animWrites, p.following);
+            logState(actor, s, p.animWrites, p.following, p.eventsPlayed, p.eventsRefused);
             p.animWrites = 0;
         }
         trackDrift(actor, p, s);
@@ -852,6 +881,7 @@ void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
             // The values go in right before the game updates this stand-in's graph
             // (anim_drive's hook). Until the hook reports calls, also write them here.
             anim_drive::drive(actor, s);
+            p.driven = actor;
             const auto floats = std::min<std::size_t>(s.animCount, animFloats_.size());
             if (anim_drive::stats(actor).preUpdates == 0)
                 for (std::size_t i = 0; i < floats; ++i) actor->SetGraphVariableFloat(animFloats_[i], s.anim[i]);
@@ -873,7 +903,10 @@ void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
                 p.animMoving = moving;
             }
         }
-        else anim_drive::release(actor);
+        else {
+            anim_drive::release(actor);
+            p.driven = nullptr;
+        }
         for (std::size_t i = 0; i < animBools_.size(); ++i)
             actor->SetGraphVariableBool(animBools_[i], (s.animBools >> i) & 1u);
     }
@@ -1098,6 +1131,8 @@ void Puppets::remove(Puppet& p) {
     if (auto marker = p.marker.get()) fire(marker.get(), "Delete");
     p.marker = {};
     p.haveFrameTarget = false;
+    if (p.driven) anim_drive::release(p.driven);
+    p.driven = nullptr;
     p.jobs.clear();
     p.jobRunning = false;
     p.pathRunning = false;

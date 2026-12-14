@@ -49,6 +49,7 @@ std::string msgTypeName(std::uint8_t type) {
         case MsgType::Equipment: return "Equipment";
         case MsgType::Ping: return "Ping";
         case MsgType::Pong: return "Pong";
+        case MsgType::AnimEvent: return "AnimEvent";
     }
     return "type " + std::to_string(type);
 }

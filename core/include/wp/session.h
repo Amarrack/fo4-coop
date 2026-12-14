@@ -46,6 +46,8 @@ struct SessionCallbacks {
     // Called on the machine that owns the target. Apply damage there.
     std::function<void(const HitEvent&)>                 onHit;
     std::function<void(const Chat&)>                     onChat;
+    // An animation event of an actor someone else owns: replay it on the stand-in.
+    std::function<void(const AnimEvent&)>                onAnimEvent;
     std::function<void(const Reject&)>                   onRejected;   // guest only
     // Diagnostics: what the session decides and why, and every packet (for tracing).
     std::function<void(LogLevel, const std::string&)>    onLog;
@@ -67,6 +69,8 @@ public:
     InteractResult interact(const InteractRequest& req);
     void sendHit(const HitEvent& hit);
     void sendChat(const std::string& text);
+    // An animation event of an actor this machine owns (its own avatar).
+    bool sendAnimEvent(NetId actor, const std::string& name);
     void kick(PlayerId id);
 
     NetId avatar() const { return avatar_; }
@@ -150,6 +154,8 @@ public:
     std::uint16_t requestInteract(InteractRequest req);
     void sendHit(const HitEvent& hit);
     void sendChat(const std::string& text);
+    // An animation event of an actor this machine owns (its own avatar).
+    bool sendAnimEvent(NetId actor, const std::string& name);
     // This player's look and gear. Returns false before the session starts.
     bool publishAppearance(Appearance a);
     bool publishEquipment(Equipment e);

@@ -4,9 +4,15 @@
 #include <array>
 #include <cmath>
 #include <atomic>
+#include <cstdio>
+#include <cstring>
+#include <format>
 #include <mutex>
+#include <string>
+#include <utility>
 
 #include "diag.h"
+#include "rtti_peek.h"
 
 #include <windows.h>
 
@@ -26,8 +32,16 @@ struct Values {
     std::uint16_t bools = 0;
 };
 
+constexpr std::size_t kMaxTables = 32;   // distinct channel classes we can hook
+
 struct Slot {
     std::atomic<const Holder*> holder{nullptr};  // key; null = free
+    std::atomic<const RE::Actor*> actor{nullptr};  // the same stand-in, as the channels see it
+    std::array<std::atomic<bool>, kMaxTables> channelLogged{};  // per hooked channel class
+    std::atomic<std::uint64_t> channelWrites{0};
+    std::atomic<std::uint64_t> postUpdates{0};
+    std::atomic<int>           channels{-1};     // channels of its own found on its graph; -1 = not looked yet
+    std::atomic<bool>          scanListLogged{false}, scanProblemLogged{false};
     Values                     values;           // under g_mtx
     std::atomic<std::uint64_t> preUpdates{0};
     std::atomic<float>         wrote{0}, readBack{0};
@@ -42,6 +56,8 @@ std::vector<RE::BSFixedString> g_bools;
 using update_t = void (*)(const Holder*, const GraphMgr&);
 std::atomic<update_t>       g_origPre{nullptr}, g_origPost{nullptr};
 std::atomic<std::uintptr_t> g_hookedVtable{0};
+
+void scanChannels(Slot& slot, const void* managerRef);
 
 Slot* find(const Holder* h) {
     for (auto& s : g_slots)
@@ -78,6 +94,10 @@ void postThunk(const Holder* self, const GraphMgr& mgr) {
     if (const auto orig = g_origPost.load()) orig(self, mgr);
     Slot* slot = find(self);
     if (!slot) return;
+    // Find this stand-in's channels: early, again once its graph has surely loaded, and
+    // every ~10 s after that for classes that only appear later (a drawn weapon).
+    const auto update = slot->postUpdates.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (update == 2 || update == 30 || update == 150 || update % 600 == 0) scanChannels(*slot, &mgr);
     RE::BSFixedString first;
     bool isInt = false;
     {
@@ -91,6 +111,318 @@ void postThunk(const Holder* self, const GraphMgr& mgr) {
     const bool ok = isInt ? self->GetGraphVariableImplInt(first, i) : self->GetGraphVariableImplFloat(first, f);
     slot->readBack.store(isInt ? static_cast<float>(i) : f);
     slot->readOk.store(ok);
+}
+
+// ---------------------------------------------------------------------------------------
+// Channels. Retest 6: Speed written before the graph update was 0 again after it. The
+// engine feeds values such as Speed, Direction and TurnDelta through "channels": small
+// objects that ask the actor for the value during every graph update and overwrite the
+// variable. A stand-in placed by us isn't moving as far as the engine knows, so its
+// Speed channel says 0 and the run never shows. We hook the channels' poll function and,
+// for stand-ins only, replace the polled value with the one their player sent.
+//
+// Nothing here trusts header ids. The channels are found on a live stand-in's own graph
+// manager, each class is named by the game's type information, and a class is hooked
+// only after one of its objects pointed back at our stand-in at the place we expect:
+//   graph manager: +0x10 and +0x28 arrays of channel pointers (data, capacity, count)
+//   channel:       +0x10 variable name, +0x18 value, +0x20 owning actor; vfunc 1 = poll
+// Every read of game memory in the scan is guarded: a wrong guess ends the scan.
+
+constexpr int kMaxScan = 96;  // channels looked at on one graph manager
+
+enum class ChanType : std::uint8_t { Float, Int, Bool, Other };
+
+constexpr const char* typeName(ChanType t) {
+    switch (t) {
+        case ChanType::Float: return "float";
+        case ChanType::Int: return "int";
+        case ChanType::Bool: return "bool";
+        default: return "other";
+    }
+}
+
+using poll_t = std::uintptr_t (*)(void*, std::uintptr_t, std::uintptr_t, std::uintptr_t);
+
+struct Table {
+    std::atomic<std::uintptr_t> vtable{0};
+    std::atomic<poll_t>         orig{nullptr};
+    ChanType                    type = ChanType::Other;
+    char                        cls[48]{};
+    const char*                 fallbackVar = nullptr;  // when the channel's own name isn't in our lists
+};
+std::array<Table, kMaxTables> g_tables;      // filled in order; an entry never changes once hooked
+std::size_t                   g_tableCount = 0;  // under g_chanMtx
+std::mutex                    g_chanMtx;
+std::atomic<int>              g_driven{0};   // stand-ins with a slot
+
+// Copies the channel's variable name out; a bad pointer ends the read instead of the game.
+bool channelName(const void* channel, char* out, std::size_t size) {
+    __try {
+        const auto* name = reinterpret_cast<const RE::BSFixedString*>(static_cast<const char*>(channel) + 0x10);
+        const char* text = name->c_str();
+        if (!text) return false;
+        std::size_t i = 0;
+        for (; i + 1 < size && text[i]; ++i) out[i] = text[i];
+        out[i] = 0;
+        return i > 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        out[0] = 0;
+        return false;
+    }
+}
+
+void onChannel(std::size_t k, void* channel) {
+    if (g_driven.load(std::memory_order_relaxed) <= 0) return;
+    const auto* owner = *reinterpret_cast<const RE::Actor* const*>(static_cast<const char*>(channel) + 0x20);
+    if (!owner) return;
+    Slot* slot = nullptr;
+    for (auto& s : g_slots)
+        if (s.actor.load(std::memory_order_acquire) == owner) {
+            slot = &s;
+            break;
+        }
+    if (!slot) return;  // some other actor's channel: untouched
+
+    const Table& table = g_tables[k];
+    char name[64];
+    if (!channelName(channel, name, sizeof(name))) name[0] = 0;
+
+    enum class Have { NotOurs, NoValueYet, Value } have = Have::NotOurs;
+    float ours = 0;
+    {
+        std::scoped_lock lock(g_mtx);
+        const auto count = static_cast<std::size_t>(std::max(slot->values.count, 0));
+        std::size_t index = g_floats.size();
+        for (std::size_t i = 0; i < g_floats.size() && name[0]; ++i)
+            if (_stricmp(g_floats[i].name.c_str(), name) == 0) index = i;
+        std::size_t flag = g_bools.size();
+        if (index == g_floats.size())
+            for (std::size_t i = 0; i < g_bools.size() && name[0]; ++i)
+                if (_stricmp(g_bools[i].c_str(), name) == 0) flag = i;
+        if (index == g_floats.size() && flag == g_bools.size() && table.fallbackVar)
+            for (std::size_t i = 0; i < g_floats.size(); ++i)
+                if (_stricmp(g_floats[i].name.c_str(), table.fallbackVar) == 0) index = i;
+        if (index < g_floats.size()) {
+            have = index < count ? Have::Value : Have::NoValueYet;
+            if (have == Have::Value) ours = slot->values.floats[index];
+        } else if (flag < g_bools.size()) {
+            have = count > 0 ? Have::Value : Have::NoValueYet;
+            ours = ((slot->values.bools >> flag) & 1u) ? 1.f : 0.f;
+        }
+    }
+
+    char* raw = static_cast<char*>(channel) + 0x18;
+    const bool  isFloat = table.type == ChanType::Float;
+    const float engine = isFloat ? *reinterpret_cast<const float*>(raw)
+                                 : static_cast<float>(*reinterpret_cast<const std::int32_t*>(raw));
+    if (have == Have::Value) {
+        if (isFloat) *reinterpret_cast<float*>(raw) = ours;
+        else *reinterpret_cast<std::int32_t*>(raw) = static_cast<std::int32_t>(std::lround(ours));
+        slot->channelWrites.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (!slot->channelLogged[k].exchange(true))
+        LOG_I(Anim, "channel {} ({}) feeds '{}' on stand-in {:08X}: the game says {:.1f}, {}",
+              static_cast<const char*>(table.cls), typeName(table.type), static_cast<const char*>(name),
+              owner->GetFormID(), engine,
+              have == Have::Value ? std::format("we put {:.1f}", ours)
+                                  : std::string(have == Have::NoValueYet ? "no value from its player yet"
+                                                                         : "left alone (not in anim_floats or anim_bools)"));
+}
+
+template <std::size_t K>
+std::uintptr_t pollThunk(void* self, std::uintptr_t a2, std::uintptr_t a3, std::uintptr_t a4) {
+    const auto orig = g_tables[K].orig.load(std::memory_order_acquire);
+    const auto result = orig ? orig(self, a2, a3, a4) : 0;
+    onChannel(K, self);
+    return result;
+}
+
+template <std::size_t... I>
+constexpr std::array<poll_t, sizeof...(I)> makeThunks(std::index_sequence<I...>) {
+    return {&pollThunk<I>...};
+}
+constexpr auto kThunks = makeThunks(std::make_index_sequence<kMaxTables>{});
+
+struct ChannelInfo {
+    void*          channel = nullptr;
+    std::uintptr_t vtable = 0;
+    std::uintptr_t poll = 0;
+    const void*    owner = nullptr;
+    std::uint32_t  raw = 0;
+    char           var[64]{};
+};
+
+// Reads the channel lists of the graph manager behind `managerRef` (the smart pointer
+// the update hooks receive). Returns how many channels were read, 0 for none, -1 when
+// the memory wasn't what we expected. `managerVtable` gets the manager's vtable.
+int readChannels(const void* managerRef, ChannelInfo* out, int max, std::uint32_t* counts,
+                 std::uintptr_t* managerVtable) {
+    int n = 0;
+    __try {
+        const char* manager = *reinterpret_cast<const char* const*>(managerRef);
+        if (!manager) return 0;
+        *managerVtable = *reinterpret_cast<const std::uintptr_t*>(manager);
+        if (!rtti::inGameImage(*managerVtable)) return -1;
+        for (int list = 0; list < 2; ++list) {
+            const char* arr = manager + (list == 0 ? 0x10 : 0x28);
+            void* const* data = *reinterpret_cast<void* const* const*>(arr);
+            const std::uint32_t size = *reinterpret_cast<const std::uint32_t*>(arr + 0x10);
+            counts[list] = size;
+            if (!data || size > 256) continue;
+            for (std::uint32_t i = 0; i < size && n < max; ++i) {
+                void* ch = data[i];
+                if (!ch) continue;
+                bool seen = false;
+                for (int j = 0; j < n; ++j) seen = seen || out[j].channel == ch;
+                if (seen) continue;
+                const auto vtable = *reinterpret_cast<const std::uintptr_t*>(ch);
+                if ((vtable & 7) != 0 || !rtti::inGameImage(vtable)) continue;
+                ChannelInfo& c = out[n];
+                c.channel = ch;
+                c.vtable = vtable;
+                c.poll = reinterpret_cast<const std::uintptr_t*>(vtable)[1];
+                c.owner = *reinterpret_cast<const void* const*>(static_cast<const char*>(ch) + 0x20);
+                c.raw = *reinterpret_cast<const std::uint32_t*>(static_cast<const char*>(ch) + 0x18);
+                c.var[0] = 0;
+                const char* text =
+                    reinterpret_cast<const RE::BSFixedString*>(static_cast<const char*>(ch) + 0x10)->c_str();
+                if (text) {
+                    std::size_t k = 0;
+                    for (; k + 1 < sizeof(c.var) && text[k]; ++k) c.var[k] = text[k];
+                    c.var[k] = 0;
+                }
+                ++n;
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+    return n;
+}
+
+// ".?AV?$BSTAnimationGraphDataChannel@VActor@@MVActorSpeedChannel@@@@" gives
+// "ActorSpeedChannel", float. False for anything that isn't a channel of an Actor.
+bool parseChannelClass(const char* decorated, char* cls, std::size_t size, ChanType& type) {
+    static constexpr char kMarker[] = "BSTAnimationGraphDataChannel@VActor@@";
+    const char* p = std::strstr(decorated, kMarker);
+    if (!p) return false;
+    p += sizeof(kMarker) - 1;
+    if (*p == 'M') type = ChanType::Float;
+    else if (*p == 'H') type = ChanType::Int;
+    else if (p[0] == '_' && p[1] == 'N') type = ChanType::Bool;
+    else type = ChanType::Other;
+    while (*p && *p != 'V' && *p != 'U') ++p;  // past the value type, to the channel class
+    if (!*p) return false;
+    ++p;
+    if (p[0] == '?' && p[1] == '$') p += 2;    // the class is itself a template
+    std::size_t i = 0;
+    for (; i + 1 < size && p[i] && p[i] != '@'; ++i) cls[i] = p[i];
+    cls[i] = 0;
+    return i > 0;
+}
+
+const char* fallbackFor(const char* cls) {
+    static constexpr std::array<std::pair<const char*, const char*>, 5> kMap{{
+        {"ActorSpeedChannel", "Speed"},
+        {"ActorSpeedSmoothedChannel", "Speed"},
+        {"ActorDirectionChannel", "Direction"},
+        {"ActorTurnDeltaChannel", "TurnDelta"},
+        {"ActorTurnDeltaSmoothedChannel", "TurnDelta"},
+    }};
+    for (const auto& [name, var] : kMap)
+        if (std::strcmp(cls, name) == 0) return var;
+    return nullptr;
+}
+
+// Hooks one channel class (once). True when it is hooked after the call.
+bool hookTable(const ChannelInfo& c, const char* cls, ChanType type) {
+    std::scoped_lock lock(g_chanMtx);
+    for (std::size_t i = 0; i < g_tableCount; ++i)
+        if (g_tables[i].vtable.load() == c.vtable) return true;
+    if (g_tableCount == kMaxTables) {
+        static bool said = false;
+        if (!said) LOG_W(Anim, "more than {} channel classes; '{}' and later ones aren't driven", kMaxTables, cls);
+        said = true;
+        return false;
+    }
+    // The poll function must be the game's own: this also stops a second hook on a
+    // table we already patched.
+    if (!rtti::inGameImage(c.poll)) {
+        LOG_W(Anim, "channel class {}: its poll function isn't inside Fallout4.exe; left alone", cls);
+        return false;
+    }
+    const std::size_t k = g_tableCount;
+    Table& t = g_tables[k];
+    t.type = type;
+    std::snprintf(t.cls, sizeof(t.cls), "%s", cls);
+    t.fallbackVar = type == ChanType::Float ? fallbackFor(cls) : nullptr;
+    t.orig.store(reinterpret_cast<poll_t>(c.poll), std::memory_order_release);
+    const auto thunk = reinterpret_cast<std::uintptr_t>(kThunks[k]);
+    auto* vtbl = reinterpret_cast<std::uintptr_t*>(c.vtable);
+    if (!REL::WriteSafe(reinterpret_cast<std::uintptr_t>(&vtbl[1]), &thunk, sizeof(thunk))) {
+        LOG_E(Anim, "channel class {}: could not write the hook", cls);
+        t.orig.store(nullptr);
+        return false;
+    }
+    t.vtable.store(c.vtable);
+    ++g_tableCount;
+    const auto base = rtti::imageBase();
+    LOG_I(Anim, "channel class {} ({}) hooked: table Fallout4.exe+{:X}, poll was +{:X}", cls, typeName(type),
+          c.vtable - base, c.poll - base);
+    return true;
+}
+
+// Looks at the channels on this stand-in's graph and hooks the classes that are ours to
+// drive. Runs from the graph update hook, a few times per stand-in (graphs load late,
+// and drawing a weapon can bring new channels).
+void scanChannels(Slot& slot, const void* managerRef) {
+    const auto* actor = slot.actor.load(std::memory_order_acquire);
+    if (!actor || !managerRef) return;
+    std::array<ChannelInfo, kMaxScan> found;
+    std::uint32_t  counts[2]{};
+    std::uintptr_t managerVtable = 0;
+    const int n = readChannels(managerRef, found.data(), kMaxScan, counts, &managerVtable);
+    char managerClass[96];
+    const bool named = managerVtable != 0 && rtti::className(managerVtable, managerClass, sizeof(managerClass));
+    const bool isManager = named && std::strstr(managerClass, "BSAnimationGraphManager") != nullptr;
+    if (n <= 0 || !isManager) {
+        if (!slot.scanProblemLogged.exchange(true))
+            LOG_W(Anim, "stand-in {:08X}: no animation channels read yet (result {}, lists {} and {}, graph manager "
+                        "class '{}'); run and sprint speeds can't be forced until they are",
+                  actor->GetFormID(), n, counts[0], counts[1], named ? managerClass : "unreadable");
+        if (!isManager) return;
+    }
+    const bool list = n > 0 && !slot.scanListLogged.exchange(true);
+    if (list)
+        LOG_I(Anim, "stand-in {:08X}: {} animation channels on its graph ({} bound, {} bumped)", actor->GetFormID(), n,
+              counts[0], counts[1]);
+    int ours = 0, hooked = 0;
+    for (int i = 0; i < n; ++i) {
+        const ChannelInfo& c = found[static_cast<std::size_t>(i)];
+        char decorated[160];
+        char cls[48] = "?";
+        ChanType type = ChanType::Other;
+        const bool haveName = rtti::className(c.vtable, decorated, sizeof(decorated));
+        const bool actorChannel = haveName && parseChannelClass(decorated, cls, sizeof(cls), type);
+        const bool mine = c.owner == actor;
+        if (actorChannel && mine) ++ours;
+        bool isHooked = false;
+        if (actorChannel && mine && type != ChanType::Other) isHooked = hookTable(c, cls, type);
+        if (isHooked) ++hooked;
+        if (list) {
+            float value = 0;
+            std::memcpy(&value, &c.raw, sizeof(value));
+            LOG_I(Anim, "  channel {}: {} ({}) variable '{}', value {} / {:.2f}, owner {}, {}", i,
+                  actorChannel ? cls : (haveName ? decorated : "unnamed class"), typeName(type),
+                  static_cast<const char*>(c.var),
+                  static_cast<std::int32_t>(c.raw), value, mine ? "this stand-in" : "something else",
+                  isHooked ? "driven by us" : "left alone");
+        }
+    }
+    slot.channels.store(ours);
+    if (list)
+        LOG_I(Anim, "stand-in {:08X}: {} of those channels are its own, {} now go through our hook", actor->GetFormID(),
+              ours, hooked);
 }
 
 // Hooks the vtable this holder really uses (read from the live object), once.
@@ -158,7 +490,15 @@ void drive(RE::Actor* actor, const ActorState& s) {
                 candidate.values = {};
                 candidate.preUpdates = 0;
                 candidate.readOk = false;
+                candidate.channelWrites = 0;
+                candidate.postUpdates = 0;
+                candidate.channels = -1;
+                candidate.scanListLogged = false;
+                candidate.scanProblemLogged = false;
+                for (auto& c : candidate.channelLogged) c = false;
+                candidate.actor.store(actor, std::memory_order_release);
                 candidate.holder.store(holder, std::memory_order_release);
+                g_driven.fetch_add(1);
                 slot = &candidate;
                 break;
             }
@@ -175,12 +515,20 @@ void release(RE::Actor* actor) {
     if (!actor) return;
     const Holder* holder = static_cast<const Holder*>(actor);
     std::scoped_lock lock(g_mtx);
-    if (Slot* slot = find(holder)) slot->holder.store(nullptr, std::memory_order_release);
+    if (Slot* slot = find(holder)) {
+        slot->holder.store(nullptr, std::memory_order_release);
+        slot->actor.store(nullptr, std::memory_order_release);
+        g_driven.fetch_sub(1);
+    }
 }
 
 void releaseAll() {
     std::scoped_lock lock(g_mtx);
-    for (auto& s : g_slots) s.holder.store(nullptr, std::memory_order_release);
+    for (auto& s : g_slots) {
+        s.holder.store(nullptr, std::memory_order_release);
+        s.actor.store(nullptr, std::memory_order_release);
+    }
+    g_driven = 0;
 }
 
 Stats stats(RE::Actor* actor) {
@@ -192,6 +540,8 @@ Stats stats(RE::Actor* actor) {
         out.wrote = slot->wrote.load();
         out.readBack = slot->readBack.load();
         out.readOk = slot->readOk.load();
+        out.channelWrites = slot->channelWrites.load();
+        out.channels = slot->channels.load();
     }
     return out;
 }

@@ -1,4 +1,5 @@
 #include "coop_service.h"
+#include "anim_events.h"
 
 #include <algorithm>
 #include <atomic>
@@ -232,6 +233,7 @@ void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
         auto* player = RE::PlayerCharacter::GetSingleton();
         if (!player || !player->parentCell) return;  // main menu or loading
         ownDifficulty = static_cast<std::uint8_t>(player->GetDifficultyLevel());
+        if (settings.animSync && settings.animEvents) anim_events::ensureHooked(player);
         const auto p = player->GetPosition();
 
         ActorState s;
@@ -376,6 +378,10 @@ void CoopService::Impl::run(std::stop_token stop) {
         rejectText = std::format("{} {}", toString(r.reason), r.detail);
         LOG_W(Net, "rejected: {}", rejectText);
     };
+    cb.onAnimEvent = [](const AnimEvent& e) {
+        LOG_T(Anim, "animation event '{}' for avatar {}", e.name, e.actor);
+        main_thread::post([e] { Puppets::get().playEvent(e.actor, e.name); });
+    };
     cb.onChat = [this, &names](const Chat& c) {
         const auto it = names.find(c.from);
         const std::string who = it != names.end() ? it->second : std::format("player {}", static_cast<int>(c.from));
@@ -490,6 +496,15 @@ void CoopService::Impl::run(std::stop_token stop) {
             if (host) host->publishEquipment(*myGear);
             else guest->publishEquipment(*myGear);
             gearSent = true;
+        }
+
+        // One-off animations our player started since the last tick.
+        if (settings.animSync && settings.animEvents) {
+            for (const auto& name : anim_events::take()) {
+                if (avatar == kInvalidNetId) break;
+                if (host) host->sendAnimEvent(avatar, name);
+                else guest->sendAnimEvent(avatar, name);
+            }
         }
 
         for (const auto& text : owner.takeOutgoingChat()) {

@@ -46,6 +46,8 @@ public:
     void sync(const std::vector<RemoteView>& remotes);
     // Game thread, every rendered frame: exact placement between network samples.
     void frame();
+    // Game thread: a one-off animation event of this avatar's player (jump, attack ...).
+    void playEvent(NetId avatar, const std::string& name);
     void clear();
     // One line per stand-in for the F6 Debug tab; refreshed twice a second, safe from any thread.
     std::vector<std::string> debugLines() const;
@@ -108,6 +110,8 @@ private:
         ActorState frameTarget{};   // exact mode: last sample, carried forward each frame
         std::chrono::steady_clock::time_point frameTargetAt{};
         bool  haveFrameTarget = false;
+        RE::Actor* driven = nullptr;  // handed to anim_drive; released even if the actor is gone
+        int   eventsPlayed = 0, eventsRefused = 0;
         int   driftTicks = 0;           // ticks spent too far from its player
         float driftMax = 0.f;             // worst distance in this drift, meters
         int   sentAge = 0;                // ticks since the last follow log line

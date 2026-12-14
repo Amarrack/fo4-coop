@@ -174,6 +174,14 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         } else if (Peer* owner = peerByPlayer(target->owner)) {
             sendTo(*owner, *hit);
         }
+    } else if (auto* ev = std::get_if<AnimEvent>(&*msg)) {
+        if (!registry_.isOwner(ev->actor, peer.id)) {  // only the owner animates an actor
+            log(LogLevel::Debug, std::format("host: player {} sent animation event '{}' for {}, which it doesn't own; "
+                                             "ignored", static_cast<int>(peer.id), ev->name, ev->actor));
+            return;
+        }
+        if (cb_.onAnimEvent) cb_.onAnimEvent(*ev);
+        broadcast(*ev, peer.id);
     } else if (auto* chat = std::get_if<Chat>(&*msg)) {
         Chat c{peer.id, chat->text};
         if (cb_.onChat) cb_.onChat(c);
@@ -352,6 +360,12 @@ void HostSession::sendHit(const HitEvent& hit) {
 }
 
 void HostSession::sendChat(const std::string& text) { broadcast(Chat{kHostPlayer, text}); }
+
+bool HostSession::sendAnimEvent(NetId actor, const std::string& name) {
+    if (name.empty() || !registry_.isOwner(actor, kHostPlayer)) return false;
+    broadcast(AnimEvent{actor, name});
+    return true;
+}
 
 void HostSession::publishAppearance(Appearance a) {
     a.avatar = avatar_;

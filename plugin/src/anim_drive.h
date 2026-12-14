@@ -7,6 +7,11 @@
 // How: a vtable hook on the stand-in's IAnimationGraphManagerHolder
 // (PreUpdateAnimationGraphManager / PostUpdateAnimationGraphManager), installed from
 // the first live stand-in's own vtable pointer. The hooks can run on job threads.
+//
+// Some values (Speed, Direction, TurnDelta ...) are polled from the actor by the engine
+// during the update itself and would overwrite ours. Those "channels" are found on the
+// stand-in's graph and their poll is hooked too: for stand-ins the polled value is
+// replaced with the player's.
 #include <string>
 #include <vector>
 
@@ -35,6 +40,8 @@ struct Stats {
     float         wrote = 0;        // first variable: what we wrote last
     float         readBack = 0;     // ... and what the graph held after its update
     bool          readOk = false;
+    std::uint64_t channelWrites = 0;  // polled values we replaced (Speed, Direction ...)
+    int           channels = -1;      // channels found on its graph that are its own; -1 = not looked yet
 };
 Stats stats(RE::Actor* actor);
 

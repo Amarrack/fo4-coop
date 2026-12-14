@@ -20,9 +20,12 @@ struct Settings {
     // Graph variables copied from each player to their stand-in. "int:Name" is an int.
     // Names the game's graph lacks are logged as MISSING and do nothing. At most 6 and 16.
     std::vector<std::string> animFloats = {"Speed", "Direction", "TurnDelta", "int:iSyncIdleLocomotion",
-                                           "int:iSyncForwardState", "int:iSyncSprintState"};
-    std::vector<std::string> animBools = {"IsSprinting", "IsSneaking", "bIsSneaking", "bInJumpState",
-                                          "IsJumping", "IsMoving", "IsRunning"};
+                                           "int:iSyncSprintState", "int:iSyncTurnState"};
+    std::vector<std::string> animBools = {"IsSprinting", "isJumping", "IsAttacking", "IsBlocking", "IsReloading"};
+    // One-off animations: the events our player's graph accepts are replayed on the
+    // stand-ins elsewhere. animEventSkip: names never sent.
+    bool                     animEvents = true;
+    std::vector<std::string> animEventSkip;
     bool                     puppetAi = true;
     // When a stand-in can't walk on its own (KeepOffsetFromActor refused), it is placed
     // exactly and animated from the player's data: AI off so nothing overrides Speed,
