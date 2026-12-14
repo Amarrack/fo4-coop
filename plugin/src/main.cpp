@@ -76,6 +76,7 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
         case F4SE::MessagingInterface::kPostLoadGame:
         case F4SE::MessagingInterface::kNewGame: {
             if (msg->type == F4SE::MessagingInterface::kNewGame) wp::plugin::intro_skip::onNewGame();
+            else wp::plugin::Puppets::get().resetPlayerAnimSoon();  // a new game gets it at the end of the intro skip
             // The Co-op window (F6) starts sessions. mode = host/join in the INI still
             // auto-starts one on load, for the test bot.
             wp::plugin::crash_log::install();  // again, in case something replaced it

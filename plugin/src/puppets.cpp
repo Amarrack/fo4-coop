@@ -386,6 +386,7 @@ void Puppets::configure(const Settings& s) {
     syncGear_ = s.syncGear;
     syncMods_ = s.syncMods;
     standinCleanup_ = s.standinCleanup;
+    fixSlowRun_ = s.fixSlowRun;
     syncWeapons_ = s.syncWeapons;
     gearSkip_ = s.gearSkip;
     gearLimit_ = s.gearLimit;
@@ -572,7 +573,29 @@ void Puppets::setSprint(RE::Actor* actor, Puppet& p, NetId id, bool on, const ch
 // Every rendered frame: stand-ins in exact mode are placed where their player is now,
 // carrying the last network sample forward with its velocity (samples come 30 times a
 // second, frames more often).
+void Puppets::resetPlayerAnimSoon() { playerResetAsked_ = true; }
+
 void Puppets::frame() {
+    // A character made by skipping the intro keeps the pre-war casual walk in its save:
+    // with the weapon away it only jogs (about 115 to 155) and can't sprint. The reset
+    // used to wait until that showed for two seconds of running straight ahead, which
+    // never happened in third person (retest 13: ten seconds stuck at 115). Now every
+    // loaded save gets the reset up front; the watcher in coop_service stays as a backup.
+    if (playerResetAsked_.exchange(false)) {
+        playerResetDue_ = true;
+        playerResetAt_ = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    }
+    if (playerResetDue_ && fixSlowRun_ && std::chrono::steady_clock::now() >= playerResetAt_) {
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        if (player && player->parentCell && player->Get3D()) {
+            playerResetDue_ = false;
+            const bool sent = resetAnimArchetype(player);
+            LOG_I(Core, "slow run: our character's animation set reset after loading the save: {}",
+                  sent ? "call sent" : "call REFUSED");
+        } else {
+            playerResetAt_ = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        }
+    }
     sweepStrays();
     if (moveMode_ != MoveMode::Teleport) return;
     const auto now = std::chrono::steady_clock::now();

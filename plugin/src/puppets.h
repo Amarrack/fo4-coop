@@ -47,6 +47,9 @@ public:
     // Game thread, every rendered frame: exact placement between network samples.
     void frame();
     void sweepStrays();
+    // After a save has loaded: our own character's animation set is reset a few seconds
+    // in (INI fix_slow_run), instead of waiting until the slow run shows.
+    void resetPlayerAnimSoon();
     // Game thread: a one-off animation event of this avatar's player (jump, attack ...).
     void playEvent(NetId avatar, const std::string& name);
     void clear();
@@ -169,6 +172,10 @@ private:
         int tries = 0;
     };
     bool standinCleanup_ = true;
+    bool fixSlowRun_ = true;
+    std::atomic<bool> playerResetAsked_{false};  // set from the thread that loads the save
+    bool playerResetDue_ = false;
+    std::chrono::steady_clock::time_point playerResetAt_{};
     std::chrono::steady_clock::time_point lastSweep_{};
     std::unordered_map<std::uint32_t, Stray> strays_;
     int strayRemovals_ = 0;

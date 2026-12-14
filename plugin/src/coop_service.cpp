@@ -270,12 +270,15 @@ static float ownValue(RE::PlayerCharacter* player, int which) {
 // carry weight were fine. The test character was made by skipping the intro, and the
 // pre-war part of the intro gives the player a casual walk for exactly that state, so
 // the lead is an animation set (archetype) that was never reset. When the pattern shows
-// (running forward, weapon away, not sneaking, 100 to 200 units a second for two
-// seconds) the animation set is reset once, and the log says whether the speed recovered.
+// (running, weapon away, not sneaking, 60 to 200 units a second for two seconds) the
+// animation set is reset once, and the log says whether the speed recovered. Retests 12
+// and 13 confirmed it (153 to 508, 126 to 378). Any direction counts: the first version
+// asked for "straight ahead" by the character's heading, which third person doesn't
+// give, so there the reset never came (retest 13). Loaded saves now also get the reset
+// up front (Puppets::resetPlayerAnimSoon); this watcher is the backup.
 void CoopService::Impl::watchSlowRun(RE::PlayerCharacter* player, const ActorState& s) {
     if (!settings.fixSlowRun || slowRunTries >= 2) return;
     const float speed = std::hypot(s.vel.x, s.vel.y);
-    const float forward = s.vel.x * std::sin(s.yaw) + s.vel.y * std::cos(s.yaw);
     const bool runFlag = (static_cast<unsigned>(player->moveMode) & 0x80u) != 0;
     const bool sprintFlag = (static_cast<unsigned>(player->moveMode) & 0x100u) != 0;
     const bool away = player->weaponState == RE::WEAPON_STATE::kSheathed;
@@ -284,15 +287,15 @@ void CoopService::Impl::watchSlowRun(RE::PlayerCharacter* player, const ActorSta
         LOG_I(Core, "slow run: after the reset our character runs at {:.0f} with the weapon away ({})", speed,
               speed > 250.f ? "fixed" : "NOT fixed, the cause is something else");
     }
-    const bool pattern = runFlag && !sprintFlag && away && !(s.flags & ActorFlags::kSneaking) && speed > 100.f &&
-                         speed < 200.f && forward > 0.9f * speed && ownValue(player, 0) > 95.f;
+    const bool pattern = runFlag && !sprintFlag && away && !(s.flags & ActorFlags::kSneaking) && speed > 60.f &&
+                         speed < 200.f && ownValue(player, 0) > 95.f;
     slowRunTicks = pattern ? slowRunTicks + 1 : 0;
     if (slowRunTicks < 2 * kTickRate || slowRunCheckAt > 0) return;
     slowRunTicks = 0;
     ++slowRunTries;
     const bool sent = resetAnimArchetype(player);
     slowRunCheckAt = s.tick + 3 * kTickRate;
-    LOG_W(Core, "slow run: our character runs forward at only {:.0f} with the weapon away (speed multiplier {:.0f}); "
+    LOG_W(Core, "slow run: our character runs at only {:.0f} with the weapon away (speed multiplier {:.0f}); "
                 "resetting its animation set (try {}): {}",
           speed, ownValue(player, 0), slowRunTries, sent ? "call sent" : "call REFUSED");
 }
