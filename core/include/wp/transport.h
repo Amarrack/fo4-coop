@@ -35,6 +35,16 @@ public:
 // ENet over UDP. Address format "host:port".
 std::unique_ptr<ITransport> makeEnetTransport();
 
+// Several transports behind one, so a host can take Steam and direct-IP guests at once.
+// listen() starts every transport (true if any started). connect() goes to the first
+// route whose prefix starts the address (e.g. "steam:"), else to the last route.
+// Connection ids are the multiplexer's own, unique across all routes.
+struct TransportRoute {
+    std::string prefix;  // "" matches nothing on its own; the last route is the default
+    std::unique_ptr<ITransport> transport;
+};
+std::unique_ptr<ITransport> makeMultiTransport(std::vector<TransportRoute> routes);
+
 // In-memory transports for tests: every endpoint made from the same hub can
 // reach the others by name. connect("host") reaches the endpoint that listened.
 class LoopbackHub;

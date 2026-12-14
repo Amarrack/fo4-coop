@@ -8,6 +8,7 @@ namespace {
 
 std::mutex gMutex;
 std::vector<std::function<void()>> gQueue;
+std::vector<std::function<void()>> gEveryFrame;  // added at startup only
 
 struct PlayerUpdateHook {
     static void thunk(RE::PlayerCharacter* self, float delta) {
@@ -18,6 +19,7 @@ struct PlayerUpdateHook {
             work.swap(gQueue);
         }
         for (auto& w : work) w();
+        for (auto& f : gEveryFrame) f();
     }
     static inline REL::Relocation<decltype(thunk)> original;
 };
@@ -31,6 +33,8 @@ void install() {
     PlayerUpdateHook::original = vtbl.write_vfunc(kUpdateVfunc, PlayerUpdateHook::thunk);
     REX::INFO("co-op: main-thread hook installed");
 }
+
+void everyFrame(std::function<void()> work) { gEveryFrame.push_back(std::move(work)); }
 
 void post(std::function<void()> work) {
     std::scoped_lock lock(gMutex);

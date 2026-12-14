@@ -5,6 +5,7 @@ add_library(wp_core STATIC
   src/interpolation.cpp
   src/loopback_transport.cpp
   src/impaired_transport.cpp
+  src/multi_transport.cpp
   src/enet_transport.cpp
   src/host_session.cpp
   src/client_session.cpp)

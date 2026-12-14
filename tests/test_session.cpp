@@ -314,3 +314,32 @@ TEST_CASE("a guest can't change another player's gear") {
     CHECK(w.host.equipmentOf(b.avatar()) == nullptr);
     CHECK(a.equipmentOf(b.avatar()) == nullptr);
 }
+
+TEST_CASE("a host takes guests from two transports at once (Steam and direct IP)") {
+    auto steamHub = makeLoopbackHub();
+    auto ipHub = makeLoopbackHub();
+    std::vector<TransportRoute> routes;
+    routes.push_back({"steam:", makeLoopbackTransport(steamHub)});
+    routes.push_back({"", makeLoopbackTransport(ipHub)});
+    auto hostNet = makeMultiTransport(std::move(routes));
+    HostSession host{*hostNet, cfg("Host")};
+    REQUIRE(host.start(27015));
+
+    auto aNet = makeLoopbackTransport(steamHub);
+    auto bNet = makeLoopbackTransport(ipHub);
+    ClientSession a{*aNet, cfg("A")};
+    ClientSession b{*bNet, cfg("B")};
+    a.join("host");
+    b.join("host");
+    for (Tick t = 1; t <= 5; ++t) { host.update(t); a.update(t); b.update(t); }
+
+    CHECK(a.state() == ClientSession::State::InSession);
+    CHECK(b.state() == ClientSession::State::InSession);
+    CHECK(host.players().size() == 3);
+
+    // One leaving doesn't disturb the other.
+    a.leave();
+    for (Tick t = 6; t <= 10; ++t) { host.update(t); b.update(t); }
+    CHECK(host.players().size() == 2);
+    CHECK(b.state() == ClientSession::State::InSession);
+}

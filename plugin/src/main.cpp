@@ -1,9 +1,13 @@
 // WastelandParty F4SE plugin entry point.
+#include <format>
+#include <string>
+
 #include "coop_service.h"
 #include "crash_log.h"
 #include "main_thread.h"
 #include "overlay.h"
 #include "settings.h"
+#include "steam_net.h"
 #include "steam_probe.h"
 
 namespace {
@@ -21,6 +25,17 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             if (settings.name == wp::plugin::Settings{}.name && !steamInfo.personaName.empty())
                 settings.name = steamInfo.personaName.substr(0, 32);
             wp::plugin::CoopService::get().configure(settings);
+            // Steam lobbies, invites and relay. An accepted invite joins that host.
+            if (wp::plugin::steam::netInit()) {
+                wp::plugin::steam::checkCommandLine();
+                wp::plugin::steam::setJoinHandler([](const std::string& address, const std::string& hostName) {
+                    auto& coop = wp::plugin::CoopService::get();
+                    REX::INFO("co-op: joining {} ({}) from a Steam invite", hostName, address);
+                    coop.addChatLine(std::format("* joining {} through Steam", hostName.empty() ? "your friend" : hostName));
+                    coop.join(address, coop.settings().name);
+                });
+                wp::plugin::main_thread::everyFrame([] { wp::plugin::steam::pump(); });
+            }
             if (settings.overlay) wp::plugin::overlay::install(settings.menuKey);
             break;
         }

@@ -9,6 +9,8 @@
 
 #include "coop_service.h"
 #include "puppets.h"
+#include "main_thread.h"
+#include "steam_net.h"
 #include "steam_probe.h"
 
 namespace wp::plugin::ui {
@@ -100,11 +102,25 @@ void drawCoopWindow(const CoopStatus& st, float scale) {
         if (!steamInfo.loaded) {
             ImGui::TextDisabled("Steam not found: direct IP only.");
         } else {
-            ImGui::TextDisabled("Steam %s: lobbies %s, relay %s. Invites arrive in a later build.",
-                                steamInfo.dllVersion.c_str(), steamInfo.lobbies ? "yes" : "no",
-                                steamInfo.relay ? "yes" : "no");
+            if (steam::netAvailable())
+                ImGui::TextWrapped("Steam: host a game, then invite friends from here. To join, accept a "
+                                   "friend's invite in the Steam overlay (Shift+Tab) or use Join Game on "
+                                   "their name in your friends list.");
+            else
+                ImGui::TextDisabled("Steam %s: invites and relay unavailable; direct IP only.",
+                                    steamInfo.dllVersion.c_str());
         }
     } else {
+        if (st.mode == CoopStatus::Mode::Hosting || (st.mode == CoopStatus::Mode::InSession && !st.party.empty() && st.party.front().isHost)) {
+            if (steam::inLobby()) {
+                if (ImGui::Button("Invite friends", ImVec2(160 * scale, 0)))
+                    main_thread::post([] { steam::openInviteDialog(); });
+                ImGui::SameLine();
+                ImGui::TextDisabled("opens the Steam overlay");
+            } else if (steam::netAvailable()) {
+                ImGui::TextDisabled("Opening a Steam lobby...");
+            }
+        }
         if (ImGui::Button("Leave session", ImVec2(160 * scale, 0))) coop.stop();
     }
 

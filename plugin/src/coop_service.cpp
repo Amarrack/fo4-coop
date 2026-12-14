@@ -14,6 +14,7 @@
 #include "looks.h"
 #include "main_thread.h"
 #include "puppets.h"
+#include "steam_net.h"
 #include "wp/session.h"
 
 namespace wp::plugin {
@@ -61,7 +62,7 @@ CoopService& CoopService::get() {
     return s;
 }
 
-CoopService::~CoopService() { stop(); }
+CoopService::~CoopService() { stopSession(); }
 
 void CoopService::configure(const Settings& s) {
     std::scoped_lock lock(lifecycle_);
@@ -71,7 +72,7 @@ void CoopService::configure(const Settings& s) {
 
 void CoopService::start(const Settings& s) {
     if (s.mode != "host" && s.mode != "join") return;
-    stop();
+    stopSession();
     std::scoped_lock lock(lifecycle_);
     Puppets::get().configure(s);
     {
@@ -103,6 +104,11 @@ void CoopService::join(const std::string& address, const std::string& name) {
 }
 
 void CoopService::stop() {
+    stopSession();
+    main_thread::post([] { steam::leaveLobby(); });
+}
+
+void CoopService::stopSession() {
     std::unique_ptr<Impl> old;
     {
         std::scoped_lock lock(lifecycle_);
@@ -254,7 +260,17 @@ void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
 // Worker thread: the session
 
 void CoopService::Impl::run(std::stop_token stop) {
-    auto net = makeEnetTransport();
+    // Steam's relay and direct IP side by side: a host takes guests from both, and a
+    // guest's address picks one ("steam:<id>" from an invite, else host:port).
+    std::unique_ptr<ITransport> net;
+    if (auto steamNet = steam::netAvailable() ? steam::makeSteamTransport() : nullptr) {
+        std::vector<TransportRoute> routes;
+        routes.push_back({steam::kAddressPrefix, std::move(steamNet)});
+        routes.push_back({"", makeEnetTransport()});
+        net = makeMultiTransport(std::move(routes));
+    } else {
+        net = makeEnetTransport();
+    }
     SessionConfig cfg;
     cfg.playerName = settings.name;
     if (const auto d = ownDifficulty.load(); d != 255) cfg.difficulty = d;
@@ -287,6 +303,7 @@ void CoopService::Impl::run(std::stop_token stop) {
     CoopStatus st;
     if (settings.mode == "host") {
         host.emplace(*net, cfg, cb);
+        if (steam::netAvailable()) main_thread::post([] { steam::hostLobby(4); });  // invites need a lobby
         if (!host->start(settings.port)) {
             REX::ERROR("co-op: could not listen on UDP {}", settings.port);
             st.mode = CoopStatus::Mode::Disconnected;
@@ -299,7 +316,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         if (!guest->join(settings.address)) {
             REX::ERROR("co-op: bad address {}", settings.address);
             st.mode = CoopStatus::Mode::Disconnected;
-            st.detail = "Bad address. Use host:port, for example 203.0.113.5:27015.";
+            st.detail = "Bad address. Use host:port, for example 203.0.113.5:27015, or accept a Steam invite.";
             owner.publishStatus(st);
             return;
         }

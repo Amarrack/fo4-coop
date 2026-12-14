@@ -8,5 +8,6 @@ namespace wp::plugin::main_thread {
 
 void install();                          // call once from F4SE_PLUGIN_LOAD
 void post(std::function<void()> work);   // thread-safe
+void everyFrame(std::function<void()> work);  // runs every frame after posted work; startup only
 
 }  // namespace wp::plugin::main_thread

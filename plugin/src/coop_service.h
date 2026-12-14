@@ -59,6 +59,7 @@ public:
     std::vector<std::string> takeOutgoingChat();
 
 private:
+    void stopSession();  // ends the session but keeps the Steam lobby (a new one may be starting)
     struct Impl;
     mutable std::mutex      lifecycle_;
     std::unique_ptr<Impl>   impl_;
