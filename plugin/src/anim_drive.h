@@ -44,5 +44,7 @@ struct Stats {
     int           channels = -1;      // channels on its graph that go through our hook; -1 = not looked yet
 };
 Stats stats(RE::Actor* actor);
+// One line for the log: which copied values this stand-in's graph kept, changed or lacks.
+std::string describe(RE::Actor* actor);
 
 }  // namespace wp::plugin::anim_drive

@@ -86,3 +86,22 @@ TEST_CASE("animation floats blend between snapshots") {
     b.push(c);
     CHECK(b.sample(15)->anim[0] == doctest::Approx(100));
 }
+
+TEST_CASE("whole-number animation values switch, they don't blend") {
+    SnapshotBuffer b;
+    auto a = at(10, 0);
+    a.animCount = 2;
+    a.anim[0] = 3;
+    a.anim[1] = 100;
+    a.animStepped = 0b01;
+    auto c = at(20, 0);
+    c.animCount = 2;
+    c.anim[0] = 7;
+    c.anim[1] = 200;
+    c.animStepped = 0b01;
+    b.push(a);
+    b.push(c);
+    CHECK(b.sample(12)->anim[0] == 3);
+    CHECK(b.sample(18)->anim[0] == 7);
+    CHECK(b.sample(15)->anim[1] == doctest::Approx(150));
+}

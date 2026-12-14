@@ -339,6 +339,7 @@ void logState(RE::Actor* actor, const ActorState& s, int animWrites, bool follow
           s.id, d.hooked, d.preUpdates, d.channels, d.channelWrites, s.animCount > 0 ? s.anim[0] : 0.f, d.wrote,
           d.readBack, d.readOk ? "read ok" : "not read", s.locomotion, std::hypot(s.vel.x, s.vel.y), eventsPlayed,
           eventsRefused);
+    LOG_D(Anim, "anim values avatar {}: {}", s.id, anim_drive::describe(actor));
 }
 
 float dist2d(const RE::NiPoint3& a, const Vec3& b) {
@@ -360,6 +361,7 @@ void Puppets::configure(const Settings& s) {
     slideAiOff_ = s.slideAiOff;
     animMoveStart_ = s.animMoveStart.c_str();
     animMoveStop_ = s.animMoveStop.c_str();
+    weaponDrawNative_ = s.weaponDraw != "papyrus";
     customBase_ = s.puppetCustomBase;
     standinPlugin_ = s.standinPlugin;
     syncLooks_ = s.syncLooks;
@@ -414,7 +416,7 @@ void Puppets::configure(const Settings& s) {
             animFloats_.push_back(vars.back().name);
         }
     for (const auto& n : s.animBools)
-        if (animBools_.size() < 16) animBools_.emplace_back(n.c_str());
+        if (animBools_.size() < 32) animBools_.emplace_back(n.c_str());
     anim_drive::configure(std::move(vars), animBools_);
     anim_events::configure(s.animSync && s.animEvents, s.animEventSkip);
     static bool framed = false;
@@ -929,10 +931,27 @@ void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
     }
     if (p.weaponCooldown > 0) --p.weaponCooldown;
     const bool wantDrawn = (s.flags & ActorFlags::kWeaponDrawn) != 0;
-    if (wantDrawn != actor->GetWeaponMagicDrawn() && p.weaponCooldown == 0) {
-        LOG_D(Anim, "step: {}", wantDrawn ? "DrawWeapon" : "SheatheWeapon");
-        fire(actor, wantDrawn ? "DrawWeapon" : "SheatheWeapon");
+    if (static_cast<int>(wantDrawn) != p.weaponWant) {
+        p.weaponWant = wantDrawn;
+        p.weaponTries = 0;
+    }
+    if (wantDrawn != actor->GetWeaponMagicDrawn() && p.weaponCooldown == 0 && p.weaponTries < 6) {
+        ++p.weaponTries;
+        // Retest 8: the DrawWeapon script call ran but the stand-in never drew (an NPC
+        // out of combat puts it away again), so fists and punches never showed. The
+        // actor's own draw function is the default; every third try falls back to the
+        // script call in case the native one is refused.
+        const bool native = weaponDrawNative_ && p.weaponTries % 3 != 0;
+        LOG_D(Anim, "step: {} ({}, try {}) on avatar {}'s stand-in", wantDrawn ? "draw weapon" : "put weapon away",
+              native ? "native" : "script", p.weaponTries, s.id);
+        if (native) actor->DrawWeaponMagicHands(wantDrawn);
+        else fire(actor, wantDrawn ? "DrawWeapon" : "SheatheWeapon");
         p.weaponCooldown = kTickRate * 3 / 2;
+        p.weaponChecked = false;
+    } else if (!p.weaponChecked && p.weaponCooldown == 0) {
+        p.weaponChecked = true;
+        LOG_D(Anim, "avatar {}'s stand-in weapon drawn: {} (its player: {}), after {} tries", s.id,
+              actor->GetWeaponMagicDrawn(), wantDrawn, p.weaponTries);
     }
 }
 

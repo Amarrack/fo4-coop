@@ -87,7 +87,12 @@ std::optional<ActorState> SnapshotBuffer::sample(double tick, double maxExtrapol
     out.yaw = lerpAngle(a.yaw, b.yaw, t);
     out.health = a.health + (b.health - a.health) * t;
     const int n = std::min(a.animCount, b.animCount);
-    for (int i = 0; i < n; ++i) out.anim[i] = a.anim[i] + (b.anim[i] - a.anim[i]) * t;
+    for (int i = 0; i < n; ++i) {
+        // Whole numbers (state ids) are never blended: halfway between state 3 and
+        // state 7 is not state 5. They switch at the midpoint like the other flags.
+        const bool stepped = (((a.animStepped | b.animStepped) >> i) & 1u) != 0;
+        out.anim[i] = stepped ? (t < 0.5f ? a.anim[i] : b.anim[i]) : a.anim[i] + (b.anim[i] - a.anim[i]) * t;
+    }
     // Discrete fields switch at the midpoint.
     if (t < 0.5f) {
         out.locomotion = a.locomotion;

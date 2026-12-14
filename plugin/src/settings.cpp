@@ -70,6 +70,7 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "anim_move_start") s.animMoveStart = val;
         else if (key == "anim_move_stop") s.animMoveStop = val;
         else if (key == "move_mode") s.moveMode = val;
+        else if (key == "weapon_draw") s.weaponDraw = val;
         else if (key == "spawn_method") s.spawnMethod = val;
         else if (key == "puppet_custom_base") s.puppetCustomBase = toBool(val);
         else if (key == "sync_looks") s.syncLooks = toBool(val);

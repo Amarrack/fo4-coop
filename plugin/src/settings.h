@@ -18,11 +18,23 @@ struct Settings {
     // Animation sync. The same names must be listed on every PC (it is the same INI file).
     bool                     animSync = true;
     // Graph variables copied from each player to their stand-in. "int:Name" is an int.
-    // Names the game's graph lacks are logged as MISSING and do nothing. At most 12 and 16.
-    std::vector<std::string> animFloats = {"Speed", "Direction", "TurnDelta", "SpeedSmoothed", "TurnDeltaSmoothed",
-                                           "DirectionDegrees", "Pitch", "int:iSyncIdleLocomotion",
-                                           "int:iSyncSprintState"};
-    std::vector<std::string> animBools = {"IsSprinting", "isJumping", "IsAttacking", "IsBlocking", "IsReloading"};
+    // Names the game's graph lacks are logged as MISSING and do nothing. At most 48 and 32.
+    std::vector<std::string> animFloats = {
+        "Speed", "Direction", "TurnDelta", "SpeedSmoothed", "TurnDeltaSmoothed", "Pitch", "SampledSpeed",
+        "speedDamped", "fSpeedWalk", "fSpeedRun", "WalkSpeedMult", "JogSpeedMult", "RunSpeedMult",
+        "fLocomotionWalkPlaybackSpeed", "fLocomotionJogPlaybackSpeed", "fLocomotionRunPlaybackSpeed",
+        "fLocomotionSneakWalkPlaybackSpeed", "fLocomotionSneakRunPlaybackSpeed", "AimHeadingCurrent",
+        "AimPitchCurrent", "int:iState", "int:iIsPlayer", "int:iSyncIdleLocomotion", "int:iSyncSprintState",
+        "int:iSyncTurnState", "int:iSyncWalkRun", "int:iSyncSneakWalkRun", "int:iSyncLocomotionSpeed",
+        "int:iLocomotionSpeedState", "int:iSyncRunDirection", "int:iSyncDirection", "int:iSyncForwardBackward",
+        "int:iSyncJumpState", "int:iSyncReadyAlertRelaxed", "int:iSyncGunDown", "int:iSyncSightedState",
+        "int:iSyncFireState", "int:iSyncShuffleState", "int:iAttackState", "int:iMeleeState", "int:iIsInSneak",
+        "int:iRifleDrawnStateID", "int:iWeaponChargeMode", "int:RifleDrawnCurrentState",
+        "int:CurrentJumpState"};
+    std::vector<std::string> animBools = {
+        "IsPlayer", "IsNPC", "TEMPIsPlayer", "IsSprinting", "isJumping", "bInJumpState", "IsSneaking",
+        "bIsSneaking", "isAttacking", "IsBlocking", "isReloading", "IsAttackReady", "isAttackNotReady",
+        "bAimActive", "bEquipOk", "bShouldBeDrawn", "bIsSynced", "isFiring", "bIsThrowing"};
     // One-off animations: the events our player's graph accepts are replayed on the
     // stand-ins elsewhere. animEventSkip: names never sent.
     bool                     animEvents = true;
@@ -35,6 +47,9 @@ struct Settings {
     std::string              animMoveStart = "moveStart";
     std::string              animMoveStop = "moveStop";  // false: EnableAI(false) on stand-ins (teleport mode only)
     std::string              moveMode = "exact";    // exact (teleport, follow) | path
+    // How a stand-in draws and puts away its weapon or fists: native (the actor's own
+    // draw function) or papyrus (the DrawWeapon script call, which retest 8 saw ignored).
+    std::string              weaponDraw = "native";
     std::string              spawnMethod = "papyrus";  // papyrus (PlaceActorAtMe) | engine
     bool                     puppetCustomBase = false;  // experimental: own NPC-free base per stand-in
     // Use the blank stand-in characters in WastelandParty.esl (one per player slot).

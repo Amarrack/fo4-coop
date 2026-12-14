@@ -15,7 +15,7 @@ inline constexpr PlayerId kNoPlayer      = 0xFF;
 inline constexpr NetId    kInvalidNetId  = 0;
 inline constexpr int      kMaxPlayers    = 4;
 inline constexpr int      kTickRate      = 30;   // snapshots per second
-inline constexpr int      kMaxAnimFloats = 12;    // animation graph floats carried per snapshot
+inline constexpr int      kMaxAnimFloats = 48;    // animation graph values (floats and whole numbers) carried per snapshot
 
 struct Vec3 {
     float x = 0, y = 0, z = 0;
@@ -38,7 +38,10 @@ struct ActorState {
     // Animation graph variables, in the order the session agreed on (e.g. Speed, Direction).
     std::uint8_t  animCount = 0;
     std::array<float, kMaxAnimFloats> anim{};
-    std::uint16_t animBools = 0;   // up to 16 graph bools, same agreement
+    // Bit i set: anim[i] is a whole number (a state id, a mode). It is sent exactly and
+    // never blended between two samples.
+    std::uint64_t animStepped = 0;
+    std::uint32_t animBools = 0;   // up to 32 graph bools, same agreement
 };
 
 namespace ActorFlags {

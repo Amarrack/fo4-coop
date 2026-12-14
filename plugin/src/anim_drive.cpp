@@ -29,7 +29,7 @@ constexpr std::size_t kSlots = 8;
 struct Values {
     std::array<float, kMaxAnimFloats> floats{};
     int           count = 0;
-    std::uint16_t bools = 0;
+    std::uint32_t bools = 0;
 };
 
 constexpr std::size_t kMaxTables = 32;     // distinct channel classes we can hook
@@ -47,6 +47,12 @@ struct Slot {
     std::array<std::atomic<const void*>, kMaxInstances> instances{};
     std::atomic<int>           instanceCount{0};
     std::atomic<bool>          scanListLogged{false}, scanProblemLogged{false};
+    // What the graph held after one of its recent updates, next to what we wrote
+    // before it (twice a second; under g_mtx).
+    Values        sent, after;
+    std::uint64_t afterFound = 0;      // bit i: value i exists on this graph
+    std::uint32_t afterBoolFound = 0;
+    bool          haveAfter = false;
     Values                     values;           // under g_mtx
     std::atomic<std::uint64_t> preUpdates{0};
     std::atomic<float>         wrote{0}, readBack{0};
@@ -63,6 +69,7 @@ std::atomic<update_t>       g_origPre{nullptr}, g_origPost{nullptr};
 std::atomic<std::uintptr_t> g_hookedVtable{0};
 
 void scanChannels(Slot& slot, const void* managerRef);
+void compareAfterUpdate(Slot& slot, const Holder* self);
 
 Slot* find(const Holder* h) {
     for (auto& s : g_slots)
@@ -97,11 +104,51 @@ void preThunk(const Holder* self, const GraphMgr& mgr) {
     slot->preUpdates.fetch_add(1, std::memory_order_relaxed);
 }
 
+// Reads every copied value back after a graph update and keeps it next to what was
+// written before that update: the status line then names the values this stand-in's
+// graph lacks, and the ones it changed (computed by the graph itself or by the engine).
+void compareAfterUpdate(Slot& slot, const Holder* self) {
+    Values sent;
+    std::vector<Var> floats;
+    std::vector<RE::BSFixedString> bools;
+    {
+        std::scoped_lock lock(g_mtx);
+        sent = slot.values;
+        floats = g_floats;
+        bools = g_bools;
+    }
+    Values after;
+    std::uint64_t found = 0;
+    std::uint32_t boolFound = 0;
+    const auto n = std::min<std::size_t>(static_cast<std::size_t>((std::max)(sent.count, 0)), floats.size());
+    after.count = static_cast<int>(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        float f = 0;
+        std::int32_t whole = 0;
+        const bool ok = floats[i].isInt ? self->GetGraphVariableImplInt(floats[i].name, whole)
+                                        : self->GetGraphVariableImplFloat(floats[i].name, f);
+        after.floats[i] = floats[i].isInt ? static_cast<float>(whole) : f;
+        if (ok) found |= std::uint64_t{1} << i;
+    }
+    for (std::size_t i = 0; i < bools.size() && i < 32; ++i) {
+        bool b = false;
+        if (self->GetGraphVariableImplBool(bools[i], b)) boolFound |= std::uint32_t{1} << i;
+        if (b) after.bools |= std::uint32_t{1} << i;
+    }
+    std::scoped_lock lock(g_mtx);
+    slot.sent = sent;
+    slot.after = after;
+    slot.afterFound = found;
+    slot.afterBoolFound = boolFound;
+    slot.haveAfter = true;
+}
+
 void postThunk(const Holder* self, const GraphMgr& mgr) {
     if (const auto orig = g_origPost.load()) orig(self, mgr);
     Slot* slot = find(self);
     if (!slot) return;
-    slot->postUpdates.fetch_add(1, std::memory_order_relaxed);
+    const auto update = slot->postUpdates.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (update % 30 == 0) compareAfterUpdate(*slot, self);
     RE::BSFixedString first;
     bool isInt = false;
     {
@@ -517,6 +564,7 @@ void drive(RE::Actor* actor, const ActorState& s) {
                 candidate.postUpdates = 0;
                 candidate.channels = -1;
                 candidate.instanceCount = 0;
+                candidate.haveAfter = false;
                 candidate.scanListLogged = false;
                 candidate.scanProblemLogged = false;
                 for (auto& c : candidate.channelLogged) c = false;
@@ -555,6 +603,36 @@ void releaseAll() {
         s.actor.store(nullptr, std::memory_order_release);
     }
     g_driven = 0;
+}
+
+std::string describe(RE::Actor* actor) {
+    if (!actor) return {};
+    const Slot* slot = find(static_cast<const Holder*>(actor));
+    if (!slot) return "not driven";
+    std::scoped_lock lock(g_mtx);
+    if (!slot->haveAfter) return "nothing read back yet";
+    std::string missing, changed;
+    int same = 0;
+    const auto n = std::min<std::size_t>(static_cast<std::size_t>((std::max)(slot->after.count, 0)), g_floats.size());
+    for (std::size_t i = 0; i < n; ++i) {
+        const char* name = g_floats[i].name.c_str();
+        if (!((slot->afterFound >> i) & 1u)) {
+            missing += std::format("{} ", name);
+        } else if (std::abs(slot->sent.floats[i] - slot->after.floats[i]) > (g_floats[i].isInt ? 0.5f : 1.0f)) {
+            changed += std::format("{} sent {:.1f} has {:.1f}, ", name, slot->sent.floats[i], slot->after.floats[i]);
+        } else {
+            ++same;
+        }
+    }
+    for (std::size_t i = 0; i < g_bools.size() && i < 32; ++i) {
+        const char* name = g_bools[i].c_str();
+        const unsigned sent = (slot->sent.bools >> i) & 1u, has = (slot->after.bools >> i) & 1u;
+        if (!((slot->afterBoolFound >> i) & 1u)) missing += std::format("{} ", name);
+        else if (sent != has) changed += std::format("{} sent {} has {}, ", name, sent, has);
+        else ++same;
+    }
+    return std::format("{} values kept as sent; changed by the graph: {}; not on this graph: {}", same,
+                       changed.empty() ? "none" : changed, missing.empty() ? "none" : missing);
 }
 
 Stats stats(RE::Actor* actor) {

@@ -117,3 +117,51 @@ TEST_CASE("Appearance and Equipment round-trip") {
     CHECK(ge->items[0] == e.items[0]);
     CHECK(ge->items[1].mods.empty());
 }
+
+TEST_CASE("animation values: whole numbers travel exactly, big numbers aren't clipped") {
+    ActorState s;
+    s.id = 7;
+    s.tick = 5;
+    s.animCount = 6;
+    s.anim = {};
+    s.anim[0] = 500.0f;         // a speed
+    s.anim[1] = 3.0f;           // a state id
+    s.anim[2] = 70000.0f;       // a large state id
+    s.anim[3] = -4.0f;          // a negative whole number
+    s.anim[4] = 5000.5f;        // a number outside the compact range
+    s.anim[5] = 0.25f;
+    s.animStepped = 0b001110;
+    s.animBools = (1u << 20) | 1u;
+    auto m = decode(encode(ActorSnapshot{s}));
+    REQUIRE(m);
+    const auto d = std::get<ActorSnapshot>(*m).state;
+    REQUIRE(d.animCount == 6);
+    CHECK(d.anim[0] == doctest::Approx(500.0f).epsilon(0.001));
+    CHECK(d.anim[1] == 3.0f);
+    CHECK(d.anim[2] == 70000.0f);
+    CHECK(d.anim[3] == -4.0f);
+    CHECK(d.anim[4] == 5000.5f);
+    CHECK(d.anim[5] == doctest::Approx(0.25f).epsilon(0.2));
+    CHECK(d.animStepped == 0b001110);
+    CHECK(d.animBools == ((1u << 20) | 1u));
+}
+
+TEST_CASE("a full list of animation values fits in one snapshot") {
+    ActorState s;
+    s.id = 7;
+    s.animCount = static_cast<std::uint8_t>(kMaxAnimFloats);
+    for (int i = 0; i < kMaxAnimFloats; ++i) {
+        s.anim[static_cast<std::size_t>(i)] = static_cast<float>(i);
+        if (i % 2) s.animStepped |= std::uint64_t{1} << i;
+    }
+    s.animBools = 0xFFFFFFFFu;
+    const auto bytes = encode(ActorSnapshot{s});
+    CHECK(bytes.size() <= 160);
+    auto m = decode(bytes);
+    REQUIRE(m);
+    const auto d = std::get<ActorSnapshot>(*m).state;
+    REQUIRE(d.animCount == kMaxAnimFloats);
+    CHECK(d.anim[kMaxAnimFloats - 1] == static_cast<float>(kMaxAnimFloats - 1));
+    CHECK(d.animStepped == s.animStepped);
+    CHECK(d.animBools == 0xFFFFFFFFu);
+}

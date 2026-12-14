@@ -1,6 +1,7 @@
 #include "wp/messages.h"
 
 #include <algorithm>
+#include <cmath>
 #include <numbers>
 
 #include "wp/bitstream.h"
@@ -27,10 +28,35 @@ void put(BitWriter& w, const ActorState& s) {
     w.writeU8(s.flags);
     w.writeQuantized(s.health, 0.0f, 1.0f, 8);
     const int n = std::min<int>(s.animCount, kMaxAnimFloats);
-    w.writeBits(static_cast<std::uint32_t>(n), 4);
-    for (int i = 0; i < n; ++i) w.writeQuantized(s.anim[i], -kAnimRange, kAnimRange, 16);
+    w.writeBits(static_cast<std::uint32_t>(n), 6);
+    // Two bits say how each value travels: 0 = number in +-1024 in 16 bits, 1 = any
+    // number in 32 bits, 2 = whole number 0..255 in 8 bits, 3 = any whole number in 32.
+    for (int i = 0; i < n; ++i) {
+        const float v = s.anim[i];
+        if ((s.animStepped >> i) & 1u) {
+            const auto whole = static_cast<std::int32_t>(std::lround(std::clamp(v, -2.0e9f, 2.0e9f)));
+            if (whole >= 0 && whole <= 255) {
+                w.writeBits(2, 2);
+                w.writeBits(static_cast<std::uint32_t>(whole), 8);
+            } else {
+                w.writeBits(3, 2);
+                w.writeU32(static_cast<std::uint32_t>(whole));
+            }
+        } else if (v >= -kAnimRange && v <= kAnimRange) {
+            w.writeBits(0, 2);
+            w.writeQuantized(v, -kAnimRange, kAnimRange, 16);
+        } else {
+            w.writeBits(1, 2);
+            w.writeFloat(v);
+        }
+    }
     w.writeBool(s.animBools != 0);
-    if (s.animBools) w.writeU16(s.animBools);
+    if (s.animBools) {
+        const bool wide = s.animBools > 0xFFFFu;  // flags past the 16th are rare
+        w.writeBool(wide);
+        if (wide) w.writeU32(s.animBools);
+        else w.writeU16(static_cast<std::uint16_t>(s.animBools));
+    }
 }
 
 ActorState getActorState(BitReader& r) {
@@ -47,10 +73,22 @@ ActorState getActorState(BitReader& r) {
     s.locomotion = static_cast<std::uint16_t>(r.readBits(2));
     s.flags = r.readU8();
     s.health = r.readQuantized(0.0f, 1.0f, 8);
-    s.animCount = static_cast<std::uint8_t>(r.readBits(4));
-    if (s.animCount > kMaxAnimFloats) s.animCount = kMaxAnimFloats;
-    for (int i = 0; i < s.animCount; ++i) s.anim[i] = r.readQuantized(-kAnimRange, kAnimRange, 16);
-    if (r.readBool()) s.animBools = r.readU16();
+    const int sent = static_cast<int>(r.readBits(6));
+    s.animCount = static_cast<std::uint8_t>(std::min(sent, kMaxAnimFloats));
+    for (int i = 0; i < sent; ++i) {
+        float v = 0;
+        bool  stepped = false;
+        switch (r.readBits(2)) {
+            case 0: v = r.readQuantized(-kAnimRange, kAnimRange, 16); break;
+            case 1: v = r.readFloat(); break;
+            case 2: v = static_cast<float>(r.readBits(8)); stepped = true; break;
+            default: v = static_cast<float>(static_cast<std::int32_t>(r.readU32())); stepped = true; break;
+        }
+        if (i >= kMaxAnimFloats) continue;  // a newer peer sent more than we keep
+        s.anim[i] = std::isfinite(v) ? v : 0.0f;
+        if (stepped) s.animStepped |= std::uint64_t{1} << i;
+    }
+    if (r.readBool()) s.animBools = r.readBool() ? r.readU32() : r.readU16();
     return s;
 }
 

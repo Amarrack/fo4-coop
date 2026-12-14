@@ -103,6 +103,9 @@ private:
         int  stateTicks = 0;             // for the 5-second state log line
         int  animWrites = 0;             // graph floats written since the last state log
         int  weaponCooldown = 0;
+        int  weaponWant = -1;            // last wanted drawn state (-1 = none yet)
+        int  weaponTries = 0;            // draw/put-away tries since it changed
+        bool weaponChecked = true;       // result of the last try logged
         int  readyTicks = 0;             // ticks since the body (3D) loaded; gear waits for it
         int  jobGap = 0;                 // ticks to wait before the next Papyrus call
         Vec3 lastTarget{};       // last position its player reported (for jump logging)
@@ -133,6 +136,7 @@ private:
     bool puppetAi_ = true;
     bool slideAiOff_ = true;
     RE::BSFixedString animMoveStart_, animMoveStop_;
+    bool weaponDrawNative_ = true;
     bool customBase_ = true;
     bool standinPlugin_ = false;
     bool warnedNoPlugin_ = false;
