@@ -7,11 +7,13 @@
 // object. This module:
 //   - measures the real frame rate and how fast the game's own clock runs against real
 //     time (1.00 = right; the number says whether game speed is tied to the frame rate);
-//   - finds a high-FPS fix that is already installed (High FPS Physics Fix and the
-//     like) and then leaves the physics alone;
-//   - otherwise, above 60 frames a second, sets the physics step to the real frame time
-//     (INI physics_step = auto), the same thing the well-known manual INI tweak does
-//     for one fixed frame rate.
+//   - finds the installed high-FPS fix (High FPS Physics Fix, Nexus mod 44798, which
+//     unties both physics and game speed from the frame rate) and leaves the physics
+//     to it. Co-op requires it on every PC (INI require_high_fps_fix): without it
+//     nobody hosts or joins, see sessionBlocker();
+//   - only when that requirement is switched off: above 60 frames a second, sets the
+//     physics step to the real frame time (INI physics_step = auto), the same thing
+//     the well-known manual INI tweak does for one fixed frame rate.
 // Everything co-op sends is timed in real seconds, never in frames, so players at
 // different frame rates stay in sync as long as each game's clock is right.
 #include <string>
@@ -21,6 +23,13 @@
 namespace wp::plugin::frame_pace {
 
 void configure(const Settings& s);
+
+// File name of the loaded high-FPS fix ("HighFPSPhysicsFix.dll"), empty when there is
+// none. Any thread; valid once the game's data is loaded (all F4SE plugins are in then).
+std::string installedFix();
+// Why this game may not host or join a session, in words for the player; empty when it
+// may. Any thread.
+std::string sessionBlocker();
 void onFrame();  // game thread, every frame the game runs
 
 struct Stats {

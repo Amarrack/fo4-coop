@@ -3,6 +3,6 @@
   <Name>WastelandParty (Fallout 4 Co-op)</Name>
   <Author>WastelandParty contributors</Author>
   <Version>VERSION</Version>
-  <Description>2-4 player co-op for Fallout 4. Needs F4SE and Address Library (both from Nexus Mods). Open the Co-op window in game with F6.</Description>
+  <Description>2-4 player co-op for Fallout 4. Needs F4SE, Address Library and High FPS Physics Fix (all from Nexus Mods). Open the Co-op window in game with F6.</Description>
   <Groups><element>Gameplay</element></Groups>
 </fomod>

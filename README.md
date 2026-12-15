@@ -48,7 +48,9 @@ to the game folder) and xmake copies the DLL there.
 
 ## In-game test
 
-Requirements: Steam Fallout 4 1.11.240, F4SE 0.7.9, Address Library for F4SE Plugins.
+Requirements: Steam Fallout 4 1.11.240, F4SE 0.7.9, Address Library for F4SE Plugins,
+High FPS Physics Fix (Nexus mod 44798; co-op will not host or join without it, see
+`require_high_fps_fix` in the INI).
 Set `bAlwaysActive=1` under `[General]` in `Fallout4Custom.ini` so the game keeps
 running when you alt-tab to start the bot.
 

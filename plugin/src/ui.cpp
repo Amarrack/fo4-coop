@@ -13,6 +13,7 @@
 
 #include "coop_service.h"
 #include "diag.h"
+#include "frame_pace.h"
 #include "puppets.h"
 #include "main_thread.h"
 #include "steam_net.h"
@@ -151,6 +152,7 @@ const char* modeText(CoopStatus::Mode m) {
         case CoopStatus::Mode::InSession: return "Connected";
         case CoopStatus::Mode::Rejected: return "The host turned you away";
         case CoopStatus::Mode::Disconnected: return "Disconnected";
+        case CoopStatus::Mode::Blocked: return "Can't start co-op yet";
     }
     return "";
 }
@@ -158,6 +160,7 @@ const char* modeText(CoopStatus::Mode m) {
 ImVec4 modeColor(CoopStatus::Mode m) {
     switch (m) {
         case CoopStatus::Mode::Rejected:
+        case CoopStatus::Mode::Blocked:
         case CoopStatus::Mode::Disconnected: return {0.95f, 0.38f, 0.3f, 1.f};
         case CoopStatus::Mode::Off: return theme::hudVec(0.6f);
         default: return theme::hudVec(1.f);
@@ -197,6 +200,14 @@ void drawCoopWindow(const CoopStatus& st, float scale) {
     const bool active = st.mode == CoopStatus::Mode::Hosting || st.mode == CoopStatus::Mode::InSession ||
                         st.mode == CoopStatus::Mode::Connecting;
     if (!active) {
+        // Said before the buttons are pressed, not only after.
+        if (st.mode != CoopStatus::Mode::Blocked) {
+            if (const auto why = frame_pace::sessionBlocker(); !why.empty()) {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.75f, 0.3f, 1.f));
+                ImGui::TextWrapped("%s", why.c_str());
+                ImGui::PopStyleColor();
+            }
+        }
         theme::section("CHARACTER");
         ImGui::InputText("Name", g_name, sizeof(g_name));
         ImGui::TextDisabled("What other players see over your character. Saved for next time.");

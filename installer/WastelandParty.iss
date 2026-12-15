@@ -6,9 +6,9 @@
 ;  - finds Fallout 4 (the game's registry entry, then every Steam library);
 ;  - installs the mod's files into Data and enables WastelandParty.esl in plugins.txt;
 ;  - sets bAlwaysActive=1 so the game keeps running when alt-tabbed during co-op;
-;  - checks for F4SE and Address Library. Their authors don't allow re-uploading them,
-;    so the installer opens their Nexus pages, and installs them from the Downloads
-;    folder once the player has clicked Download there;
+;  - checks for F4SE, Address Library and High FPS Physics Fix. Their authors don't
+;    allow re-uploading them, so the installer opens their Nexus pages, and installs
+;    them from the Downloads folder once the player has clicked Download there;
 ;  - adds a desktop shortcut that starts the game through F4SE.
 
 #ifndef AppVersion
@@ -17,6 +17,7 @@
 
 #define F4SEPage "https://www.nexusmods.com/fallout4/mods/42147?tab=files"
 #define AddrLibPage "https://www.nexusmods.com/fallout4/mods/47327?tab=files"
+#define HighFpsPage "https://www.nexusmods.com/fallout4/mods/44798?tab=files"
 
 [Setup]
 AppId={{7C0B5C3E-4E7A-4E52-9D4E-57A57E1A9C01}
@@ -67,7 +68,7 @@ Filename: "{app}\f4se_loader.exe"; WorkingDir: "{app}"; Description: "Start Fall
 [Code]
 var
   ReqPage: TWizardPage;
-  F4SELabel, AddrLabel, HintLabel: TNewStaticText;
+  F4SELabel, AddrLabel, FpsLabel, HintLabel: TNewStaticText;
 
 { ---------- finding the game ---------- }
 
@@ -129,7 +130,7 @@ begin
   end;
 end;
 
-{ ---------- requirements: F4SE and Address Library ---------- }
+{ ---------- requirements: F4SE, Address Library, High FPS Physics Fix ---------- }
 
 function GameDir(): String;
 begin
@@ -154,8 +155,21 @@ begin
   Result := AnyFile(GameDir() + 'Data\F4SE\Plugins\version-1-11-*.bin');
 end;
 
+{ Co-op needs it on every PC: the mod refuses to host or join without it }
+function HasHighFps(): Boolean;
+begin
+  Result := AnyFile(GameDir() + 'Data\F4SE\Plugins\HighFPS*.dll');
+end;
+
+function HasAllRequirements(): Boolean;
+begin
+  Result := HasF4SE() and HasAddressLibrary() and HasHighFps();
+end;
+
 procedure RefreshRequirements();
 begin
+  if HasHighFps() then FpsLabel.Caption := 'High FPS Physics Fix: installed'
+  else FpsLabel.Caption := 'High FPS Physics Fix: MISSING';
   if HasF4SE() then F4SELabel.Caption := 'F4SE (Script Extender): installed'
   else F4SELabel.Caption := 'F4SE (Script Extender): MISSING';
   if HasAddressLibrary() then AddrLabel.Caption := 'Address Library: installed'
@@ -179,10 +193,12 @@ begin
   if FindFirst(DownloadsDir() + Pattern, R) then begin
     try
       repeat
-        T := Int64(R.LastWriteTime.dwHighDateTime) * 4294967296 + Int64(R.LastWriteTime.dwLowDateTime);
-        if T > BestTime then begin
-          BestTime := T;
-          Result := DownloadsDir() + R.Name;
+        if (R.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then begin
+          T := Int64(R.LastWriteTime.dwHighDateTime) * 4294967296 + Int64(R.LastWriteTime.dwLowDateTime);
+          if T > BestTime then begin
+            BestTime := T;
+            Result := DownloadsDir() + R.Name;
+          end;
         end;
       until not FindNext(R);
     finally
@@ -245,6 +261,55 @@ begin
   else if DirExists(Tmp + '\F4SE') then Result := CopyTree(Tmp, GameDir() + 'Data');
 end;
 
+{ All files named Name under Dir, at any depth, added to Found }
+procedure FindFiles(const Dir, Name: String; var Found: TArrayOfString);
+var
+  R: TFindRec;
+  N: Integer;
+begin
+  if FindFirst(AddBackslash(Dir) + '*', R) then begin
+    try
+      repeat
+        if (R.Name <> '.') and (R.Name <> '..') then begin
+          if (R.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+            FindFiles(AddBackslash(Dir) + R.Name, Name, Found)
+          else if CompareText(R.Name, Name) = 0 then begin
+            N := GetArrayLength(Found);
+            SetArrayLength(Found, N + 1);
+            Found[N] := AddBackslash(Dir) + R.Name;
+          end;
+        end;
+      until not FindNext(R);
+    finally
+      FindClose(R);
+    end;
+  end;
+end;
+
+{ High FPS Physics Fix: wherever its archive keeps HighFPSPhysicsFix.dll, the dll and the
+  .ini beside it go to Data\F4SE\Plugins. An .ini the player already has is kept.
+  Returns 0 = done, 1 = could not unpack, 2 = no dll inside, 3 = several dlls inside
+  (an archive with one per game version: the player has to pick). }
+function InstallHighFpsFrom(const Archive: String): Integer;
+var
+  Tmp, SrcDir, Dst: String;
+  Found: TArrayOfString;
+begin
+  Tmp := ExpandConstant('{tmp}\highfps');
+  if not Extract(Archive, Tmp) then begin Result := 1; exit; end;
+  SetArrayLength(Found, 0);
+  FindFiles(Tmp, 'HighFPSPhysicsFix.dll', Found);
+  if GetArrayLength(Found) = 0 then begin Result := 2; exit; end;
+  if GetArrayLength(Found) > 1 then begin Result := 3; exit; end;
+  SrcDir := ExtractFilePath(Found[0]);
+  Dst := GameDir() + 'Data\F4SE\Plugins\';
+  ForceDirectories(Dst);
+  if not FileCopy(Found[0], Dst + 'HighFPSPhysicsFix.dll', False) then begin Result := 1; exit; end;
+  if FileExists(SrcDir + 'HighFPSPhysicsFix.ini') then
+    FileCopy(SrcDir + 'HighFPSPhysicsFix.ini', Dst + 'HighFPSPhysicsFix.ini', True);
+  Result := 0;
+end;
+
 procedure OpenPage(const Url: String);
 var
   Code: Integer;
@@ -260,6 +325,11 @@ end;
 procedure GetAddrClick(Sender: TObject);
 begin
   OpenPage('{#AddrLibPage}');
+end;
+
+procedure GetFpsClick(Sender: TObject);
+begin
+  OpenPage('{#HighFpsPage}');
 end;
 
 procedure FromDownloadsClick(Sender: TObject);
@@ -282,6 +352,17 @@ begin
     if A = '' then Msg := Msg + 'No Address Library download (a .zip with "Address Library" in its name) found in Downloads.' + #13#10
     else if not InstallAddressLibraryFrom(A) then
       Msg := Msg + 'Could not unpack ' + ExtractFileName(A) + '.' + #13#10;
+  end;
+  if not HasHighFps() then begin
+    A := NewestDownload('*High FPS Physics Fix*.*');
+    if A = '' then A := NewestDownload('*HighFPSPhysicsFix*.*');
+    if A = '' then A := NewestDownload('*44798*.*');
+    if A = '' then Msg := Msg + 'No High FPS Physics Fix download (a file with "High FPS Physics Fix" in its name) found in Downloads.' + #13#10
+    else case InstallHighFpsFrom(A) of
+      1: Msg := Msg + 'Could not unpack ' + ExtractFileName(A) + '. Open it with 7-Zip and copy HighFPSPhysicsFix.dll and .ini into Data\F4SE\Plugins in the Fallout 4 folder.' + #13#10;
+      2: Msg := Msg + ExtractFileName(A) + ' has no HighFPSPhysicsFix.dll inside. Download the main file from the mod''s Files tab.' + #13#10;
+      3: Msg := Msg + ExtractFileName(A) + ' holds more than one HighFPSPhysicsFix.dll. Open it and copy the one for game version 1.11 (with its .ini) into Data\F4SE\Plugins in the Fallout 4 folder.' + #13#10;
+    end;
   end;
   RefreshRequirements();
   if Msg <> '' then MsgBox(Msg, mbInformation, MB_OK);
@@ -315,18 +396,24 @@ begin
 end;
 
 procedure InitializeWizard();
+var
+  Again: TNewButton;
 begin
   ReqPage := CreateCustomPage(wpSelectDir, 'Requirements',
-    'The co-op mod needs F4SE and Address Library (both free, from Nexus Mods).');
+    'The co-op mod needs F4SE, Address Library and High FPS Physics Fix (all free, from Nexus Mods).');
   F4SELabel := NewLabel('', ScaleY(0));
-  AddrLabel := NewLabel('', ScaleY(20));
+  AddrLabel := NewLabel('', ScaleY(18));
+  FpsLabel := NewLabel('', ScaleY(36));
   HintLabel := NewLabel('Their authors only allow downloading them from Nexus. For each one that is missing: ' +
-    'click its button, then Manual Download on the page (for F4SE, the 1.11.x / 0.7.x build; for Address Library, ' +
-    'the file for 1.11.x). When the files are in your Downloads folder, click Install from Downloads.', ScaleY(48));
-  NewButton('1. Get F4SE (opens Nexus)', ScaleY(120), @GetF4SEClick);
-  NewButton('2. Get Address Library (opens Nexus)', ScaleY(152), @GetAddrClick);
-  NewButton('3. Install from Downloads', ScaleY(192), @FromDownloadsClick);
-  NewButton('Check again', ScaleY(224), @CheckAgainClick);
+    'click its button, then Manual Download on the page (F4SE: the 1.11.x / 0.7.x build; the other two: the ' +
+    'file for 1.11.x). When the files are in your Downloads folder, click Install from Downloads.', ScaleY(60));
+  NewButton('1. Get F4SE (opens Nexus)', ScaleY(124), @GetF4SEClick);
+  NewButton('2. Get Address Library (opens Nexus)', ScaleY(154), @GetAddrClick);
+  NewButton('3. Get High FPS Physics Fix (opens Nexus)', ScaleY(184), @GetFpsClick);
+  NewButton('4. Install from Downloads', ScaleY(220), @FromDownloadsClick);
+  Again := NewButton('Check again', ScaleY(220), @CheckAgainClick);
+  Again.Left := ScaleX(270);
+  Again.Width := ScaleX(120);
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
@@ -336,7 +423,7 @@ end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
-  Result := (PageID = ReqPage.ID) and HasF4SE() and HasAddressLibrary();
+  Result := (PageID = ReqPage.ID) and HasAllRequirements();
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
@@ -347,9 +434,14 @@ begin
       mbError, MB_OK);
     Result := False;
   end;
-  if (CurPageID = ReqPage.ID) and not (HasF4SE() and HasAddressLibrary()) then
-    Result := MsgBox('F4SE or Address Library is still missing, so the mod will not load yet. Continue anyway?',
-      mbConfirmation, MB_YESNO) = IDYES;
+  if (CurPageID = ReqPage.ID) and not HasAllRequirements() then begin
+    if not (HasF4SE() and HasAddressLibrary()) then
+      Result := MsgBox('F4SE or Address Library is still missing, so the mod will not load yet. Continue anyway?',
+        mbConfirmation, MB_YESNO) = IDYES
+    else
+      Result := MsgBox('High FPS Physics Fix is still missing. The mod will load, but it will not host or join a co-op game without it. Continue anyway?',
+        mbConfirmation, MB_YESNO) = IDYES;
+  end;
 end;
 
 { ---------- installing ---------- }

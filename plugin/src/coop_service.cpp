@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "diag.h"
+#include "frame_pace.h"
 #include "looks.h"
 #include "main_thread.h"
 #include "puppets.h"
@@ -89,6 +90,17 @@ void CoopService::configure(const Settings& s) {
 
 void CoopService::start(const Settings& s) {
     if (s.mode != "host" && s.mode != "join") return;
+    // Every PC in a session runs High FPS Physics Fix (Nick's decision, Dec 15): each
+    // game checks itself, so neither a host nor a guest gets in without it.
+    if (const auto why = frame_pace::sessionBlocker(); !why.empty()) {
+        LOG_W(Core, "session not started ({}): {}", s.mode, why);
+        if (running()) return;  // can't happen: a running session passed this check
+        std::scoped_lock l2(shared_);
+        status_ = {};
+        status_.mode = CoopStatus::Mode::Blocked;
+        status_.detail = why;
+        return;
+    }
     stopSession();
     std::scoped_lock lock(lifecycle_);
     Puppets::get().configure(s);
