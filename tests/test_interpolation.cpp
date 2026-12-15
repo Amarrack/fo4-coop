@@ -26,9 +26,9 @@ TEST_CASE("interpolates between snapshots") {
 
 TEST_CASE("extrapolates with velocity, then holds") {
     SnapshotBuffer b;
-    b.push(at(10, 0, 300));  // 300 units/s = 10 units per tick at 30 Hz
-    CHECK(b.sample(13)->pos.x == doctest::Approx(30));
-    CHECK(b.sample(100, 6)->pos.x == doctest::Approx(60));
+    b.push(at(10, 0, 300));  // 300 units/s = 5 units per tick at 60 Hz
+    CHECK(b.sample(13)->pos.x == doctest::Approx(15));
+    CHECK(b.sample(100, 6)->pos.x == doctest::Approx(30));
 }
 
 TEST_CASE("drops stale and duplicate snapshots") {

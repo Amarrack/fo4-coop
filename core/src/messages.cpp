@@ -14,6 +14,12 @@ constexpr float kMaxSpeed = 2048.0f;  // game units per second, generous for spr
 constexpr std::size_t kMaxChat = 256;
 constexpr float kAnimRange = 1024.0f;  // graph floats are speeds (units/s) or angles; 16 bits gives ~0.03 steps
 
+float wrapAngle(float a) {
+    if (!std::isfinite(a)) return 0.0f;
+    a = std::fmod(a, kTwoPi);
+    return a < 0.0f ? a + kTwoPi : a;
+}
+
 void put(BitWriter& w, const ActorState& s) {
     w.writeU32(s.id);
     w.writeU32(s.tick);
@@ -199,10 +205,45 @@ struct Encoder {
         w.writeU8(static_cast<std::uint8_t>(MsgType::NpcGone));
         w.writeU32(m.id);
     }
+    void operator()(const SnapshotBatch& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::SnapshotBatch));
+        const auto n = std::min(m.states.size(), kMaxBatchStates);
+        w.writeU8(static_cast<std::uint8_t>(n));
+        for (std::size_t i = 0; i < n; ++i) put(w, m.states[i]);
+    }
+    void putObjects(MsgType type, const std::vector<ObjectState>& objects) {
+        w.writeU8(static_cast<std::uint8_t>(type));
+        const auto n = std::min(objects.size(), kMaxBatchObjects);
+        w.writeU8(static_cast<std::uint8_t>(n));
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto& o = objects[i];
+            w.writeU8(o.owner);
+            w.writeU32(o.ref);
+            w.writeU32(o.base);
+            w.writeFloat(o.pos.x);
+            w.writeFloat(o.pos.y);
+            w.writeFloat(o.pos.z);
+            w.writeQuantized(wrapAngle(o.angle.x), 0.0f, kTwoPi, 14);
+            w.writeQuantized(wrapAngle(o.angle.y), 0.0f, kTwoPi, 14);
+            w.writeQuantized(wrapAngle(o.angle.z), 0.0f, kTwoPi, 14);
+            w.writeQuantized(o.vel.x, -kMaxSpeed, kMaxSpeed, 14);
+            w.writeQuantized(o.vel.y, -kMaxSpeed, kMaxSpeed, 14);
+            w.writeQuantized(o.vel.z, -kMaxSpeed, kMaxSpeed, 14);
+        }
+    }
+    void operator()(const ObjectMoves& m) { putObjects(MsgType::ObjectMoves, m.objects); }
+    void operator()(const ObjectRest& m) { putObjects(MsgType::ObjectRest, m.objects); }
+    void operator()(const ObjectGone& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::ObjectGone));
+        w.writeU8(m.owner);
+        w.writeU32(m.ref);
+    }
     void operator()(const AnimEvent& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::AnimEvent));
         w.writeU32(m.actor);
         w.writeString(m.name.substr(0, kMaxAnimEventName));
+        w.writeU32(m.tick);
+        w.writeU16(m.seq);
     }
     void operator()(const Appearance& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::Appearance));
@@ -374,10 +415,53 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             out = m;
             break;
         }
+        case MsgType::SnapshotBatch: {
+            SnapshotBatch m;
+            const std::size_t n = r.readU8();
+            if (n > kMaxBatchStates) return std::nullopt;
+            for (std::size_t i = 0; i < n && !r.overflowed(); ++i) m.states.push_back(getActorState(r));
+            out = std::move(m);
+            break;
+        }
+        case MsgType::ObjectMoves:
+        case MsgType::ObjectRest: {
+            std::vector<ObjectState> objects;
+            const std::size_t n = r.readU8();
+            if (n > kMaxBatchObjects) return std::nullopt;
+            for (std::size_t i = 0; i < n && !r.overflowed(); ++i) {
+                ObjectState o;
+                o.owner = r.readU8();
+                o.ref = r.readU32();
+                o.base = r.readU32();
+                o.pos.x = r.readFloat();
+                o.pos.y = r.readFloat();
+                o.pos.z = r.readFloat();
+                o.angle.x = r.readQuantized(0.0f, kTwoPi, 14);
+                o.angle.y = r.readQuantized(0.0f, kTwoPi, 14);
+                o.angle.z = r.readQuantized(0.0f, kTwoPi, 14);
+                o.vel.x = r.readQuantized(-kMaxSpeed, kMaxSpeed, 14);
+                o.vel.y = r.readQuantized(-kMaxSpeed, kMaxSpeed, 14);
+                o.vel.z = r.readQuantized(-kMaxSpeed, kMaxSpeed, 14);
+                if (!std::isfinite(o.pos.x) || !std::isfinite(o.pos.y) || !std::isfinite(o.pos.z)) return std::nullopt;
+                objects.push_back(o);
+            }
+            if (type == MsgType::ObjectMoves) out = ObjectMoves{std::move(objects)};
+            else out = ObjectRest{std::move(objects)};
+            break;
+        }
+        case MsgType::ObjectGone: {
+            ObjectGone m;
+            m.owner = r.readU8();
+            m.ref = r.readU32();
+            out = m;
+            break;
+        }
         case MsgType::AnimEvent: {
             AnimEvent m;
             m.actor = r.readU32();
             m.name = r.readString();
+            m.tick = r.readU32();
+            m.seq = r.readU16();
             if (m.name.empty() || m.name.size() > kMaxAnimEventName) return std::nullopt;
             out = m;
             break;
@@ -439,7 +523,9 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
 
 bool isReliable(const Message& msg) {
     return !std::holds_alternative<ActorSnapshot>(msg) && !std::holds_alternative<Heartbeat>(msg) &&
-           !std::holds_alternative<Ping>(msg) && !std::holds_alternative<Pong>(msg);
+           !std::holds_alternative<Ping>(msg) && !std::holds_alternative<Pong>(msg) &&
+           !std::holds_alternative<SnapshotBatch>(msg) && !std::holds_alternative<ObjectMoves>(msg) &&
+           !(std::holds_alternative<AnimEvent>(msg) && std::get<AnimEvent>(msg).fast);
 }
 
 }  // namespace wp

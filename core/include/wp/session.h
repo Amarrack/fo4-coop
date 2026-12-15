@@ -4,6 +4,7 @@
 // Neither knows about Fallout 4: the plugin's Game Adapter plugs in via callbacks.
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <optional>
 #include <string>
@@ -30,6 +31,12 @@ struct SessionConfig {
     Tick          timeoutAfter = kTickRate * 10;     // 10 s of silence drops a player
     // Round-trip and loss measurement: a Ping to every link this often.
     std::uint32_t pingEveryMs = 1000;
+    // publishMany: how many of an actor's earlier states travel again with each new one
+    // (0..3), so a lost packet loses nothing.
+    int           snapshotRepeat = 1;
+    // sendAnimEvent: how many unreliable copies follow the reliable one at once and on the
+    // next ticks (0..3).
+    int           eventRepeat = 2;
     // Wall clock in milliseconds for round trips; unset = steady clock. Tests pass their own.
     std::function<std::uint32_t()> clockMs;
 };
@@ -51,10 +58,36 @@ struct SessionCallbacks {
     // Guest: the host started / stopped sending one of its world's actors.
     std::function<void(const NpcSpawn&)>                 onNpcSpawn;
     std::function<void(NetId)>                           onNpcGone;
+    // Loose objects another player's game is moving (`rest`: where they came to rest),
+    // and one that is gone from its owner's world.
+    std::function<void(const std::vector<ObjectState>&, bool rest)> onObjects;
+    std::function<void(const ObjectGone&)>               onObjectGone;
     std::function<void(const Reject&)>                   onRejected;   // guest only
     // Diagnostics: what the session decides and why, and every packet (for tracing).
     std::function<void(LogLevel, const std::string&)>    onLog;
     std::function<void(const PacketTrace&)>              onPacket;
+};
+
+// Animation events: numbering of what we send, unreliable copies still owed, and the
+// numbers already seen per actor (to drop copies).
+class EventRepeater {
+public:
+    // Numbers `ev` and returns it; `copies` more are owed on the following ticks.
+    AnimEvent stamp(AnimEvent ev, Tick now, int copies);
+    // The unreliable copies due now (each call returns every pending event once).
+    std::vector<AnimEvent> due();
+    // False when this event of this actor was seen before.
+    bool firstTime(const AnimEvent& ev);
+    void forget(NetId actor);
+
+private:
+    struct Seen {
+        std::array<std::uint16_t, 32> seqs{};
+        std::size_t                   next = 0, count = 0;
+    };
+    std::unordered_map<NetId, std::uint16_t> nextSeq_;
+    std::unordered_map<NetId, Seen>          seen_;
+    std::vector<std::pair<AnimEvent, int>>   owed_;
 };
 
 class HostSession {
@@ -66,6 +99,14 @@ public:
 
     // Host's own avatar and host-owned NPCs.
     void publish(const ActorState& s);
+    // The same for many actors at once: as few packets as possible, each state preceded
+    // by that actor's last `snapshotRepeat` states. Returns how many packets went out.
+    std::size_t publishMany(const std::vector<ActorState>& states);
+    // Loose objects the host's game is moving / that came to rest / that are gone.
+    void sendObjects(std::vector<ObjectState> objects, bool rest);
+    // `owner`: whose object it was (kNoPlayer = ours); a copy of someone else's that we
+    // picked up is reported with its owner, so the owner removes the original.
+    void sendObjectGone(std::uint32_t ref, PlayerId owner = kNoPlayer);
     NetId spawnNpc(std::uint32_t formId);
     // An actor of the host's world that guests should mirror: registers it (once per
     // reference) and tells every guest, and every guest who joins later. Publish its
@@ -79,7 +120,8 @@ public:
     void sendHit(const HitEvent& hit);
     void sendChat(const std::string& text);
     // An animation event of an actor this machine owns (its own avatar).
-    bool sendAnimEvent(NetId actor, const std::string& name);
+    // `tick`: when it happened (0 = now).
+    bool sendAnimEvent(NetId actor, const std::string& name, Tick tick = 0);
     void kick(PlayerId id);
 
     NetId avatar() const { return avatar_; }
@@ -99,6 +141,9 @@ public:
     std::optional<ActorState> sampleRemote(NetId id, double renderTick) const;
     // Smoothed state now, using the adaptive delay. Use this for drawing.
     std::optional<ActorState> sampleRemoteNow(NetId id, double nowTick) const;
+    // The moment of that actor's own clock that sampleRemoteNow shows at `nowTick`: an event
+    // stamped with a tick up to this one is due. Nothing known about the actor = nullopt.
+    std::optional<double> playbackTick(NetId id, double nowTick) const;
     // Avatars of everyone except the host.
     std::vector<NetId> remoteAvatars() const;
     // Round trip, loss and traffic of every guest's link, by player id.
@@ -143,6 +188,8 @@ private:
     std::unordered_set<std::uint32_t> takenItems_;
     std::size_t       droppedSnapshots_ = 0;
     std::unordered_map<NetId, SnapshotBuffer> remote_;
+    std::unordered_map<NetId, std::deque<ActorState>> sentPast_;  // publishMany: last states per actor
+    EventRepeater events_;
     std::unordered_map<NetId, Appearance> appearance_;
     std::unordered_map<NetId, Equipment> equipment_;
     std::uint32_t lookRevision_ = 0;
@@ -160,11 +207,19 @@ public:
 
     // Sends a snapshot for an actor this player owns. Returns false if not the owner.
     bool publish(const ActorState& s);
+    // The same with repeats (see HostSession::publishMany). States we don't own are left out.
+    std::size_t publishMany(const std::vector<ActorState>& states);
+    // Loose objects our game is moving / that came to rest / that are gone.
+    void sendObjects(std::vector<ObjectState> objects, bool rest);
+    // `owner`: whose object it was (kNoPlayer = ours); a copy of someone else's that we
+    // picked up is reported with its owner, so the owner removes the original.
+    void sendObjectGone(std::uint32_t ref, PlayerId owner = kNoPlayer);
     std::uint16_t requestInteract(InteractRequest req);
     void sendHit(const HitEvent& hit);
     void sendChat(const std::string& text);
     // An animation event of an actor this machine owns (its own avatar).
-    bool sendAnimEvent(NetId actor, const std::string& name);
+    // `tick`: when it happened (0 = now).
+    bool sendAnimEvent(NetId actor, const std::string& name, Tick tick = 0);
     // This player's look and gear. Returns false before the session starts.
     bool publishAppearance(Appearance a);
     bool publishEquipment(Equipment e);
@@ -174,6 +229,9 @@ public:
     // Smoothed state of a remote actor, sampled `delayTicks` behind the newest data.
     std::optional<ActorState> sampleRemote(NetId id, double renderTick) const;
     std::optional<ActorState> sampleRemoteNow(NetId id, double nowTick) const;
+    // The moment of that actor's own clock that sampleRemoteNow shows at `nowTick`: an event
+    // stamped with a tick up to this one is due. Nothing known about the actor = nullopt.
+    std::optional<double> playbackTick(NetId id, double nowTick) const;
 
     State state() const { return state_; }
     // The host's difficulty, known once welcomed. The plugin applies it and keeps it locked.
@@ -210,11 +268,18 @@ private:
     EntityRegistry   registry_;
     std::unordered_map<PlayerId, std::string> players_;
     std::unordered_map<NetId, SnapshotBuffer> remote_;
+    std::unordered_map<NetId, std::deque<ActorState>> sentPast_;  // publishMany: last states per actor
+    EventRepeater events_;
     std::unordered_map<NetId, Appearance> appearance_;
     std::unordered_map<NetId, Equipment> equipment_;
     std::uint32_t lookRevision_ = 0;
 };
 
 const char* toString(RejectReason r);
+
+// Shared by both sessions: turns `states` into SnapshotBatch messages, each state preceded
+// by that actor's last `repeat` states from `past` (oldest first), and records the new ones.
+std::vector<SnapshotBatch> batchWithRepeats(const std::vector<ActorState>& states,
+                                            std::unordered_map<NetId, std::deque<ActorState>>& past, int repeat);
 
 }  // namespace wp

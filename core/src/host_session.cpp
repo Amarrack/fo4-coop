@@ -36,6 +36,7 @@ bool HostSession::start(std::uint16_t port) {
 
 void HostSession::update(Tick now) {
     now_ = now;
+    for (const auto& copy : events_.due()) broadcast(copy);
     TransportEvent ev;
     while (transport_.poll(ev)) {
         switch (ev.type) {
@@ -145,9 +146,35 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
                                                  snap->state.id, static_cast<int>(peer.id), droppedSnapshots_));
             return;
         }
-        remote_[snap->state.id].push(snap->state, now_);
-        if (cb_.onActorState) cb_.onActorState(snap->state);
+        if (remote_[snap->state.id].push(snap->state, now_) && cb_.onActorState) cb_.onActorState(snap->state);
         broadcast(*snap, peer.id);
+    } else if (auto* batch = std::get_if<SnapshotBatch>(&*msg)) {
+        SnapshotBatch onward;
+        for (const auto& s : batch->states) {
+            if (!registry_.isOwner(s.id, peer.id)) {
+                ++droppedSnapshots_;
+                if (forgedLogged_++ < 5 || droppedSnapshots_ % 100 == 0)
+                    log(LogLevel::Debug, std::format("host: dropped a snapshot of {} from player {}: not its owner "
+                                                     "({} dropped so far)",
+                                                     s.id, static_cast<int>(peer.id), droppedSnapshots_));
+                continue;
+            }
+            onward.states.push_back(s);  // repeats included: the others drop what they have
+            if (remote_[s.id].push(s, now_) && cb_.onActorState) cb_.onActorState(s);
+        }
+        if (!onward.states.empty()) broadcast(onward, peer.id);
+    } else if (auto* moves = std::get_if<ObjectMoves>(&*msg)) {
+        for (auto& o : moves->objects) o.owner = peer.id;  // whoever sent it owns it
+        if (cb_.onObjects) cb_.onObjects(moves->objects, false);
+        broadcast(*moves, peer.id);
+    } else if (auto* rest = std::get_if<ObjectRest>(&*msg)) {
+        for (auto& o : rest->objects) o.owner = peer.id;
+        if (cb_.onObjects) cb_.onObjects(rest->objects, true);
+        broadcast(*rest, peer.id);
+    } else if (auto* gone = std::get_if<ObjectGone>(&*msg)) {
+        // About its own object, or about a copy it has of someone else's (it picked it up).
+        if (cb_.onObjectGone) cb_.onObjectGone(*gone);
+        broadcast(*gone, peer.id);
     } else if (auto* req = std::get_if<InteractRequest>(&*msg)) {
         const InteractResult res = decide(*req, peer.id);
         log(LogLevel::Debug, std::format("host: player {} asks action {} on {:08X} (request {}): {}",
@@ -180,8 +207,15 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
                                              "ignored", static_cast<int>(peer.id), ev->name, ev->actor));
             return;
         }
+        if (!events_.firstTime(*ev)) return;  // one of the unreliable copies of an event we have
         if (cb_.onAnimEvent) cb_.onAnimEvent(*ev);
+        // On to the others: reliably, and once more unreliably so the last hop has a spare too.
+        ev->fast = false;
         broadcast(*ev, peer.id);
+        if (cfg_.eventRepeat > 0) {
+            ev->fast = true;
+            broadcast(*ev, peer.id);
+        }
     } else if (auto* chat = std::get_if<Chat>(&*msg)) {
         Chat c{peer.id, chat->text};
         if (cb_.onChat) cb_.onChat(c);
@@ -333,6 +367,7 @@ bool HostSession::untrackNpc(NetId id) {
     const auto* e = registry_.find(id);
     if (!e || e->kind != EntityKind::Npc || e->owner != kHostPlayer) return false;
     registry_.remove(id);
+    sentPast_.erase(id);
     broadcast(NpcGone{id});
     return true;
 }
@@ -380,10 +415,105 @@ void HostSession::sendHit(const HitEvent& hit) {
 
 void HostSession::sendChat(const std::string& text) { broadcast(Chat{kHostPlayer, text}); }
 
-bool HostSession::sendAnimEvent(NetId actor, const std::string& name) {
+bool HostSession::sendAnimEvent(NetId actor, const std::string& name, Tick tick) {
     if (name.empty() || !registry_.isOwner(actor, kHostPlayer)) return false;
-    broadcast(AnimEvent{actor, name});
+    const int copies = std::clamp(cfg_.eventRepeat, 0, 3);
+    AnimEvent ev = events_.stamp(AnimEvent{actor, name, tick ? tick : now_}, now_, copies - 1);
+    broadcast(ev);
+    if (copies > 0) {
+        ev.fast = true;
+        broadcast(ev);
+    }
     return true;
+}
+
+std::size_t HostSession::publishMany(const std::vector<ActorState>& states) {
+    std::vector<ActorState> own;
+    for (const auto& s : states)
+        if (registry_.isOwner(s.id, kHostPlayer)) own.push_back(s);
+    const auto batches = batchWithRepeats(own, sentPast_, cfg_.snapshotRepeat);
+    for (const auto& b : batches) broadcast(b);
+    return batches.size();
+}
+
+void HostSession::sendObjects(std::vector<ObjectState> objects, bool rest) {
+    for (auto& o : objects) o.owner = kHostPlayer;
+    for (std::size_t i = 0; i < objects.size(); i += kMaxBatchObjects) {
+        std::vector<ObjectState> part(objects.begin() + static_cast<std::ptrdiff_t>(i),
+                                      objects.begin() + static_cast<std::ptrdiff_t>(std::min(objects.size(), i + kMaxBatchObjects)));
+        if (rest) broadcast(ObjectRest{std::move(part)});
+        else broadcast(ObjectMoves{std::move(part)});
+    }
+}
+
+void HostSession::sendObjectGone(std::uint32_t ref, PlayerId owner) {
+    broadcast(ObjectGone{owner == kNoPlayer ? kHostPlayer : owner, ref});
+}
+
+std::optional<double> HostSession::playbackTick(NetId id, double nowTick) const {
+    const auto it = remote_.find(id);
+    return it == remote_.end() ? std::nullopt : it->second.playbackTick(nowTick);
+}
+
+// ---- shared helpers ---------------------------------------------------------------------
+
+std::vector<SnapshotBatch> batchWithRepeats(const std::vector<ActorState>& states,
+                                            std::unordered_map<NetId, std::deque<ActorState>>& past, int repeat) {
+    constexpr std::size_t kPerPacket = 20;  // about a kilobyte: under one network packet
+    repeat = std::clamp(repeat, 0, 3);
+    std::vector<SnapshotBatch> out;
+    const auto add = [&](const ActorState& s) {
+        if (out.empty() || out.back().states.size() >= kPerPacket) out.emplace_back();
+        out.back().states.push_back(s);
+    };
+    for (const auto& s : states) {
+        auto& old = past[s.id];
+        while (old.size() > static_cast<std::size_t>(repeat)) old.pop_front();
+        for (const auto& o : old)
+            if (o.tick < s.tick) add(o);
+        add(s);
+        if (old.empty() || old.back().tick < s.tick) old.push_back(s);
+        while (old.size() > static_cast<std::size_t>(repeat)) old.pop_front();
+    }
+    return out;
+}
+
+AnimEvent EventRepeater::stamp(AnimEvent ev, Tick, int copies) {
+    ev.seq = ++nextSeq_[ev.actor];
+    ev.fast = false;
+    if (copies > 0) {
+        AnimEvent copy = ev;
+        copy.fast = true;
+        owed_.emplace_back(std::move(copy), copies);
+    }
+    (void)firstTime(ev);  // our own: a copy relayed back is not new
+    return ev;
+}
+
+std::vector<AnimEvent> EventRepeater::due() {
+    std::vector<AnimEvent> out;
+    for (auto& [ev, left] : owed_) {
+        out.push_back(ev);
+        --left;
+    }
+    std::erase_if(owed_, [](const auto& e) { return e.second <= 0; });
+    return out;
+}
+
+bool EventRepeater::firstTime(const AnimEvent& ev) {
+    auto& s = seen_[ev.actor];
+    for (std::size_t i = 0; i < s.count; ++i)
+        if (s.seqs[i] == ev.seq) return false;
+    s.seqs[s.next] = ev.seq;
+    s.next = (s.next + 1) % s.seqs.size();
+    s.count = std::min(s.count + 1, s.seqs.size());
+    return true;
+}
+
+void EventRepeater::forget(NetId actor) {
+    nextSeq_.erase(actor);
+    seen_.erase(actor);
+    std::erase_if(owed_, [actor](const auto& e) { return e.first.actor == actor; });
 }
 
 void HostSession::publishAppearance(Appearance a) {
