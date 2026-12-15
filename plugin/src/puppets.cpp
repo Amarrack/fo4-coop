@@ -1534,4 +1534,9 @@ bool resetAnimArchetype(RE::Actor* actor) {
     return fire(actor, "ChangeAnimArchetype", static_cast<RE::BGSKeyword*>(nullptr));
 }
 
+bool scriptKill(RE::Actor* actor) {
+    if (!actor) return false;
+    return fire(actor, "Kill", static_cast<RE::Actor*>(nullptr));
+}
+
 }  // namespace wp::plugin

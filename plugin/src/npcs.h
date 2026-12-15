@@ -62,6 +62,19 @@ void playEvent(NetId id, const std::string& name);
 // Guest: gives every actor back to our own game (session over).
 void clear();
 
+// Damage. The host's game owns every actor's health. A guest shows the host's health on
+// its copies; when one of them loses health in the guest's own game while the guest's
+// player is attacking, that loss is the guest's hit: it is queued here (as a fraction of
+// the actor's full health, since a leveled actor can have different numbers per PC), sent
+// to the host, and applied there. Deaths come back from the host like any other state.
+struct Hit {
+    NetId target = kInvalidNetId;
+    float fraction = 0.f;
+};
+std::vector<Hit> takeHits();  // any thread
+// Host: a guest's hit on one of our actors.
+void applyHit(std::uint32_t refForm, float fraction, const std::string& by);
+
 // Lines for the F6 Debug tab and the debug summary. Any thread.
 std::vector<std::string> debugLines();
 

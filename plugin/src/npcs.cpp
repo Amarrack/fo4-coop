@@ -9,10 +9,12 @@
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #include "anim_drive.h"
 #include "anim_spy.h"
 #include "main_thread.h"
+#include "puppets.h"
 #include "wp/interpolation.h"
 
 namespace wp::plugin::npcs {
@@ -32,6 +34,12 @@ std::atomic<bool> g_hold{true};     // npc_hold = events: our own game's events 
 std::atomic<bool> g_events{true};   // npc_events: the host's events are replayed
 std::atomic<bool> g_anim{true};     // anim_sync
 std::atomic<int>  g_stateEvery{5};  // seconds between state lines per actor
+std::atomic<bool> g_health{true};   // npc_health: guests show the host's health on their copies
+std::atomic<bool> g_deaths{true};   // npc_deaths: an actor dead on the host dies on guests
+std::atomic<bool> g_damage{true};   // npc_damage: a guest's own hits are sent to the host
+
+std::mutex       g_hitMtx;
+std::vector<Hit> g_hits;  // under g_hitMtx
 std::mutex                   g_varsMtx;
 std::vector<anim_drive::Var> g_vars;  // the animation values to copy, in the session's order (under g_varsMtx)
 
@@ -121,6 +129,9 @@ void configure(const Settings& s) {
     g_hold = s.npcHold != "none";
     g_events = s.npcEvents;
     g_anim = s.animSync;
+    g_health = s.npcHealth;
+    g_deaths = s.npcDeaths;
+    g_damage = s.npcDamage;
     g_stateEvery = (std::max)(1, s.standinStateEvery);
     {
         std::vector<anim_drive::Var> vars;
@@ -293,6 +304,14 @@ struct Mirror {
     RE::Actor*        driven = nullptr;      // handed to anim_drive (kept to release it)
     const char*       missingWhy = nullptr;  // last reason our copy could not be used
     bool              hostDead = false, deadLogged = false, ownDeadLogged = false;
+    int               killTries = 0;
+    clock::time_point killAt{};
+    bool              ownDeathReported = false;
+    bool              haveHealth = false;
+    float             lastSetHealth = 1.f;   // our copy's health fraction after our last look at it
+    float             ownPending = 0.f;      // our own hits the host has not answered yet (fraction)
+    clock::time_point ownPendingAt{};
+    int               hitsSent = 0, hitLogs = 0, ignoredLogs = 0, healthWrites = 0;
     int               weaponTicks = 0, weaponTries = 0;
     int               events = 0, eventsTaken = 0, eventLogs = 0;
     float             firstGap = 0.f;        // how far our copy was when we first took it over, meters
@@ -301,6 +320,67 @@ struct Mirror {
 };
 std::unordered_map<NetId, Mirror> g_mirrors;
 clock::time_point g_guestSummaryAt{};
+
+clock::time_point g_ownAttackAt{};  // when our own character was last seen attacking
+
+// Our own character is firing or swinging: a health loss on a copy right now is ours.
+// Six seconds cover a grenade's fuse and a burning or bleeding target.
+void noteOwnAttack(clock::time_point now) {
+    const auto* player = RE::PlayerCharacter::GetSingleton();
+    if (!player) return;
+    if (static_cast<unsigned>(player->gunState) == 8u || static_cast<unsigned>(player->meleeAttackState) != 0u)
+        g_ownAttackAt = now;
+}
+bool ownAttackRecent(clock::time_point now) {
+    return g_ownAttackAt != clock::time_point{} && now - g_ownAttackAt < std::chrono::seconds(6);
+}
+
+void queueHit(NetId target, float fraction) {
+    std::scoped_lock lock(g_hitMtx);
+    if (g_hits.size() < 256) g_hits.push_back({target, fraction});
+}
+
+// The host's health on our copy, and our own damage on the way to the host.
+void syncHealth(RE::Actor* actor, Mirror& m, NetId id, float hostHealth, clock::time_point now) {
+    auto* avs = RE::ActorValue::GetSingleton();
+    if (!avs || !avs->health) return;
+    const float maxHp = actor->GetPermanentActorValue(*avs->health);
+    if (maxHp <= 0.f) return;
+    const float cur = actor->GetActorValue(*avs->health) / maxHp;
+    if (m.haveHealth) {
+        const float drop = m.lastSetHealth - cur;
+        if (drop > 0.004f) {
+            if (g_damage && ownAttackRecent(now)) {
+                queueHit(id, drop);
+                m.ownPending += drop;
+                m.ownPendingAt = now;
+                ++m.hitsSent;
+                if (m.hitLogs++ < 20)
+                    LOG_D(Sync, "npc {:08X} ({}): lost {:.0f} health ({:.1f}% of {:.0f}) to us; sent to the host", m.refForm,
+                          m.name, drop * maxHp, drop * 100.f, maxHp);
+            } else if (m.ignoredLogs++ < 6) {
+                LOG_D(Sync, "npc {:08X} ({}): lost {:.0f} health in our game while we were not attacking; not sent "
+                            "(the host's game decides)",
+                      m.refForm, m.name, drop * maxHp);
+            }
+        }
+    }
+    if (m.ownPending > 0.f && now - m.ownPendingAt > std::chrono::milliseconds(700)) m.ownPending = 0.f;
+    const float target = std::clamp(hostHealth - m.ownPending, 0.01f, 1.f);
+    const float diff = target - cur;
+    if (std::abs(diff) > 0.012f) {
+        if (diff > 0.f) actor->RestoreActorValue(*avs->health, diff * maxHp);
+        else actor->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, *avs->health, diff * maxHp);
+        const float after = actor->GetActorValue(*avs->health) / maxHp;
+        if (m.healthWrites++ < 8)
+            LOG_D(Sync, "npc {:08X} ({}): health {:.0f}% in our game, {:.0f}% on the host: set, now {:.0f}%", m.refForm,
+                  m.name, cur * 100.f, hostHealth * 100.f, after * 100.f);
+        m.lastSetHealth = after;
+    } else {
+        m.lastSetHealth = cur;
+    }
+    m.haveHealth = true;
+}
 
 void letGo(Mirror& m) {
     if (!m.driven) return;
@@ -317,6 +397,7 @@ void apply(const std::vector<View>& views) {
         return;
     }
     const auto now = clock::now();
+    noteOwnAttack(now);
     for (auto& [id, m] : g_mirrors) m.seen = false;
     for (const auto& v : views) {
         auto& m = g_mirrors[v.id];
@@ -361,16 +442,36 @@ void apply(const std::vector<View>& views) {
         m.haveTarget = true;
 
         const bool ownDead = isDead(actor);
-        if (m.hostDead != ownDead) {
-            if (m.hostDead && !m.deadLogged) {
+        if (!ownDead && !m.hostDead && g_health) syncHealth(actor, m, v.id, s.health, now);
+        if (m.hostDead && !ownDead) {
+            // Dead on the host: it dies here too.
+            if (!g_deaths) {
+                if (!m.deadLogged)
+                    LOG_W(Sync, "npc {:08X} ({}): dead on the host, alive in our game (npc_deaths = 0)", v.refForm, m.name);
                 m.deadLogged = true;
-                LOG_W(Sync, "npc {:08X} ({}): dead on the host, alive in our game (deaths are not carried over yet)",
-                      v.refForm, m.name);
+            } else if (m.killTries < 3 && now >= m.killAt) {
+                ++m.killTries;
+                m.killAt = now + std::chrono::seconds(2);
+                const bool sent = scriptKill(actor);
+                LOG_I(Sync, "npc {:08X} ({}): dead on the host; killing our copy (try {}): {}", v.refForm, m.name,
+                      m.killTries, sent ? "call sent" : "call REFUSED");
+            } else if (m.killTries >= 3 && now >= m.killAt && !m.deadLogged) {
+                m.deadLogged = true;
+                LOG_W(Sync, "npc {:08X} ({}): dead on the host, but our copy is still alive after 3 tries", v.refForm,
+                      m.name);
             }
-            if (ownDead && !m.ownDeadLogged) {
-                m.ownDeadLogged = true;
-                LOG_W(Sync, "npc {:08X} ({}): dead in our game, alive on the host (deaths are not carried over yet)",
+        } else if (ownDead && !m.hostDead && !m.ownDeadLogged) {
+            // It died in our game first. If that was our doing, the host has to hear the rest
+            // of the damage; otherwise the host's game is right and ours is out of step.
+            m.ownDeadLogged = true;
+            if (g_damage && ownAttackRecent(now) && !m.ownDeathReported) {
+                m.ownDeathReported = true;
+                queueHit(v.id, (m.haveHealth ? m.lastSetHealth : 1.f) + 0.05f);
+                LOG_I(Sync, "npc {:08X} ({}): we killed it in our game; the rest of its health sent to the host as our hit",
                       v.refForm, m.name);
+            } else {
+                LOG_W(Sync, "npc {:08X} ({}): DEAD in our game, alive on the host, and not by our own attack", v.refForm,
+                      m.name);
             }
         }
         // A body on the ground is left where it fell on each PC.
@@ -477,7 +578,38 @@ void playEvent(NetId id, const std::string& name) {
     }
 }
 
+std::vector<Hit> takeHits() {
+    std::scoped_lock lock(g_hitMtx);
+    return std::exchange(g_hits, {});
+}
+
+void applyHit(std::uint32_t refForm, float fraction, const std::string& by) {
+    static int logs = 0;
+    auto* actor = loadedActor(refForm);
+    auto* avs = RE::ActorValue::GetSingleton();
+    if (!actor || !avs || !avs->health || !(fraction > 0.f)) return;
+    if (isDead(actor)) return;  // already dead here: nothing to add
+    const float maxHp = actor->GetPermanentActorValue(*avs->health);
+    if (maxHp <= 0.f) return;
+    const float points = (std::min)(fraction, 1.2f) * maxHp;
+    const float before = actor->GetActorValue(*avs->health);
+    actor->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, *avs->health, -points);
+    const float after = actor->GetActorValue(*avs->health);
+    const bool kill = after <= 0.f && !isDead(actor);
+    const bool sent = kill ? scriptKill(actor) : false;
+    if (logs < 200 || kill) {
+        ++logs;
+        LOG_D(Sync, "npcs: {:08X} ({}) hit by {} for {:.0f} ({:.1f}% of {:.0f}): health {:.0f} -> {:.0f}{}", refForm,
+              nameOf(actor), by, points, fraction * 100.f, maxHp, before, after,
+              kill ? (sent ? "; it dies (call sent)" : "; it should die but the call was REFUSED") : "");
+    }
+}
+
 void clear() {
+    {
+        std::scoped_lock lock(g_hitMtx);
+        g_hits.clear();
+    }
     if (!g_mirrors.empty())
         LOG_I(Sync, "npcs: giving {} of the host's actors back to our own game", g_mirrors.size());
     for (auto& [id, m] : g_mirrors) letGo(m);

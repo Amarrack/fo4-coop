@@ -520,6 +520,15 @@ void CoopService::Impl::run(std::stop_token stop) {
         rejectText = std::format("{} {}", toString(r.reason), r.detail);
         LOG_W(Net, "rejected: {}", rejectText);
     };
+    // Host: which reference each net id stands for, for hits that guests report.
+    std::unordered_map<NetId, std::uint32_t> npcRefs;
+    cb.onHit = [&npcRefs](const HitEvent& h) {
+        const auto ref = npcRefs.find(h.target);
+        if (ref == npcRefs.end()) return;  // hits on players are handled where they are measured
+        main_thread::post([form = ref->second, fraction = h.damage, attacker = h.attacker] {
+            npcs::applyHit(form, fraction, std::format("the player with avatar {}", attacker));
+        });
+    };
     // Guest: the actors of the host's world it is sending us (see npcs.h).
     std::unordered_set<NetId> hostNpcs;
     cb.onNpcSpawn = [&hostNpcs](const NpcSpawn& n) {
@@ -672,6 +681,7 @@ void CoopService::Impl::run(std::stop_token stop) {
             for (auto& smp : samples) {
                 const NetId id = host->trackNpc(smp.refForm, smp.baseForm);
                 npcIds[smp.refForm] = {id, tick};
+                npcRefs[id] = smp.refForm;
                 smp.state.id = id;
                 host->publish(smp.state);
                 ++npcSnapshotsSent;
@@ -679,6 +689,7 @@ void CoopService::Impl::run(std::stop_token stop) {
             for (auto it = npcIds.begin(); it != npcIds.end();) {
                 if (tick > it->second.second + 2 * kTickRate) {
                     host->untrackNpc(it->second.first);
+                    npcRefs.erase(it->second.first);
                     it = npcIds.erase(it);
                 } else {
                     ++it;
@@ -712,6 +723,9 @@ void CoopService::Impl::run(std::stop_token stop) {
             const bool any = !views.empty();
             if (any || npcViewsPosted) main_thread::post([views = std::move(views)] { npcs::apply(views); });
             npcViewsPosted = any;
+            // What we did to those actors goes to the host, which owns their health.
+            for (const auto& hit : npcs::takeHits())
+                if (avatar != kInvalidNetId) guest->sendHit(HitEvent{avatar, hit.target, 0, 0, hit.fraction});
         }
 
         // Our look and gear go out once we're in, and again whenever they change.

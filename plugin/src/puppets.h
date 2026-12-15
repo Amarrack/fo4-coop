@@ -203,4 +203,8 @@ private:
 // pre-war casual walk otherwise stays on whenever the weapon is put away.
 bool resetAnimArchetype(RE::Actor* actor);
 
+// Game thread. Kills an actor through the game's own script call (Actor.Kill, with no
+// killer). False when the call could not be sent; an essential actor only goes down.
+bool scriptKill(RE::Actor* actor);
+
 }  // namespace wp::plugin

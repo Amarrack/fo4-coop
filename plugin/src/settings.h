@@ -91,6 +91,9 @@ struct Settings {
     bool                     npcPlace = true;        // guest: 0 = only watch and log the difference
     std::string              npcHold = "events";     // guest: events = its own game's animation events are refused | none
     bool                     npcEvents = true;       // guest: the host's animation events are replayed
+    bool                     npcHealth = true;       // guest: its copies show the host's health
+    bool                     npcDeaths = true;       // guest: an actor dead on the host dies here too
+    bool                     npcDamage = true;       // guest: its own hits are sent to the host and applied there
     bool                     syncWeapons = true;  // weapons too (armor and clothes only when off)
     // For narrowing down a gear crash: form ids never to put on a stand-in, and
     // how many items to put on at most (0 = no limit).
