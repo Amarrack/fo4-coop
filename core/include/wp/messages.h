@@ -37,6 +37,7 @@ enum class MsgType : std::uint8_t {
     ObjectMoves,
     ObjectRest,
     ObjectGone,
+    Shots,
 };
 
 enum class RejectReason : std::uint8_t {
@@ -203,6 +204,43 @@ struct ObjectGone {
     std::uint32_t ref = 0;
 };
 
+// One projectile leaving a weapon, as its shooter's own game launched it: the others show
+// theirs from the same point in the same direction. `shooter` is the actor that fired (a
+// player's character, or one of the host's NPCs); `seq` counts up per shooter and is given
+// by the session when the shot is sent. Records are FormIDs (same load order everywhere).
+struct Shot {
+    NetId         shooter = kInvalidNetId;
+    Tick          tick = 0;        // when, on the shooter's clock (as its snapshots)
+    std::uint16_t seq = 0;
+    std::uint32_t weapon = 0;      // WEAP
+    std::uint32_t ammo = 0;        // AMMO
+    std::uint32_t projectile = 0;  // PROJ: what flies
+    Vec3          origin;
+    Vec3          dir;             // unit length
+    float         speed = 0.0f;    // units per second
+    bool operator==(const Shot&) const = default;
+};
+// Where a shot landed in its shooter's game. A shot can land more than once (it went
+// through something): `index` counts its impacts. `target` is the reference that was
+// hit, 0 for the world itself.
+struct ShotImpact {
+    NetId         shooter = kInvalidNetId;
+    std::uint16_t seq = 0;         // the shot's
+    std::uint8_t  index = 0;
+    std::uint32_t target = 0;
+    Vec3          point;
+    Vec3          normal;          // of the surface, unit length
+    bool operator==(const ShotImpact&) const = default;
+};
+inline constexpr std::size_t kMaxBatchShots = 24;
+// Sent reliably and, at once, a second time unreliably (`fast`, not sent: it only picks
+// the channel), so a lost packet doesn't hold a shot back until the resend.
+struct Shots {
+    std::vector<Shot>       shots;
+    std::vector<ShotImpact> impacts;
+    bool                    fast = false;
+};
+
 // A player's look from character creation, applied to their stand-in on other PCs.
 // Forms are FormIDs, valid because the handshake requires matching load orders.
 inline constexpr std::size_t kMaxHeadParts = 24;
@@ -250,7 +288,8 @@ struct Equipment {
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat,
                              ActorSnapshot, OwnershipChange, InteractRequest, InteractResult,
                              HitEvent, Chat, Appearance, Equipment, Ping, Pong, AnimEvent,
-                             NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves, ObjectRest, ObjectGone>;
+                             NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves, ObjectRest, ObjectGone,
+                             Shots>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

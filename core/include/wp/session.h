@@ -62,6 +62,9 @@ struct SessionCallbacks {
     // and one that is gone from its owner's world.
     std::function<void(const std::vector<ObjectState>&, bool rest)> onObjects;
     std::function<void(const ObjectGone&)>               onObjectGone;
+    // Shots other players' games (and, on a guest, the host's NPCs) fired and where they
+    // landed; each one is delivered once.
+    std::function<void(const std::vector<Shot>&, const std::vector<ShotImpact>&)> onShots;
     std::function<void(const Reject&)>                   onRejected;   // guest only
     // Diagnostics: what the session decides and why, and every packet (for tracing).
     std::function<void(LogLevel, const std::string&)>    onLog;
@@ -90,6 +93,33 @@ private:
     std::vector<std::pair<AnimEvent, int>>   owed_;
 };
 
+// Shots: numbering of what we send per shooter and what was already seen (each shot
+// and impact travels twice).
+class ShotLedger {
+public:
+    // Gives the shot its number.
+    void stamp(Shot& shot);
+    // False when it was seen before. Ours count as seen once stamped.
+    bool firstTime(const Shot& shot);
+    bool firstTime(const ShotImpact& impact);
+    void forget(NetId shooter);
+    // What to send for our own shots and impacts (`ours`: we simulate that shooter): shots
+    // are numbered in place and get `now` when they carry no tick. `count`: how many went in.
+    std::vector<Shots> outgoing(std::vector<Shot>& shots, const std::vector<ShotImpact>& impacts,
+                                const std::function<bool(NetId)>& ours, Tick now, std::size_t& count);
+    // What of a received message is new and from a shooter its sender may speak for.
+    Shots fresh(const Shots& in, const std::function<bool(NetId)>& allowed);
+
+private:
+    struct Seen {
+        std::array<std::uint32_t, 128> keys{};
+        std::size_t                    next = 0, count = 0;
+    };
+    bool firstTime(NetId shooter, std::uint32_t key);
+    std::unordered_map<NetId, std::uint16_t> nextSeq_;
+    std::unordered_map<NetId, Seen>          seen_;
+};
+
 class HostSession {
 public:
     HostSession(ITransport& transport, SessionConfig cfg, SessionCallbacks cb = {});
@@ -107,6 +137,10 @@ public:
     // `owner`: whose object it was (kNoPlayer = ours); a copy of someone else's that we
     // picked up is reported with its owner, so the owner removes the original.
     void sendObjectGone(std::uint32_t ref, PlayerId owner = kNoPlayer);
+    // Shots our own actors fired and where they landed. Each shot gets its number written
+    // into `shots` (an impact names its shot by it). Returns how many were sent; what
+    // names a shooter we don't simulate is left out.
+    std::size_t sendShots(std::vector<Shot>& shots, const std::vector<ShotImpact>& impacts);
     NetId spawnNpc(std::uint32_t formId);
     // An actor of the host's world that guests should mirror: registers it (once per
     // reference) and tells every guest, and every guest who joins later. Publish its
@@ -190,6 +224,7 @@ private:
     std::unordered_map<NetId, SnapshotBuffer> remote_;
     std::unordered_map<NetId, std::deque<ActorState>> sentPast_;  // publishMany: last states per actor
     EventRepeater events_;
+    ShotLedger    shotLedger_;
     std::unordered_map<NetId, Appearance> appearance_;
     std::unordered_map<NetId, Equipment> equipment_;
     std::uint32_t lookRevision_ = 0;
@@ -214,6 +249,10 @@ public:
     // `owner`: whose object it was (kNoPlayer = ours); a copy of someone else's that we
     // picked up is reported with its owner, so the owner removes the original.
     void sendObjectGone(std::uint32_t ref, PlayerId owner = kNoPlayer);
+    // Shots our own actors fired and where they landed. Each shot gets its number written
+    // into `shots` (an impact names its shot by it). Returns how many were sent; what
+    // names a shooter we don't simulate is left out.
+    std::size_t sendShots(std::vector<Shot>& shots, const std::vector<ShotImpact>& impacts);
     std::uint16_t requestInteract(InteractRequest req);
     void sendHit(const HitEvent& hit);
     void sendChat(const std::string& text);
@@ -270,6 +309,7 @@ private:
     std::unordered_map<NetId, SnapshotBuffer> remote_;
     std::unordered_map<NetId, std::deque<ActorState>> sentPast_;  // publishMany: last states per actor
     EventRepeater events_;
+    ShotLedger    shotLedger_;
     std::unordered_map<NetId, Appearance> appearance_;
     std::unordered_map<NetId, Equipment> equipment_;
     std::uint32_t lookRevision_ = 0;

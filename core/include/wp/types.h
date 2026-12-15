@@ -19,6 +19,7 @@ inline constexpr int      kMaxAnimFloats = 48;    // animation graph values (flo
 
 struct Vec3 {
     float x = 0, y = 0, z = 0;
+    bool operator==(const Vec3&) const = default;
 };
 
 inline Vec3 operator+(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }

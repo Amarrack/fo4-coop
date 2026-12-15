@@ -238,6 +238,43 @@ struct Encoder {
         w.writeU8(m.owner);
         w.writeU32(m.ref);
     }
+    void operator()(const Shots& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::Shots));
+        const auto shots = std::min(m.shots.size(), kMaxBatchShots);
+        const auto impacts = std::min(m.impacts.size(), kMaxBatchShots);
+        w.writeU8(static_cast<std::uint8_t>(shots));
+        w.writeU8(static_cast<std::uint8_t>(impacts));
+        for (std::size_t i = 0; i < shots; ++i) {
+            const auto& s = m.shots[i];
+            w.writeU32(s.shooter);
+            w.writeU32(s.tick);
+            w.writeU16(s.seq);
+            w.writeU32(s.weapon);
+            w.writeU32(s.ammo);
+            w.writeU32(s.projectile);
+            w.writeFloat(s.origin.x);
+            w.writeFloat(s.origin.y);
+            w.writeFloat(s.origin.z);
+            // A direction is aimed with: 16 bits a part is a few millimetres at 100 m.
+            w.writeQuantized(s.dir.x, -1.0f, 1.0f, 16);
+            w.writeQuantized(s.dir.y, -1.0f, 1.0f, 16);
+            w.writeQuantized(s.dir.z, -1.0f, 1.0f, 16);
+            w.writeFloat(s.speed);
+        }
+        for (std::size_t i = 0; i < impacts; ++i) {
+            const auto& h = m.impacts[i];
+            w.writeU32(h.shooter);
+            w.writeU16(h.seq);
+            w.writeU8(h.index);
+            w.writeU32(h.target);
+            w.writeFloat(h.point.x);
+            w.writeFloat(h.point.y);
+            w.writeFloat(h.point.z);
+            w.writeQuantized(h.normal.x, -1.0f, 1.0f, 10);
+            w.writeQuantized(h.normal.y, -1.0f, 1.0f, 10);
+            w.writeQuantized(h.normal.z, -1.0f, 1.0f, 10);
+        }
+    }
     void operator()(const AnimEvent& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::AnimEvent));
         w.writeU32(m.actor);
@@ -456,6 +493,48 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             out = m;
             break;
         }
+        case MsgType::Shots: {
+            Shots m;
+            const std::size_t shots = r.readU8();
+            const std::size_t impacts = r.readU8();
+            if (shots > kMaxBatchShots || impacts > kMaxBatchShots) return std::nullopt;
+            const auto finite = [](const Vec3& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); };
+            for (std::size_t i = 0; i < shots && !r.overflowed(); ++i) {
+                Shot s;
+                s.shooter = r.readU32();
+                s.tick = r.readU32();
+                s.seq = r.readU16();
+                s.weapon = r.readU32();
+                s.ammo = r.readU32();
+                s.projectile = r.readU32();
+                s.origin.x = r.readFloat();
+                s.origin.y = r.readFloat();
+                s.origin.z = r.readFloat();
+                s.dir.x = r.readQuantized(-1.0f, 1.0f, 16);
+                s.dir.y = r.readQuantized(-1.0f, 1.0f, 16);
+                s.dir.z = r.readQuantized(-1.0f, 1.0f, 16);
+                s.speed = r.readFloat();
+                if (!finite(s.origin) || !std::isfinite(s.speed)) return std::nullopt;
+                m.shots.push_back(s);
+            }
+            for (std::size_t i = 0; i < impacts && !r.overflowed(); ++i) {
+                ShotImpact h;
+                h.shooter = r.readU32();
+                h.seq = r.readU16();
+                h.index = r.readU8();
+                h.target = r.readU32();
+                h.point.x = r.readFloat();
+                h.point.y = r.readFloat();
+                h.point.z = r.readFloat();
+                h.normal.x = r.readQuantized(-1.0f, 1.0f, 10);
+                h.normal.y = r.readQuantized(-1.0f, 1.0f, 10);
+                h.normal.z = r.readQuantized(-1.0f, 1.0f, 10);
+                if (!finite(h.point)) return std::nullopt;
+                m.impacts.push_back(h);
+            }
+            out = std::move(m);
+            break;
+        }
         case MsgType::AnimEvent: {
             AnimEvent m;
             m.actor = r.readU32();
@@ -525,7 +604,8 @@ bool isReliable(const Message& msg) {
     return !std::holds_alternative<ActorSnapshot>(msg) && !std::holds_alternative<Heartbeat>(msg) &&
            !std::holds_alternative<Ping>(msg) && !std::holds_alternative<Pong>(msg) &&
            !std::holds_alternative<SnapshotBatch>(msg) && !std::holds_alternative<ObjectMoves>(msg) &&
-           !(std::holds_alternative<AnimEvent>(msg) && std::get<AnimEvent>(msg).fast);
+           !(std::holds_alternative<AnimEvent>(msg) && std::get<AnimEvent>(msg).fast) &&
+           !(std::holds_alternative<Shots>(msg) && std::get<Shots>(msg).fast);
 }
 
 }  // namespace wp

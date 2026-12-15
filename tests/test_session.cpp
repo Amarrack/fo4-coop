@@ -714,3 +714,125 @@ TEST_CASE("loose objects: moves, rest and gone reach everyone, owned by whoever 
     CHECK_FALSE(isReliable(ObjectMoves{}));
     CHECK_FALSE(isReliable(SnapshotBatch{}));
 }
+
+TEST_CASE("shots: numbered per shooter, sent twice, delivered once, only for one's own actors") {
+    struct Got {
+        std::vector<Shot>       shots;
+        std::vector<ShotImpact> impacts;
+    };
+    Got hostGot, aGot, bGot;
+    const auto wire = [](Got& g) {
+        SessionCallbacks cb;
+        cb.onShots = [&g](const std::vector<Shot>& s, const std::vector<ShotImpact>& h) {
+            g.shots.insert(g.shots.end(), s.begin(), s.end());
+            g.impacts.insert(g.impacts.end(), h.begin(), h.end());
+        };
+        return cb;
+    };
+    std::shared_ptr<LoopbackHub> hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    HostSession host{*hostNet, cfg("Host"), wire(hostGot)};
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub);
+    auto bNet = makeLoopbackTransport(hub);
+    ClientSession a{*aNet, cfg("A"), wire(aGot)};
+    ClientSession b{*bNet, cfg("B"), wire(bGot)};
+    Tick now = 0;
+    const auto pump = [&](int n = 3) {
+        for (int i = 0; i < n; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+        }
+    };
+    a.join("host");
+    pump();
+    b.join("host");
+    pump();
+
+    // A fires twice; the second shot lands on something.
+    Shot one;
+    one.shooter = a.avatar();
+    one.weapon = 0x00024F55u;
+    one.ammo = 0x0001F66Bu;
+    one.projectile = 0x0001F66Cu;
+    one.origin = {1200.5f, -340.25f, 96.0f};
+    one.dir = {0.6f, -0.8f, 0.0f};
+    one.speed = 12000.0f;
+    Shot two = one;
+    two.dir = {0.0f, 0.0f, 1.0f};
+    std::vector<Shot> fired{one, two};
+    CHECK(a.sendShots(fired, {}) == 2);
+    CHECK(fired[0].seq == 1);
+    CHECK(fired[1].seq == 2);
+    CHECK(fired[0].tick != 0);
+    ShotImpact hit;
+    hit.shooter = a.avatar();
+    hit.seq = fired[1].seq;
+    hit.target = 0x000A77F0u;
+    hit.point = {1200.5f, -340.25f, 4000.0f};
+    hit.normal = {0.0f, 0.0f, -1.0f};
+    std::vector<Shot> none;
+    CHECK(a.sendShots(none, {hit}) == 1);
+    pump();
+
+    // Everyone else has each of them once, although each travelled twice.
+    for (const Got* g : {&hostGot, &bGot}) {
+        REQUIRE(g->shots.size() == 2);
+        CHECK(g->shots[0].seq == 1);
+        CHECK(g->shots[0].weapon == one.weapon);
+        CHECK(g->shots[0].ammo == one.ammo);
+        CHECK(g->shots[0].projectile == one.projectile);
+        CHECK(g->shots[0].origin == one.origin);
+        CHECK(g->shots[0].speed == one.speed);
+        CHECK(g->shots[0].dir.x == doctest::Approx(0.6f).epsilon(0.001));
+        CHECK(g->shots[0].dir.y == doctest::Approx(-0.8f).epsilon(0.001));
+        CHECK(g->shots[1].dir.z == doctest::Approx(1.0f).epsilon(0.001));
+        REQUIRE(g->impacts.size() == 1);
+        CHECK(g->impacts[0].seq == 2);
+        CHECK(g->impacts[0].target == hit.target);
+        CHECK(g->impacts[0].point == hit.point);
+        CHECK(g->impacts[0].normal.z == doctest::Approx(-1.0f).epsilon(0.01));
+    }
+    CHECK(aGot.shots.empty());  // not back to the shooter
+
+    // Nobody shoots as someone else.
+    std::vector<Shot> forged{one};
+    forged[0].shooter = b.avatar();
+    CHECK(a.sendShots(forged, {}) == 0);
+    CHECK(host.sendShots(forged, {}) == 0);
+    auto raw = makeLoopbackTransport(hub);
+    const auto c = raw->connect("host");
+    raw->send(c, encode(Shots{{forged[0]}, {}}), Channel::Reliable);
+    pump();
+    CHECK(bGot.shots.size() == 2);
+    CHECK(hostGot.shots.size() == 2);
+
+    // The host's own character and its NPCs shoot too; their numbers are their own.
+    Shot hostShot = one;
+    hostShot.shooter = host.avatar();
+    std::vector<Shot> hostFired{hostShot};
+    CHECK(host.sendShots(hostFired, {}) == 1);
+    CHECK(hostFired[0].seq == 1);
+    pump();
+    REQUIRE(aGot.shots.size() == 1);
+    CHECK(aGot.shots[0].shooter == host.avatar());
+    CHECK(bGot.shots.size() == 3);
+
+    // On the wire: the first copy must arrive, the second may be lost.
+    CHECK(isReliable(Shots{{one}, {}}));
+    CHECK_FALSE(isReliable(Shots{{one}, {}, true}));
+    Shots many;
+    many.shots.assign(kMaxBatchShots + 5, one);
+    const auto back = decode(encode(many));
+    REQUIRE(back);
+    CHECK(std::get<Shots>(*back).shots.size() == kMaxBatchShots);
+
+    // More than fits one packet is split, nothing is dropped.
+    std::vector<Shot> burst(kMaxBatchShots + 5, one);
+    CHECK(a.sendShots(burst, {}) == kMaxBatchShots + 5);
+    pump();
+    CHECK(bGot.shots.size() == 3 + kMaxBatchShots + 5);
+    CHECK(bGot.shots.back().seq == 2 + kMaxBatchShots + 5);
+}

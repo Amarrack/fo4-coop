@@ -168,6 +168,9 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         log(LogLevel::Debug, std::format("guest: hit {} -> {} ({:.1f} damage) for us to apply", hit->attacker,
                                          hit->target, hit->damage));
         if (cb_.onHit) cb_.onHit(*hit);
+    } else if (auto* sh = std::get_if<Shots>(&*msg)) {
+        const Shots fresh = shotLedger_.fresh(*sh, [&](NetId id) { return !registry_.isOwner(id, id_); });
+        if ((!fresh.shots.empty() || !fresh.impacts.empty()) && cb_.onShots) cb_.onShots(fresh.shots, fresh.impacts);
     } else if (auto* ev = std::get_if<AnimEvent>(&*msg)) {
         if (registry_.isOwner(ev->actor, id_)) return;  // ours: we already played it
         if (!events_.firstTime(*ev)) return;             // a copy of one we have
@@ -238,6 +241,20 @@ void ClientSession::sendObjects(std::vector<ObjectState> objects, bool rest) {
 
 void ClientSession::sendObjectGone(std::uint32_t ref, PlayerId owner) {
     if (state_ == State::InSession) send(ObjectGone{owner == kNoPlayer ? id_ : owner, ref});
+}
+
+std::size_t ClientSession::sendShots(std::vector<Shot>& shots, const std::vector<ShotImpact>& impacts) {
+    if (state_ != State::InSession) return 0;
+    std::size_t count = 0;
+    auto packets = shotLedger_.outgoing(shots, impacts, [&](NetId id) { return registry_.isOwner(id, id_); }, now_, count);
+    for (auto& p : packets) {
+        send(p);
+        if (cfg_.eventRepeat > 0) {
+            p.fast = true;
+            send(p);
+        }
+    }
+    return count;
 }
 
 std::optional<double> ClientSession::playbackTick(NetId id, double nowTick) const {

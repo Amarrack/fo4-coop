@@ -201,6 +201,16 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         } else if (Peer* owner = peerByPlayer(target->owner)) {
             sendTo(*owner, *hit);
         }
+    } else if (auto* sh = std::get_if<Shots>(&*msg)) {
+        // Only for actors the sender simulates, and each shot once (it comes twice).
+        Shots fresh = shotLedger_.fresh(*sh, [&](NetId id) { return registry_.isOwner(id, peer.id); });
+        if (fresh.shots.empty() && fresh.impacts.empty()) return;
+        if (cb_.onShots) cb_.onShots(fresh.shots, fresh.impacts);
+        broadcast(fresh, peer.id);
+        if (cfg_.eventRepeat > 0) {
+            fresh.fast = true;
+            broadcast(fresh, peer.id);
+        }
     } else if (auto* ev = std::get_if<AnimEvent>(&*msg)) {
         if (!registry_.isOwner(ev->actor, peer.id)) {  // only the owner animates an actor
             log(LogLevel::Debug, std::format("host: player {} sent animation event '{}' for {}, which it doesn't own; "
@@ -450,6 +460,20 @@ void HostSession::sendObjectGone(std::uint32_t ref, PlayerId owner) {
     broadcast(ObjectGone{owner == kNoPlayer ? kHostPlayer : owner, ref});
 }
 
+std::size_t HostSession::sendShots(std::vector<Shot>& shots, const std::vector<ShotImpact>& impacts) {
+    std::size_t count = 0;
+    auto packets = shotLedger_.outgoing(shots, impacts, [&](NetId id) { return registry_.isOwner(id, kHostPlayer); },
+                                        now_, count);
+    for (auto& p : packets) {
+        broadcast(p);
+        if (cfg_.eventRepeat > 0) {
+            p.fast = true;
+            broadcast(p);
+        }
+    }
+    return count;
+}
+
 std::optional<double> HostSession::playbackTick(NetId id, double nowTick) const {
     const auto it = remote_.find(id);
     return it == remote_.end() ? std::nullopt : it->second.playbackTick(nowTick);
@@ -508,6 +532,65 @@ bool EventRepeater::firstTime(const AnimEvent& ev) {
     s.next = (s.next + 1) % s.seqs.size();
     s.count = std::min(s.count + 1, s.seqs.size());
     return true;
+}
+
+void ShotLedger::stamp(Shot& shot) {
+    shot.seq = ++nextSeq_[shot.shooter];
+    (void)firstTime(shot);  // our own: a copy relayed back is not new
+}
+
+bool ShotLedger::firstTime(NetId shooter, std::uint32_t key) {
+    auto& s = seen_[shooter];
+    for (std::size_t i = 0; i < s.count; ++i)
+        if (s.keys[i] == key) return false;
+    s.keys[s.next] = key;
+    s.next = (s.next + 1) % s.keys.size();
+    s.count = std::min(s.count + 1, s.keys.size());
+    return true;
+}
+
+bool ShotLedger::firstTime(const Shot& shot) { return firstTime(shot.shooter, shot.seq); }
+bool ShotLedger::firstTime(const ShotImpact& impact) {
+    return firstTime(impact.shooter, 0x80000000u | (static_cast<std::uint32_t>(impact.index) << 16) | impact.seq);
+}
+
+void ShotLedger::forget(NetId shooter) {
+    nextSeq_.erase(shooter);
+    seen_.erase(shooter);
+}
+
+std::vector<Shots> ShotLedger::outgoing(std::vector<Shot>& shots, const std::vector<ShotImpact>& impacts,
+                                        const std::function<bool(NetId)>& ours, Tick now, std::size_t& count) {
+    std::vector<Shots> out;
+    count = 0;
+    const auto room = [&]() -> Shots& {
+        if (out.empty() || out.back().shots.size() >= kMaxBatchShots || out.back().impacts.size() >= kMaxBatchShots)
+            out.emplace_back();
+        return out.back();
+    };
+    for (auto& s : shots) {
+        if (!ours(s.shooter)) continue;
+        if (!s.tick) s.tick = now;
+        stamp(s);
+        room().shots.push_back(s);
+        ++count;
+    }
+    for (const auto& h : impacts) {
+        if (!ours(h.shooter)) continue;
+        (void)firstTime(h);
+        room().impacts.push_back(h);
+        ++count;
+    }
+    return out;
+}
+
+Shots ShotLedger::fresh(const Shots& in, const std::function<bool(NetId)>& allowed) {
+    Shots out;
+    for (const auto& s : in.shots)
+        if (allowed(s.shooter) && firstTime(s)) out.shots.push_back(s);
+    for (const auto& h : in.impacts)
+        if (allowed(h.shooter) && firstTime(h)) out.impacts.push_back(h);
+    return out;
 }
 
 void EventRepeater::forget(NetId actor) {
