@@ -37,6 +37,7 @@ std::atomic<int>  g_stateEvery{5};  // seconds between state lines per actor
 std::atomic<bool> g_health{true};   // npc_health: guests show the host's health on their copies
 std::atomic<bool> g_deaths{true};   // npc_deaths: an actor dead on the host dies on guests
 std::atomic<bool> g_damage{true};   // npc_damage: a guest's own hits are sent to the host
+std::atomic<bool> g_playerDamage{true};  // player_damage
 
 std::mutex       g_hitMtx;
 std::vector<Hit> g_hits;  // under g_hitMtx
@@ -132,6 +133,7 @@ void configure(const Settings& s) {
     g_health = s.npcHealth;
     g_deaths = s.npcDeaths;
     g_damage = s.npcDamage;
+    g_playerDamage = s.playerDamage;
     g_stateEvery = (std::max)(1, s.standinStateEvery);
     {
         std::vector<anim_drive::Var> vars;
@@ -603,6 +605,25 @@ void applyHit(std::uint32_t refForm, float fraction, const std::string& by) {
               nameOf(actor), by, points, fraction * 100.f, maxHp, before, after,
               kill ? (sent ? "; it dies (call sent)" : "; it should die but the call was REFUSED") : "");
     }
+}
+
+void hurtPlayer(float points) {
+    static int logs = 0;
+    static float total = 0.f;
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    auto* avs = RE::ActorValue::GetSingleton();
+    if (!player || !player->parentCell || !avs || !avs->health || !(points > 0.f)) return;
+    if (!g_playerDamage) {
+        if (logs++ < 5) LOG_D(Sync, "damage: the host sent {:.0f} damage for us; not applied (player_damage = 0)", points);
+        return;
+    }
+    const float before = player->GetActorValue(*avs->health);
+    player->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, *avs->health, -(std::min)(points, 5000.f));
+    const float after = player->GetActorValue(*avs->health);
+    total += points;
+    if (logs++ < 60)
+        LOG_D(Sync, "damage: we took {:.0f} worked out on the host: health {:.0f} -> {:.0f} ({:.0f} taken this way so far)",
+              points, before, after, total);
 }
 
 void clear() {

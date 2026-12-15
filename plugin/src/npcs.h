@@ -74,6 +74,9 @@ struct Hit {
 std::vector<Hit> takeHits();  // any thread
 // Host: a guest's hit on one of our actors.
 void applyHit(std::uint32_t refForm, float fraction, const std::string& by);
+// A guest: the host's world hit our character's stand-in there for `points` of health
+// (see Puppets::measureDamage); our own character takes it (INI player_damage).
+void hurtPlayer(float points);
 
 // Lines for the F6 Debug tab and the debug summary. Any thread.
 std::vector<std::string> debugLines();

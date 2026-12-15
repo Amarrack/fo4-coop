@@ -522,9 +522,15 @@ void CoopService::Impl::run(std::stop_token stop) {
     };
     // Host: which reference each net id stands for, for hits that guests report.
     std::unordered_map<NetId, std::uint32_t> npcRefs;
-    cb.onHit = [&npcRefs](const HitEvent& h) {
+    NetId ownAvatar = kInvalidNetId;  // refreshed every tick
+    cb.onHit = [&npcRefs, &ownAvatar](const HitEvent& h) {
+        // Us, hit in the host's world (it measured the damage on our stand-in there).
+        if (h.target == ownAvatar && ownAvatar != kInvalidNetId) {
+            main_thread::post([points = h.damage] { npcs::hurtPlayer(points); });
+            return;
+        }
         const auto ref = npcRefs.find(h.target);
-        if (ref == npcRefs.end()) return;  // hits on players are handled where they are measured
+        if (ref == npcRefs.end()) return;
         main_thread::post([form = ref->second, fraction = h.damage, attacker = h.attacker] {
             npcs::applyHit(form, fraction, std::format("the player with avatar {}", attacker));
         });
@@ -579,6 +585,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         }
     }
 
+    Puppets::get().measureDamage(host.has_value());
     using clock = std::chrono::steady_clock;
     const auto t0 = clock::now();
     const auto period = std::chrono::milliseconds(1000 / kTickRate);
@@ -598,6 +605,7 @@ void CoopService::Impl::run(std::stop_token stop) {
     while (!stop.stop_requested()) {
         const Tick tick = static_cast<Tick>((clock::now() - t0) / period) + 1;
         const NetId avatar = host ? host->avatar() : guest->avatar();
+        ownAvatar = avatar;
         const auto ownD = ownDifficulty.load();
 
         if (host) {
@@ -655,6 +663,11 @@ void CoopService::Impl::run(std::stop_token stop) {
             else guest->publish(s);
         }
         if (avatar != kInvalidNetId) requestLocalSample(avatar, tick);
+
+        // What the host's world did to other players' stand-ins is their damage to take.
+        if (host)
+            for (const auto& hit : Puppets::get().takeHits())
+                host->sendHit(HitEvent{avatar, hit.avatar, 0, 0, hit.points});
 
         // The host's world: its actors go out to the guests (see npcs.h).
         if (host && npcs::enabled()) {
@@ -858,6 +871,7 @@ void CoopService::Impl::run(std::stop_token stop) {
     }
     if (guest) guest->leave();
     diag::publishNet({});
+    Puppets::get().measureDamage(false);
     main_thread::post([] {
         Puppets::get().clear();
         npcs::stopHost();

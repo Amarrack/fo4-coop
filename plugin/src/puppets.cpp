@@ -9,6 +9,7 @@
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #include "actions.h"
 #include "anim_drive.h"
@@ -386,6 +387,7 @@ void Puppets::configure(const Settings& s) {
     syncGear_ = s.syncGear;
     syncMods_ = s.syncMods;
     standinCleanup_ = s.standinCleanup;
+    standinVulnerable_ = s.standinVulnerable;
     fixSlowRun_ = s.fixSlowRun;
     syncWeapons_ = s.syncWeapons;
     gearSkip_ = s.gearSkip;
@@ -805,6 +807,7 @@ void Puppets::onSpawned(NetId id, std::uint32_t generation, RE::TESObjectREFR* r
 // A stand-in is someone else's character: it can't be shot (friendly fire comes with
 // combat sync), can't be talked to or used, and only does what its player does.
 void Puppets::prepare(RE::Actor* actor, Puppet& p) {
+    p.vulnerableSet = false;
     fire(actor, "SetGhost", true);
     fire(actor, "IgnoreFriendlyHits", true);
     fire(actor, "BlockActivation", true, true);  // no talk, trade, recruit or pickpocket prompt
@@ -894,6 +897,7 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
         trackDrift(actor, p, s);
         move(actor, p, s);
         animate(actor, p, s);
+        if (standinVulnerable_ && measureDamage_.load(std::memory_order_relaxed)) trackDamage(actor, p, s.id);
         // Gear goes on only once the body has loaded and settled for two seconds: equipping
         // onto a stand-in whose 3D is still being built is the prime suspect in the gear crash.
         if (actor->Get3D()) ++p.readyTicks;
@@ -1532,6 +1536,41 @@ std::vector<std::string> Puppets::debugLines() const {
 bool resetAnimArchetype(RE::Actor* actor) {
     if (!actor) return false;
     return fire(actor, "ChangeAnimArchetype", static_cast<RE::BGSKeyword*>(nullptr));
+}
+
+// The host's world can hurt another player only through that player's stand-in here.
+// The stand-in takes the hit with the gear its player wears; what it lost is the damage,
+// sent to its player's own game, and the stand-in is topped up again.
+void Puppets::trackDamage(RE::Actor* actor, Puppet& p, NetId id) {
+    auto* avs = RE::ActorValue::GetSingleton();
+    if (!avs || !avs->health) return;
+    if (!p.vulnerableSet) {
+        if (p.readyTicks < kTickRate) return;  // a second after its body loaded
+        p.vulnerableSet = true;
+        const float before = actor->GetPermanentActorValue(*avs->health);
+        actor->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kPermanent, *avs->health, 100000.f);
+        const float full = actor->GetPermanentActorValue(*avs->health);
+        actor->RestoreActorValue(*avs->health, 200000.f);
+        const bool sent = fire(actor, "SetGhost", false);
+        LOG_I(Sync, "damage: avatar {}'s stand-in can be hit now (ghost off: {}); health pool {:.0f} -> {:.0f}, at {:.0f}",
+              id, sent ? "call sent" : "call REFUSED", before, full, actor->GetActorValue(*avs->health));
+        return;
+    }
+    const float full = actor->GetPermanentActorValue(*avs->health);
+    const float drop = full - actor->GetActorValue(*avs->health);
+    if (drop < 0.5f) return;
+    actor->RestoreActorValue(*avs->health, drop);
+    p.damageTaken += drop;
+    if (p.hitLogs++ < 40)
+        LOG_D(Sync, "damage: avatar {}'s stand-in lost {:.0f} health in our game; sent to its player ({:.0f} so far)", id,
+              drop, p.damageTaken);
+    std::scoped_lock lock(hitMtx_);
+    if (hits_.size() < 256) hits_.push_back({id, drop});
+}
+
+std::vector<Puppets::PlayerHit> Puppets::takeHits() {
+    std::scoped_lock lock(hitMtx_);
+    return std::exchange(hits_, {});
 }
 
 bool scriptKill(RE::Actor* actor) {

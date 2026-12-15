@@ -115,6 +115,8 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "npc_health") s.npcHealth = toBool(val);
         else if (key == "npc_deaths") s.npcDeaths = toBool(val);
         else if (key == "npc_damage") s.npcDamage = toBool(val);
+        else if (key == "standin_vulnerable") s.standinVulnerable = toBool(val);
+        else if (key == "player_damage") s.playerDamage = toBool(val);
         else if (key == "sync_weapons") s.syncWeapons = toBool(val);
         else if (key == "gear_limit") s.gearLimit = std::stoi(val);
         else if (key == "gear_head") s.gearHead = toBool(val);

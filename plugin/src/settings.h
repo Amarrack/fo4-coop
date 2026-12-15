@@ -94,6 +94,9 @@ struct Settings {
     bool                     npcHealth = true;       // guest: its copies show the host's health
     bool                     npcDeaths = true;       // guest: an actor dead on the host dies here too
     bool                     npcDamage = true;       // guest: its own hits are sent to the host and applied there
+    // Damage to players, worked out where the attacker is simulated.
+    bool                     standinVulnerable = true;  // host: stand-ins can be hit; what they lose goes to their player
+    bool                     playerDamage = true;       // we take the damage the host worked out for us
     bool                     syncWeapons = true;  // weapons too (armor and clothes only when off)
     // For narrowing down a gear crash: form ids never to put on a stand-in, and
     // how many items to put on at most (0 = no limit).

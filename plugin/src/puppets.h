@@ -53,6 +53,16 @@ public:
     // Game thread: a one-off animation event of this avatar's player (jump, attack ...).
     void playEvent(NetId avatar, const std::string& name);
     void clear();
+    // Damage to other players, worked out on the host (INI standin_vulnerable). While
+    // `on`, a stand-in can be hit by the host's world: it gets a huge health pool so no
+    // hit is cut short, whatever it loses is queued as a hit on its player (in health
+    // points) and given back at once. Guests leave their stand-ins untouchable.
+    struct PlayerHit {
+        NetId avatar = kInvalidNetId;
+        float points = 0.f;
+    };
+    void measureDamage(bool on) { measureDamage_ = on; }   // any thread
+    std::vector<PlayerHit> takeHits();                      // any thread
     // One line per stand-in for the F6 Debug tab; refreshed twice a second, safe from any thread.
     std::vector<std::string> debugLines() const;
 
@@ -133,6 +143,9 @@ private:
         int   driftTicks = 0;           // ticks spent too far from its player
         float driftMax = 0.f;             // worst distance in this drift, meters
         int   sentAge = 0;                // ticks since the last follow log line
+        bool  vulnerableSet = false;      // made hittable, with the big health pool
+        int   hitLogs = 0;
+        float damageTaken = 0.f;          // health points its player was sent so far
     };
 
     void spawn(NetId id, const RemoteView& view);
@@ -141,6 +154,7 @@ private:
     void move(RE::Actor* actor, Puppet& p, const ActorState& s);
     void trackDrift(RE::Actor* actor, Puppet& p, const ActorState& s);
     void animate(RE::Actor* actor, Puppet& p, const ActorState& s);
+    void trackDamage(RE::Actor* actor, Puppet& p, NetId id);
     void applyGait(RE::Actor* actor, Puppet& p, NetId id, int gait);
     void setSprint(RE::Actor* actor, Puppet& p, NetId id, bool on, const char* why);
     void applyGear(Puppet& p, RE::Actor* actor, const Equipment& gear);
@@ -174,6 +188,10 @@ private:
         int tries = 0;
     };
     bool standinCleanup_ = true;
+    bool standinVulnerable_ = true;
+    std::atomic<bool> measureDamage_{false};
+    std::mutex hitMtx_;
+    std::vector<PlayerHit> hits_;  // under hitMtx_
     bool fixSlowRun_ = true;
     std::atomic<bool> playerResetAsked_{false};  // set from the thread that loads the save
     bool playerResetDue_ = false;
