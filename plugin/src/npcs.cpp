@@ -5,12 +5,15 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
+#include "aggro.h"
 #include "anim_drive.h"
 #include "anim_spy.h"
 #include "main_thread.h"
@@ -38,6 +41,10 @@ std::atomic<bool> g_health{true};   // npc_health: guests show the host's health
 std::atomic<bool> g_deaths{true};   // npc_deaths: an actor dead on the host dies on guests
 std::atomic<bool> g_damage{true};   // npc_damage: a guest's own hits are sent to the host
 std::atomic<bool> g_playerDamage{true};  // player_damage
+std::atomic<bool> g_spawned{true};       // npc_spawned: actors created while playing are sent / placed too
+std::atomic<bool> g_suppress{true};      // npc_suppress_local: a guest hides the actors only its own game created
+std::atomic<bool> g_restrain{false};     // npc_restrain: a guest's copies are also restrained by script
+std::atomic<bool> g_cleanup{true};       // npc_cleanup: undo after a load what a save kept from a session
 
 std::mutex       g_hitMtx;
 std::vector<Hit> g_hits;  // under g_hitMtx
@@ -77,6 +84,25 @@ std::string nameOf(RE::Actor* actor) {
                         : std::format("{}, record {:08X}", name, npc->GetFormID());
 }
 
+// The record a copy of this actor can be placed from on another PC. An actor made from a
+// leveled list has a record of its own that only exists in this game (FF id); the record
+// it was made from is found through its template, or failing that its face link.
+std::uint32_t placeableBase(RE::Actor* actor, const char** how = nullptr) {
+    const RE::TESNPC* npc = actor ? actor->GetNPC() : nullptr;
+    std::uint32_t face = 0;
+    for (int depth = 0; npc && depth < 5; ++depth) {
+        if (npc->GetFormID() < 0xFF000000u) {
+            if (how) *how = depth ? "its template" : "its own record";
+            return npc->GetFormID();
+        }
+        if (!face && npc->faceNPC && npc->faceNPC->GetFormID() < 0xFF000000u) face = npc->faceNPC->GetFormID();
+        auto* tmpl = npc->baseTemplateForm;
+        npc = tmpl ? tmpl->As<RE::TESNPC>() : nullptr;
+    }
+    if (how) *how = face ? "its face link" : "nothing";
+    return face;
+}
+
 float healthOf(RE::Actor* actor) {
     if (auto* avs = RE::ActorValue::GetSingleton(); avs && avs->health) {
         const float maxHp = actor->GetPermanentActorValue(*avs->health);
@@ -98,7 +124,9 @@ struct Sent {
     clock::time_point at{};
     clock::time_point lastSent{};
     std::string       name;
+    std::uint32_t     base = 0;
     bool              deadLogged = false;
+    clock::time_point deadSince{};   // first seen dead after its animation stopped
 };
 std::unordered_map<std::uint32_t, Sent> g_sent;  // by reference id
 clock::time_point g_hostSummaryAt{};
@@ -134,6 +162,10 @@ void configure(const Settings& s) {
     g_deaths = s.npcDeaths;
     g_damage = s.npcDamage;
     g_playerDamage = s.playerDamage;
+    g_spawned = s.npcSpawned;
+    g_suppress = s.npcSuppressLocal;
+    g_restrain = s.npcRestrain;
+    g_cleanup = s.npcCleanup;
     g_stateEvery = (std::max)(1, s.standinStateEvery);
     {
         std::vector<anim_drive::Var> vars;
@@ -150,6 +182,10 @@ void configure(const Settings& s) {
                     "npc_events {}",
               s.syncNpcs, g_range.load() / kUnitsPerMeter, g_max.load(), g_every.load(), g_place.load(),
               g_hold.load() ? "events" : "none", g_events.load());
+        LOG_I(Sync, "npcs: npc_health {}, npc_deaths {}, npc_damage {}, player_damage {}, npc_spawned {}, npc_suppress_local {}, "
+                    "npc_restrain {}, npc_cleanup {}",
+              g_health.load(), g_deaths.load(), g_damage.load(), g_playerDamage.load(), g_spawned.load(), g_suppress.load(),
+              g_restrain.load(), g_cleanup.load());
     }
 }
 
@@ -184,8 +220,9 @@ std::vector<Sample> sampleHost(Tick tick) {
             ++tooFar;
             continue;
         }
-        // Created while playing: this id means another actor, or nothing, on a guest's PC.
-        if (id >= 0xFF000000u) {
+        // Created while playing: this id means another actor, or nothing, on a guest's PC,
+        // so the guest places a copy from the record it was made from (npc_spawned).
+        if (id >= 0xFF000000u && (!g_spawned || !placeableBase(actor))) {
             ++runtime;
             continue;
         }
@@ -209,14 +246,19 @@ std::vector<Sample> sampleHost(Tick tick) {
         const auto p = actor->GetPosition();
         Sample smp;
         smp.refForm = c.id;
-        if (const auto* npc = actor->GetNPC()) smp.baseForm = npc->GetFormID();
+        const char* how = "";
+        smp.baseForm = placeableBase(actor, &how);
         auto& s = smp.state;
         s.tick = tick;
         s.pos = {p.x, p.y, p.z};
         s.yaw = actor->data.angle.z;
         if (isNew) {
             sent.name = nameOf(actor);
-            added += std::format(" {:08X} ({})", c.id, sent.name);
+            sent.base = smp.baseForm;
+            added += std::format(" {:08X} ({}{})", c.id, sent.name,
+                                 c.id >= 0xFF000000u ? std::format("; created while playing, guests place {:08X} found by {}",
+                                                                   smp.baseForm, how)
+                                                     : std::string());
         } else {
             const float dt = std::chrono::duration<float>(now - sent.at).count();
             const Vec3 step = s.pos - sent.pos;
@@ -254,6 +296,30 @@ std::vector<Sample> sampleHost(Tick tick) {
               c.id, tick, s.pos.x, s.pos.y, s.pos.z, s.yaw, speed, s.flags, s.health);
         out.push_back(std::move(smp));
     }
+    // An actor whose animation stopped because it died: guests must still hear that it is
+    // dead, so it is sent for two more seconds with the dead flag.
+    for (auto& [id, sent] : g_sent) {
+        if (ids.count(id)) continue;
+        auto* actor = loadedActor(id);
+        if (!actor || !isDead(actor)) continue;
+        if (sent.deadSince == clock::time_point{}) sent.deadSince = now;
+        if (now - sent.deadSince > std::chrono::seconds(2)) continue;
+        if (!sent.deadLogged) {
+            sent.deadLogged = true;
+            LOG_I(Sync, "npcs: {:08X} ({}) is dead in our game", id, sent.name);
+        }
+        const auto p = actor->GetPosition();
+        Sample smp;
+        smp.refForm = id;
+        smp.baseForm = sent.base;
+        smp.state.tick = tick;
+        smp.state.pos = {p.x, p.y, p.z};
+        smp.state.yaw = actor->data.angle.z;
+        smp.state.flags = ActorFlags::kDead;
+        smp.state.health = 0.f;
+        sent.lastSent = now;
+        out.push_back(std::move(smp));
+    }
     for (auto it = g_sent.begin(); it != g_sent.end();) {
         if (!ids.count(it->first) && now - it->second.lastSent > std::chrono::seconds(2)) {
             dropped += std::format(" {:08X} ({})", it->first, it->second.name);
@@ -275,7 +341,8 @@ std::vector<Sample> sampleHost(Tick tick) {
         auto line = std::format("npcs (host): sending {} actors within {:.0f} m", g_sent.size(), range / kUnitsPerMeter);
         if (over) line += std::format("; {} more are near but over the limit of {}", over, limit);
         if (runtime)
-            line += std::format("; {} actors created while playing (FF ids) are near and NOT sent yet", runtime);
+            line += std::format("; {} actors created while playing are near and NOT sent (npc_spawned = 0, or no "
+                                "record to place them from)", runtime);
         LOG_D(Sync, "{}", line);
         publishDebug({line});
     }
@@ -314,6 +381,15 @@ struct Mirror {
     float             ownPending = 0.f;      // our own hits the host has not answered yet (fraction)
     clock::time_point ownPendingAt{};
     int               hitsSent = 0, hitLogs = 0, ignoredLogs = 0, healthWrites = 0;
+    // Which of our game's references shows it: the same id as on the host, or (an actor
+    // the host's game created while playing) a copy we placed. 0 = none yet.
+    bool              decided = false;
+    std::uint32_t     localRef = 0;
+    std::uint32_t     placed = 0;
+    bool              placePending = false, placeLogged = false;
+    int               placeTries = 0;
+    clock::time_point placeAt{};
+    bool              restrained = false;
     int               weaponTicks = 0, weaponTries = 0;
     int               events = 0, eventsTaken = 0, eventLogs = 0;
     float             firstGap = 0.f;        // how far our copy was when we first took it over, meters
@@ -388,7 +464,223 @@ void letGo(Mirror& m) {
     if (!m.driven) return;
     anim_drive::setMirror(m.driven, false);
     anim_drive::release(m.driven);
+    if (m.restrained) {
+        m.restrained = false;
+        auto* form = RE::TESForm::GetFormByID(m.localRef);
+        auto* actor = form ? form->As<RE::Actor>() : nullptr;
+        if (actor && actor == m.driven) scriptRestrain(actor, false);
+    }
     m.driven = nullptr;
+}
+
+// Copies we placed for actors the host's game created while playing (reference ids), and
+// the actors only our own game created, which we hid for the session.
+// Both by reference id, with the record the actor was made from.
+std::unordered_map<std::uint32_t, std::uint32_t> g_placed, g_hidden;
+std::unordered_map<std::uint32_t, clock::time_point> g_localSeen;
+clock::time_point g_suppressAt{};
+
+// A save made during a session keeps what we did to our own world: the copies we placed
+// and the actors we hid. Both lists are written to a small file as they change, and after
+// a later load the ones that turn up again are undone (npc_cleanup).
+struct LeftOver {
+    bool          placed = false;
+    std::uint32_t ref = 0, base = 0;
+};
+std::vector<LeftOver> g_old;           // from the file; not met in a loaded game yet
+std::atomic<int>      g_checkOldIn{0}; // frames until the file is looked at (set after a load)
+
+std::filesystem::path leftOverFile() { return diag::logFolder() / "session-actors.txt"; }
+
+void saveLeftOvers() {
+    std::error_code ec;
+    const auto path = leftOverFile();
+    if (g_placed.empty() && g_hidden.empty() && g_old.empty()) {
+        std::filesystem::remove(path, ec);
+        return;
+    }
+    std::ofstream out(path, std::ios::trunc);
+    for (const auto& [ref, base] : g_placed) out << std::format("placed {:08X} {:08X}\n", ref, base);
+    for (const auto& [ref, base] : g_hidden) out << std::format("hidden {:08X} {:08X}\n", ref, base);
+    for (const auto& o : g_old) out << std::format("{} {:08X} {:08X}\n", o.placed ? "placed" : "hidden", o.ref, o.base);
+}
+
+void checkLeftOvers() {
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    if (!player || !player->parentCell) {
+        g_checkOldIn = 60;  // not in the world yet: look again in a second
+        return;
+    }
+    std::vector<LeftOver> list;
+    {
+        std::ifstream in(leftOverFile());
+        std::string kind;
+        std::uint32_t ref = 0, base = 0;
+        while (in >> kind >> std::hex >> ref >> base) list.push_back({kind == "placed", ref, base});
+    }
+    if (list.empty()) return;
+    if (!g_cleanup) {
+        LOG_I(Sync, "npcs: {} actors are listed as changed by an earlier session; left as they are (npc_cleanup = 0)",
+              list.size());
+        return;
+    }
+    g_old.clear();
+    int undone = 0;
+    for (const auto& o : list) {
+        if (g_placed.count(o.ref) || g_hidden.count(o.ref)) continue;  // this session's own
+        auto* form = RE::TESForm::GetFormByID(o.ref);
+        auto* actor = form ? form->As<RE::Actor>() : nullptr;
+        // The id must still stand for the same kind of actor: another save can hold
+        // something else under it.
+        if (!actor || actor == player || placeableBase(actor) != o.base) {
+            if (g_old.size() < 300) g_old.push_back(o);
+            continue;
+        }
+        if (o.placed) {
+            if (!isDead(actor)) {
+                scriptEnable(actor, false);
+                scriptDelete(actor);
+                ++undone;
+                LOG_I(Sync, "npcs: removing {:08X} ({}): a copy an earlier session placed, kept by the save", o.ref,
+                      nameOf(actor));
+            }
+        } else if (actor->IsDisabled()) {
+            scriptEnable(actor, true);
+            ++undone;
+            LOG_I(Sync, "npcs: showing {:08X} ({}) again: an earlier session hid it, and the save kept it hidden", o.ref,
+                  nameOf(actor));
+        }
+    }
+    LOG_I(Sync, "npcs: {} actors were listed as changed by an earlier session; {} undone now, {} not in this game", list.size(),
+          undone, g_old.size());
+    saveLeftOvers();
+}
+
+void removeCopy(std::uint32_t ref, const char* why) {
+    auto* form = RE::TESForm::GetFormByID(ref);
+    auto* actor = form ? form->As<RE::Actor>() : nullptr;
+    if (!actor) return;
+    if (isDead(actor)) return;  // a body stays where it fell, with what it carries
+    scriptEnable(actor, false);
+    scriptDelete(actor);
+    g_placed.erase(ref);
+    saveLeftOvers();
+    LOG_I(Sync, "npcs: our copy {:08X} removed ({})", ref, why);
+}
+
+void onPlaced(NetId id, std::uint32_t ref) {
+    const auto it = g_mirrors.find(id);
+    if (it == g_mirrors.end()) {
+        if (ref) {
+            g_placed[ref] = 0;
+            removeCopy(ref, "the host stopped sending its actor before our copy was there");
+        }
+        return;
+    }
+    auto& m = it->second;
+    m.placePending = false;
+    if (!ref) {
+        LOG_W(Sync, "npc {:08X} (net id {}): placing a copy from record {:08X} FAILED (try {})", m.refForm, id, m.baseForm,
+              m.placeTries);
+        return;
+    }
+    m.placed = m.localRef = ref;
+    g_placed[ref] = m.baseForm;
+    saveLeftOvers();
+    LOG_I(Sync, "npc {:08X} (net id {}): our copy is {:08X}, placed from record {:08X}", m.refForm, id, ref, m.baseForm);
+}
+
+// First sight of one of the host's actors: which of our references is it?
+void decide(Mirror& m, const View& v) {
+    m.decided = true;
+    if (v.refForm < 0xFF000000u) {
+        m.localRef = v.refForm;
+        return;
+    }
+    // Created while playing on the host. A save both PCs loaded holds such actors under the
+    // same id, so the same id with the same record behind it is the same actor.
+    auto* form = RE::TESForm::GetFormByID(v.refForm);
+    auto* actor = form ? form->As<RE::Actor>() : nullptr;
+    const auto ownBase = actor ? placeableBase(actor) : 0u;
+    if (actor && v.baseForm && ownBase == v.baseForm && !anim_drive::standInBaseOf(actor) && !g_placed.count(v.refForm)) {
+        m.localRef = v.refForm;
+        if (g_hidden.erase(v.refForm)) {
+            scriptEnable(actor, true);
+            saveLeftOvers();
+        }
+        LOG_I(Sync, "npc {:08X} (net id {}): made while playing, and our game has the same actor under the same id "
+                    "(record {:08X}): it came with the save",
+              v.refForm, v.id, v.baseForm);
+    } else {
+        LOG_I(Sync, "npc {:08X} (net id {}): the host's game created it while playing; our game has {} under that id, so "
+                    "a copy is placed from record {:08X}",
+              v.refForm, v.id, actor ? std::format("another actor (record {:08X})", ownBase) : std::string("nothing"),
+              v.baseForm);
+    }
+}
+
+void requestCopy(Mirror& m, const View& v, clock::time_point now) {
+    if (m.placePending || m.hostDead) return;
+    if (!g_spawned || !v.baseForm) {
+        if (!m.placeLogged)
+            LOG_I(Sync, "npc {:08X} (net id {}): not shown here ({})", v.refForm, v.id,
+                  v.baseForm ? "npc_spawned = 0" : "the host found no record to place it from");
+        m.placeLogged = true;
+        return;
+    }
+    if (m.placeTries >= 3 || now < m.placeAt) return;
+    ++m.placeTries;
+    m.placeAt = now + std::chrono::seconds(5);
+    const NetId id = v.id;
+    m.placePending = placeActor(v.baseForm, [id](std::uint32_t ref) { onPlaced(id, ref); });
+    LOG_I(Sync, "npc {:08X} (net id {}): placing a copy from record {:08X} (try {}): {}", v.refForm, v.id, v.baseForm,
+          m.placeTries, m.placePending ? "call sent" : "call REFUSED");
+}
+
+// The joining player visits the host's world: actors only our own game created (its own
+// rolls of the same encounters) are hidden while the session lasts, and come back after.
+void suppressLocalOnly(clock::time_point now) {
+    if (!g_suppress || now - g_suppressAt < std::chrono::seconds(1)) return;
+    g_suppressAt = now;
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    if (!player || !player->parentCell) return;
+    const auto here = player->GetPosition();
+    // The host only sends what is around its own character, nearest first up to its limit.
+    // So "the host doesn't send it" only means "the host's world doesn't have it" close to
+    // the host and while the host is under its limit. (With more than two players any
+    // other player's stand-in counts as the host here: a known shortcut.)
+    std::vector<RE::NiPoint3> others;
+    for (const auto& s : Puppets::get().standIns()) others.push_back(s.actor->GetPosition());
+    if (others.empty() || g_mirrors.size() >= g_max.load()) return;
+    std::unordered_set<std::uint32_t> used;
+    bool placing = false;
+    for (const auto& [id, m] : g_mirrors) {
+        if (m.localRef) used.insert(m.localRef);
+        placing = placing || m.placePending;
+    }
+    for (const auto id : anim_drive::liveActors(1500)) {
+        if (id < 0xFF000000u || used.count(id) || g_placed.count(id) || g_hidden.count(id)) continue;
+        auto* actor = loadedActor(id);
+        if (!actor || actor == player || anim_drive::standInBaseOf(actor) || isDead(actor)) continue;
+        const auto p = actor->GetPosition();
+        if (distance({here.x, here.y, here.z}, p) > g_range.load()) continue;
+        bool nearHost = false;
+        for (const auto& o : others) nearHost = nearHost || distance({o.x, o.y, o.z}, p) < g_range.load() * 0.8f;
+        if (!nearHost) {
+            g_localSeen.erase(id);
+            continue;
+        }
+        auto& first = g_localSeen[id];
+        if (first == clock::time_point{}) first = now;
+        // Five seconds: time for the host to announce it, and for a copy of ours to report in.
+        if (placing || now - first < std::chrono::seconds(5)) continue;
+        const bool sent = scriptEnable(actor, false);
+        g_hidden[id] = placeableBase(actor);
+        saveLeftOvers();
+        LOG_I(Sync, "npcs: {:08X} ({}) exists only in our own game (created while playing, the host doesn't have it); "
+                    "hidden for the session: {}",
+              id, nameOf(actor), sent ? "call sent" : "call REFUSED");
+    }
 }
 
 }  // namespace
@@ -410,8 +702,14 @@ void apply(const std::vector<View>& views) {
         const auto& s = v.state;
         m.hostDead = (s.flags & ActorFlags::kDead) != 0;
 
+        if (!m.decided) decide(m, v);
+        if (!m.localRef) {
+            requestCopy(m, v, now);
+            m.haveTarget = false;
+            continue;
+        }
         const char* why = nullptr;
-        auto* actor = loadedActor(v.refForm, &why);
+        auto* actor = loadedActor(m.localRef, &why);
         if (!actor) {
             if (isNew || m.missingWhy != why)
                 LOG_I(Sync, "npc {:08X} (net id {}): the host has it at ({:.0f}, {:.0f}, {:.0f}), but {}", v.refForm, v.id,
@@ -486,6 +784,12 @@ void apply(const std::vector<View>& views) {
             anim_drive::drive(actor, s);
             m.driven = actor;
             anim_drive::setMirror(actor, g_hold.load());
+            if (g_restrain && !m.restrained) {
+                m.restrained = true;
+                const bool sent = scriptRestrain(actor, true);
+                LOG_D(Sync, "npc {:08X} ({}): restrained by script (npc_restrain): {}", v.refForm, m.name,
+                      sent ? "call sent" : "call REFUSED");
+            }
             const bool wantDrawn = (s.flags & ActorFlags::kWeaponDrawn) != 0;
             anim_drive::setWeaponWant(actor, wantDrawn);
             if (actor->GetWeaponMagicDrawn() == wantDrawn) {
@@ -519,11 +823,14 @@ void apply(const std::vector<View>& views) {
         }
         auto& m = it->second;
         letGo(m);
+        if (m.placed) removeCopy(m.placed, "the host stopped sending its actor");
         if (m.met)
             LOG_I(Sync, "npc {:08X} ({}): the host stopped sending it; back to our own game ({} events replayed)",
                   m.refForm, m.name, m.events);
         it = g_mirrors.erase(it);
     }
+
+    suppressLocalOnly(now);
 
     if (now - g_guestSummaryAt > std::chrono::seconds(10)) {
         g_guestSummaryAt = now;
@@ -536,20 +843,24 @@ void apply(const std::vector<View>& views) {
         std::vector<std::string> lines;
         if (!g_mirrors.empty()) {
             lines.push_back(std::format("npcs (guest): the host sends {} actors; {} follow the host here, {} are not "
-                                        "loaded in our game, {} are dead on the host",
-                                        g_mirrors.size(), shown, missing, dead));
+                                        "loaded in our game, {} are dead on the host; {} copies placed by us, {} of "
+                                        "our own game's actors hidden",
+                                        g_mirrors.size(), shown, missing, dead, g_placed.size(), g_hidden.size()));
             LOG_D(Sync, "{}", lines.back());
         }
         publishDebug(std::move(lines));
     }
 }
 
+void afterLoad() { g_checkOldIn = 180; }
+
 void frame() {
+    if (g_checkOldIn > 0 && --g_checkOldIn == 0) checkLeftOvers();
     if (g_mirrors.empty() || !g_place) return;
     const auto now = clock::now();
     for (auto& [id, m] : g_mirrors) {
         if (!m.haveTarget || m.hostDead) continue;
-        auto* actor = loadedActor(m.refForm);
+        auto* actor = m.localRef ? loadedActor(m.localRef) : nullptr;
         if (!actor || isDead(actor)) continue;
         const float dt = (std::min)(std::chrono::duration<float>(now - m.targetAt).count(), 0.15f);
         const auto& s = m.target;
@@ -564,7 +875,7 @@ void playEvent(NetId id, const std::string& name) {
     auto& m = it->second;
     ++m.events;
     if (!g_events || !g_place || !m.haveTarget || m.hostDead) return;
-    auto* actor = loadedActor(m.refForm);
+    auto* actor = m.localRef ? loadedActor(m.localRef) : nullptr;
     if (!actor || isDead(actor)) return;
     bool taken = false;
     {
@@ -585,7 +896,8 @@ std::vector<Hit> takeHits() {
     return std::exchange(g_hits, {});
 }
 
-void applyHit(std::uint32_t refForm, float fraction, const std::string& by) {
+void applyHit(std::uint32_t refForm, float fraction, NetId attacker) {
+    const auto by = std::format("the player with avatar {}", attacker);
     static int logs = 0;
     auto* actor = loadedActor(refForm);
     auto* avs = RE::ActorValue::GetSingleton();
@@ -597,6 +909,7 @@ void applyHit(std::uint32_t refForm, float fraction, const std::string& by) {
     const float before = actor->GetActorValue(*avs->health);
     actor->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, *avs->health, -points);
     const float after = actor->GetActorValue(*avs->health);
+    aggro::noteHit(refForm, attacker, (std::min)(fraction, 1.2f));  // threat for the one who did it
     const bool kill = after <= 0.f && !isDead(actor);
     const bool sent = kill ? scriptKill(actor) : false;
     if (logs < 200 || kill) {
@@ -633,14 +946,34 @@ void clear() {
     }
     if (!g_mirrors.empty())
         LOG_I(Sync, "npcs: giving {} of the host's actors back to our own game", g_mirrors.size());
-    for (auto& [id, m] : g_mirrors) letGo(m);
+    for (auto& [id, m] : g_mirrors) {
+        letGo(m);
+        if (m.placed) removeCopy(m.placed, "session over");
+    }
     g_mirrors.clear();
+    for (const auto& [id, base] : g_hidden) {
+        auto* form = RE::TESForm::GetFormByID(id);
+        if (auto* actor = form ? form->As<RE::Actor>() : nullptr) {
+            scriptEnable(actor, true);
+            LOG_I(Sync, "npcs: {:08X} is shown again (session over)", id);
+        }
+    }
+    const bool changed = !g_hidden.empty() || !g_placed.empty();
+    g_hidden.clear();
+    g_placed.clear();  // what is left are bodies, which stay
+    g_localSeen.clear();
+    if (changed) saveLeftOvers();
     publishDebug({});
 }
 
 std::vector<std::string> debugLines() {
-    std::scoped_lock lock(g_debugMtx);
-    return g_debug;
+    std::vector<std::string> lines;
+    {
+        std::scoped_lock lock(g_debugMtx);
+        lines = g_debug;
+    }
+    for (auto& line : aggro::debugLines()) lines.push_back(std::move(line));
+    return lines;
 }
 
 }  // namespace wp::plugin::npcs

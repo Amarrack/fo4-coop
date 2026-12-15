@@ -1,4 +1,5 @@
 #include "coop_service.h"
+#include "aggro.h"
 #include "anim_drive.h"
 #include "anim_events.h"
 #include "anim_spy.h"
@@ -99,6 +100,7 @@ void CoopService::configure(const Settings& s) {
     base_ = s;
     Puppets::get().configure(s);
     npcs::configure(s);
+    aggro::configure(s);
 }
 
 void CoopService::start(const Settings& s) {
@@ -118,6 +120,7 @@ void CoopService::start(const Settings& s) {
     std::scoped_lock lock(lifecycle_);
     Puppets::get().configure(s);
     npcs::configure(s);
+    aggro::configure(s);
     {
         std::scoped_lock l2(shared_);
         status_ = {};
@@ -532,7 +535,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         const auto ref = npcRefs.find(h.target);
         if (ref == npcRefs.end()) return;
         main_thread::post([form = ref->second, fraction = h.damage, attacker = h.attacker] {
-            npcs::applyHit(form, fraction, std::format("the player with avatar {}", attacker));
+            npcs::applyHit(form, fraction, attacker);
         });
     };
     // Guest: the actors of the host's world it is sending us (see npcs.h).
@@ -675,8 +678,9 @@ void CoopService::Impl::run(std::stop_token stop) {
             if (anyone && tick >= nextNpcRead) {
                 nextNpcRead = tick + static_cast<Tick>(npcs::every());
                 npcSending = true;
-                main_thread::post([box = npcBox, tick] {
+                main_thread::post([box = npcBox, tick, avatar] {
                     auto samples = npcs::sampleHost(tick);
+                    aggro::update(avatar, samples);  // who each enemy in the fight goes for
                     std::scoped_lock lock(box->mtx);
                     box->samples = std::move(samples);
                     box->fresh = true;
@@ -717,7 +721,10 @@ void CoopService::Impl::run(std::stop_token stop) {
             }
             if (!anyone && npcSending) {
                 npcSending = false;
-                main_thread::post([] { npcs::stopHost(); });
+                main_thread::post([] {
+                    npcs::stopHost();
+                    aggro::clear();
+                });
             }
             if (npcSending && tick % (kTickRate * 60) == 0)
                 LOG_D(Sync, "npcs (host): {} actors being sent, {} snapshots and {} animation events so far", npcIds.size(),
@@ -734,7 +741,8 @@ void CoopService::Impl::run(std::stop_token stop) {
                 views.push_back({e.id, e.formId, e.baseForm, *s});
             }
             const bool any = !views.empty();
-            if (any || npcViewsPosted) main_thread::post([views = std::move(views)] { npcs::apply(views); });
+            if (any || npcViewsPosted || tick % kTickRate == 0)
+                main_thread::post([views = std::move(views)] { npcs::apply(views); });
             npcViewsPosted = any;
             // What we did to those actors goes to the host, which owns their health.
             for (const auto& hit : npcs::takeHits())
@@ -876,6 +884,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         Puppets::get().clear();
         npcs::stopHost();
         npcs::clear();
+        aggro::clear();
     });
 }
 

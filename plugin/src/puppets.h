@@ -62,6 +62,13 @@ public:
         float points = 0.f;
     };
     void measureDamage(bool on) { measureDamage_ = on; }   // any thread
+    // Game thread: the other players as our game has them (body, last reported state).
+    struct StandIn {
+        NetId      avatar = kInvalidNetId;
+        RE::Actor* actor = nullptr;
+        ActorState state;
+    };
+    std::vector<StandIn> standIns();
     std::vector<PlayerHit> takeHits();                      // any thread
     // One line per stand-in for the F6 Debug tab; refreshed twice a second, safe from any thread.
     std::vector<std::string> debugLines() const;
@@ -224,5 +231,19 @@ bool resetAnimArchetype(RE::Actor* actor);
 // Game thread. Kills an actor through the game's own script call (Actor.Kill, with no
 // killer). False when the call could not be sent; an essential actor only goes down.
 bool scriptKill(RE::Actor* actor);
+
+// More of the game's own script calls, for the modules that run the host's NPCs. Game
+// thread. Each returns whether the call could be sent, not whether it did anything.
+// Places a new actor of record `baseForm` at our own character (ObjectReference.
+// PlaceActorAtMe); `done` runs on the game thread with the new reference's id, 0 = failed.
+bool placeActor(std::uint32_t baseForm, std::function<void(std::uint32_t)> done);
+bool scriptEnable(RE::TESObjectREFR* ref, bool on);
+bool scriptDelete(RE::TESObjectREFR* ref);
+bool scriptRestrain(RE::Actor* actor, bool on);
+// Actor.StartCombat(target, abPreferredTarget = true): the enemy turns on this target.
+bool scriptStartCombat(RE::Actor* enemy, RE::Actor* target);
+// Actor.HasDetectionLOS(target): does `viewer` see `target`? `done` runs on the game
+// thread; `answered` is false when the call gave no yes/no (refused, cancelled).
+bool scriptHasSight(RE::Actor* viewer, RE::Actor* target, std::function<void(bool answered, bool sees)> done);
 
 }  // namespace wp::plugin

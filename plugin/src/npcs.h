@@ -14,11 +14,11 @@
 //    the host's values, replays the host's events on it, and refuses the events its own
 //    game sends it, so its own AI can't act the body.
 //
-// This first step covers actors that exist in the save under the same id on both PCs.
-// Actors the game creates while playing (ids FFxxxxxx) differ per PC and are only
-// counted: they need the host to roll every spawn (later step). Damage, death and loot
-// are the next step too: a guest only logs when the host's actor is dead and its own
-// copy is not.
+// Actors that exist in the save under the same id on both PCs are matched by that id.
+// Actors the host's game creates while playing (ids FFxxxxxx) differ per PC: the host
+// sends the record each was made from, a guest places a copy from it, and hides the
+// actors only its own game created. Health and deaths follow the host; a guest's own
+// hits are sent to the host and applied there. Who enemies attack is aggro.h.
 //
 // All functions are for the game thread unless they say otherwise.
 #include <cstdint>
@@ -61,6 +61,9 @@ void frame();
 void playEvent(NetId id, const std::string& name);
 // Guest: gives every actor back to our own game (session over).
 void clear();
+// A game was just loaded (any thread): a save made during a session keeps the copies we
+// placed and the actors we hid; they are undone a few seconds from now (INI npc_cleanup).
+void afterLoad();
 
 // Damage. The host's game owns every actor's health. A guest shows the host's health on
 // its copies; when one of them loses health in the guest's own game while the guest's
@@ -73,7 +76,7 @@ struct Hit {
 };
 std::vector<Hit> takeHits();  // any thread
 // Host: a guest's hit on one of our actors.
-void applyHit(std::uint32_t refForm, float fraction, const std::string& by);
+void applyHit(std::uint32_t refForm, float fraction, NetId attacker);
 // A guest: the host's world hit our character's stand-in there for `points` of health
 // (see Puppets::measureDamage); our own character takes it (INI player_damage).
 void hurtPlayer(float points);

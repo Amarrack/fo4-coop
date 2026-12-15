@@ -1573,6 +1573,96 @@ std::vector<Puppets::PlayerHit> Puppets::takeHits() {
     return std::exchange(hits_, {});
 }
 
+std::vector<Puppets::StandIn> Puppets::standIns() {
+    std::vector<StandIn> out;
+    for (auto& [id, p] : puppets_) {
+        if (p.pending || !p.haveFrameTarget) continue;
+        auto ref = p.handle.get();
+        auto* actor = ref ? ref->As<RE::Actor>() : nullptr;
+        if (actor && !actor->IsDisabled() && actor->Get3D()) out.push_back({id, actor, p.frameTarget});
+    }
+    return out;
+}
+
+namespace {
+// Hands the reference a script call returned (PlaceActorAtMe) to the game thread, by id.
+class PlacedCallback final : public RE::BSScript::IStackCallbackFunctor {
+public:
+    explicit PlacedCallback(std::function<void(std::uint32_t)> done) : done_(std::move(done)) {}
+
+    void operator()(RE::BSScript::Variable result) override {
+        std::uint32_t id = 0;
+        auto v = vm();
+        if (result.is<RE::BSScript::Object>() && v) {
+            if (auto obj = RE::BSScript::get<RE::BSScript::Object>(result)) {
+                const auto& handles = v->GetObjectHandlePolicy();
+                const auto handle = obj->GetHandle();
+                std::uint32_t type = 0;
+                if (handles.GetHandleType(handle, type))
+                    if (auto* ref = static_cast<RE::TESObjectREFR*>(handles.GetObjectForHandle(type, handle)))
+                        id = ref->GetFormID();
+            }
+        }
+        main_thread::post([done = done_, id] { done(id); });
+    }
+    void CallQueued() override {}
+    void CallCanceled() override {
+        main_thread::post([done = done_] { done(0); });
+    }
+    void StartMultiDispatch() override {}
+    void EndMultiDispatch() override {}
+
+private:
+    std::function<void(std::uint32_t)> done_;
+};
+}  // namespace
+
+bool placeActor(std::uint32_t baseForm, std::function<void(std::uint32_t)> done) {
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    auto* form = RE::TESForm::GetFormByID(baseForm);
+    auto* base = form ? form->As<RE::TESNPC>() : nullptr;
+    if (!player || !player->parentCell || !base) return false;
+    CallbackPtr cb{new PlacedCallback(std::move(done))};
+    // PlaceActorAtMe(ActorBase, int aiLevelMod, EncounterZone akZone); 4 = no level change.
+    return callOn(player, "PlaceActorAtMe", cb, base, 4, static_cast<RE::BGSEncounterZone*>(nullptr));
+}
+
+namespace {
+// Hands a script call's yes/no answer to the game thread.
+class BoolCallback final : public RE::BSScript::IStackCallbackFunctor {
+public:
+    explicit BoolCallback(std::function<void(bool answered, bool value)> done) : done_(std::move(done)) {}
+
+    void operator()(RE::BSScript::Variable result) override {
+        const bool answered = result.is<bool>();
+        const bool value = answered && RE::BSScript::get<bool>(result);
+        main_thread::post([done = done_, answered, value] { done(answered, value); });
+    }
+    void CallQueued() override {}
+    void CallCanceled() override {
+        main_thread::post([done = done_] { done(false, false); });
+    }
+    void StartMultiDispatch() override {}
+    void EndMultiDispatch() override {}
+
+private:
+    std::function<void(bool, bool)> done_;
+};
+}  // namespace
+
+bool scriptHasSight(RE::Actor* viewer, RE::Actor* target, std::function<void(bool answered, bool sees)> done) {
+    if (!viewer || !target) return false;
+    CallbackPtr cb{new BoolCallback(std::move(done))};
+    return callOn(viewer, "HasDetectionLOS", cb, static_cast<RE::TESObjectREFR*>(target));
+}
+
+bool scriptEnable(RE::TESObjectREFR* ref, bool on) { return ref && fire(ref, on ? "Enable" : "Disable", false); }
+bool scriptDelete(RE::TESObjectREFR* ref) { return ref && fire(ref, "Delete"); }
+bool scriptRestrain(RE::Actor* actor, bool on) { return actor && fire(actor, "SetRestrained", on); }
+bool scriptStartCombat(RE::Actor* enemy, RE::Actor* target) {
+    return enemy && target && fire(enemy, "StartCombat", target, true);
+}
+
 bool scriptKill(RE::Actor* actor) {
     if (!actor) return false;
     return fire(actor, "Kill", static_cast<RE::Actor*>(nullptr));
