@@ -1,6 +1,7 @@
 #include "frame_pace.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cwctype>
@@ -20,7 +21,9 @@ namespace {
 
 using clock = std::chrono::steady_clock;
 
-bool g_auto = true;
+std::atomic<bool> g_auto{true};
+std::atomic<bool> g_required{true};
+std::atomic<bool> g_haveFix{false};  // a high-FPS fix is loaded (set by installedFix)
 
 // Game thread only.
 clock::time_point g_last{};
@@ -34,7 +37,8 @@ int               g_frames = 0;
 bool              g_engaged = false;
 
 std::mutex g_mtx;
-Stats      g_stats;  // under g_mtx
+Stats      g_stats;              // under g_mtx
+bool       g_fixLooked = false;  // under g_mtx: the loaded modules were searched for a fix
 
 std::string narrow(const wchar_t* w) {
     std::string out;
@@ -79,19 +83,21 @@ void lookUp() {
     g_looked = true;
     g_stockStep = floatSetting("fMaxTime:HAVOK", &g_maxTime);
     g_stockComplex = floatSetting("fMaxTimeComplex:HAVOK", &g_maxTimeComplex);
-    const auto other = findOtherFix();
+    const auto other = installedFix();
     LOG_I(Core, "frame pace: the game's physics step is {} (fMaxTime {:.5f}, fMaxTimeComplex {:.5f}); iFPSClamp {}, "
                 "iPresentInterval {}; installed high-FPS fix: {}; physics_step = {}",
           g_maxTime ? std::format("{:.1f} ms", g_stockStep * 1000.f) : "NOT FOUND", g_stockStep, g_stockComplex,
           intSetting("iFPSClamp:General"), intSetting("iPresentInterval:Display"), other.empty() ? "none" : other,
           g_auto ? "auto" : "off");
+    if (other.empty() && g_required)
+        LOG_W(Core, "frame pace: High FPS Physics Fix is NOT installed; co-op will not host or join without it "
+                    "(Nexus mod 44798; INI require_high_fps_fix)");
     // A step outside any sane range means the setting isn't what we think: hands off.
     if (g_maxTime && (g_stockStep < 0.002f || g_stockStep > 0.05f)) {
         LOG_W(Core, "frame pace: that physics step is not a value we understand; leaving it alone");
         g_maxTime = nullptr;
     }
     std::scoped_lock lock(g_mtx);
-    g_stats.otherFix = other;
     g_stats.stockStepMs = g_maxTime ? g_stockStep * 1000.f : 0;
     g_stats.physicsStepMs = g_stats.stockStepMs;
 }
@@ -119,17 +125,33 @@ void paceThePhysics(bool otherFix) {
 
 }  // namespace
 
-void configure(const Settings& s) { g_auto = s.physicsStep != "off"; }
+void configure(const Settings& s) {
+    g_auto = s.physicsStep != "off";
+    g_required = s.requireHighFpsFix;
+}
+
+std::string installedFix() {
+    std::scoped_lock lock(g_mtx);
+    if (!g_fixLooked) {
+        g_fixLooked = true;
+        g_stats.otherFix = findOtherFix();
+        g_haveFix = !g_stats.otherFix.empty();
+    }
+    return g_stats.otherFix;
+}
+
+std::string sessionBlocker() {
+    if (!g_required || !installedFix().empty()) return {};
+    return "High FPS Physics Fix is not installed. Co-op needs it on every PC so that all games run at the same "
+           "speed at any frame rate. Get it from Nexus Mods (Fallout 4, mod 44798) or run the WastelandParty "
+           "installer again, then restart the game.";
+}
 
 void onFrame() {
     if (!g_looked) lookUp();
     const auto now = clock::now();
     const float game = main_thread::frameDelta();
-    bool otherFix = false;
-    {
-        std::scoped_lock lock(g_mtx);
-        otherFix = !g_stats.otherFix.empty();
-    }
+    const bool otherFix = g_haveFix;  // lookUp asked installedFix
     if (g_last != clock::time_point{}) {
         const float real = std::chrono::duration<float>(now - g_last).count();
         // Not across a pause, a menu or a loading screen (the hook doesn't run there).
@@ -163,8 +185,10 @@ Stats stats() {
 }
 
 std::string describe() {
+    installedFix();
     const auto s = stats();
-    if (s.fps <= 0) return "not measured yet";
+    if (s.fps <= 0)
+        return s.otherFix.empty() ? "not measured yet; no high-FPS fix installed" : "not measured yet; high-FPS fix " + s.otherFix;
     std::string step = s.physicsStepMs > 0 ? std::format("{:.1f} ms", s.physicsStepMs) : "unknown";
     if (s.ours) step += " (set by us to match the frame rate)";
     else if (!s.otherFix.empty()) step += std::format(" (left to {})", s.otherFix);

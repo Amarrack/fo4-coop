@@ -82,6 +82,7 @@ struct Settings {
     bool                     syncMods = false;    // and the mods attached to weapons (off: retest 12, see the INI)
     bool                     standinCleanup = true;  // remove stand-ins a save kept from an earlier session
     std::string              physicsStep = "auto";   // auto | off: physics step follows the frame time above 60 FPS
+    bool                     requireHighFpsFix = true;  // no hosting or joining without High FPS Physics Fix
     bool                     syncWeapons = true;  // weapons too (armor and clothes only when off)
     // For narrowing down a gear crash: form ids never to put on a stand-in, and
     // how many items to put on at most (0 = no limit).
