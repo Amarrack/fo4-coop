@@ -56,6 +56,12 @@ jobs:
             build/windows/**/WastelandParty.pdb
             dist/WastelandParty.ini
             dist/WastelandParty.esl
+      - name: Build the launcher
+        run: dotnet build launcher/WastelandPartyLauncher.csproj -c Release
+      - uses: actions/upload-artifact@v6
+        with:
+          name: WastelandPartyLauncher
+          path: launcher/bin/Release/net48/WastelandPartyLauncher.exe
       - name: Stage files for the installer and the mod-manager zip
         shell: pwsh
         run: |
@@ -67,6 +73,7 @@ jobs:
           if ($pdb) { Copy-Item $pdb.FullName $plugins }
           Copy-Item dist/WastelandParty.ini $plugins
           Copy-Item dist/WastelandParty.esl installer/stage/Data/
+          Copy-Item launcher/bin/Release/net48/WastelandPartyLauncher.exe installer/stage/
           $ver = "0.1.0-" + "${{ github.sha }}".Substring(0, 7)
           "WP_VERSION=$ver" | Out-File -Append $env:GITHUB_ENV
           # Mod-manager zip (MO2 / Vortex): Data-root layout plus fomod/info.xml
