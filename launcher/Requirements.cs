@@ -40,7 +40,7 @@ namespace WastelandParty.Launcher
                 NexusModId = 42147,
                 Installed = g => g.HasF4se,
                 Status = g => g.HasF4se ? "Installed (" + g.F4seVersion + ")"
-                            : g.HasOlderF4se ? "Too old for game " + g.RuntimeText + ". Needs an update."
+                            : g.HasOlderF4se ? "Installed, but not for game " + g.RuntimeText
                             : "Missing",
                 DownloadPatterns = new[] { "f4se_0_07_*.7z", "*f4se*.7z", "*42147*.7z" },
                 InstallFromArchive = Install.F4se,
@@ -60,7 +60,7 @@ namespace WastelandParty.Launcher
                 NexusModId = 47327,
                 Installed = g => g.HasAddressLibrary,
                 Status = g => g.HasAddressLibrary ? "Installed"
-                            : g.HasOlderAddressLibrary ? "Not for game " + g.RuntimeText + ". Needs an update."
+                            : g.HasOlderAddressLibrary ? "Installed, but not for game " + g.RuntimeText
                             : "Missing",
                 DownloadPatterns = new[] { "Address Library*.zip", "*Address*Library*.zip", "*47327*.zip", "*47327*.7z" },
                 InstallFromArchive = Install.AddressLibrary,
@@ -79,8 +79,8 @@ namespace WastelandParty.Launcher
                 Name = "High FPS Physics Fix",
                 NexusModId = 44798,
                 Installed = g => g.HasPhysicsFix,
-                Status = g => g.HasPhysicsFix ? "Installed (" + g.PhysicsFixVersion + ")"
-                            : g.HasOlderPhysicsFix ? "Version " + g.PhysicsFixVersion + " is too old for game " + g.RuntimeText + ". Needs 0.8.20 or newer."
+                Status = g => g.HasPhysicsFix ? "Installed (" + (g.PhysicsFixVersion?.ToString(3) ?? "?") + ")"
+                            : g.HasOlderPhysicsFix ? (g.PhysicsFixVersion?.ToString(3) ?? "?") + " is too old; needs 0.8.20+"
                             : "Missing",
                 DownloadPatterns = new[] { "High FPS Physics Fix*", "*HighFPSPhysicsFix*", "*44798*" },
                 InstallFromArchive = (a, g) => Install.F4sePlugin(a, g, "HighFPSPhysicsFix.dll", "High FPS Physics Fix"),

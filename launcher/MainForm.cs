@@ -9,67 +9,99 @@ using System.Windows.Forms;
 
 namespace WastelandParty.Launcher
 {
-    public class MainForm : Form
+    public class MainForm : TerminalForm
     {
         readonly Settings settings;
         Game game;
 
-        readonly TextBox gameBox = new TextBox { ReadOnly = true, Dock = DockStyle.Fill };
-        readonly Label runtimeLbl = new Label(), modLbl = new Label();
-        readonly Dictionary<Requirement, Label> reqLabels = new Dictionary<Requirement, Label>();
-        readonly Dictionary<Requirement, Button> reqButtons = new Dictionary<Requirement, Button>();
-        readonly Button modBtn = new Button { Text = "Reinstall", AutoSize = true };
-        readonly Button playBtn = new Button { Text = "Play", AutoSize = true, Font = new Font(SystemFonts.MessageBoxFont.FontFamily, 11f, FontStyle.Bold) };
-        readonly Label statusLbl = new Label { Dock = DockStyle.Fill, AutoSize = false, Height = 36, ForeColor = Color.DarkBlue };
-        readonly TextBox logBox = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, Font = new Font(FontFamily.GenericMonospace, 8.5f) };
+        class Row
+        {
+            public Badge Badge = new Badge();
+            public Label Detail = Theme.Text("", Theme.Body);
+            public Button Action;
+        }
+
+        readonly Row folderRow = new Row(), versionRow = new Row(), modRow = new Row();
+        readonly Dictionary<Requirement, Row> reqRows = new Dictionary<Requirement, Row>();
+        readonly Button playBtn = Theme.Button("[ PLAY ]", big: true);
+        readonly Label statusLbl = Theme.Text("", Theme.Body);
+        readonly Label cursor = Theme.Text("_", Theme.Body);
+        readonly TextBox logBox = new TextBox
+        {
+            Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.None, Dock = DockStyle.Fill,
+            BackColor = Theme.Panel, ForeColor = Theme.Dim, BorderStyle = BorderStyle.FixedSingle, Font = Theme.Small,
+        };
+        readonly Timer blink = new Timer { Interval = 530 };
 
         public MainForm(Settings settings)
         {
             this.settings = settings;
             Text = "WastelandParty - Fallout 4 Co-op";
-            Font = SystemFonts.MessageBoxFont;
-            ClientSize = new Size(660, 500);
-            MinimumSize = new Size(580, 440);
+            ClientSize = new Size(760, 640);
+            MinimumSize = new Size(680, 600);
             StartPosition = FormStartPosition.CenterScreen;
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
-            var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, Padding = new Padding(10) };
+            var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, Padding = new Padding(18, 14, 18, 10), BackColor = Color.Transparent };
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
-            var change = new Button { Text = "Change...", AutoSize = true };
-            change.Click += (s, e) => ChooseGame();
-            AddRow(grid, "Fallout 4 folder", gameBox, change);
-            AddRow(grid, "Game version", runtimeLbl, null);
+            var title = Theme.Text("WASTELANDPARTY", Theme.Title);
+            title.Margin = new Padding(0, 0, 0, 0);
+            AddSpanning(grid, title);
+            var sub = Theme.Text("> FALLOUT 4 CO-OP  //  SYSTEM CHECK", Theme.Body, Theme.Dim);
+            sub.Margin = new Padding(4, 0, 0, 4);
+            AddSpanning(grid, sub);
+
+            AddSpanning(grid, new Rule("GAME"));
+            folderRow.Action = Theme.Button("CHANGE");
+            folderRow.Action.Click += (s, e) => ChooseGame();
+            AddRow(grid, "FOLDER", folderRow);
+            AddRow(grid, "VERSION", versionRow);
+
+            AddSpanning(grid, new Rule("REQUIREMENTS  (from Nexus Mods)"));
             foreach (var r in Requirement.All)
             {
-                var lbl = new Label();
-                var btn = new Button { Text = "Get it", AutoSize = true };
+                var row = new Row { Action = Theme.Button("> GET IT") };
                 var req = r;
-                btn.Click += (s, e) => ShowDirections(req, true);
-                reqLabels[r] = lbl;
-                reqButtons[r] = btn;
-                AddRow(grid, r.Name, lbl, btn);
+                row.Action.Click += (s, e) => ShowDirections(req, true);
+                reqRows[r] = row;
+                AddRow(grid, r.Name.ToUpperInvariant().Replace(" (SCRIPT EXTENDER)", ""), row);
             }
-            modBtn.Click += (s, e) => InstallMod(force: true);
-            AddRow(grid, "WastelandParty", modLbl, modBtn);
 
-            var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, FlowDirection = FlowDirection.RightToLeft };
-            buttons.Controls.Add(playBtn);
-            AddSpanning(grid, buttons);
-            AddSpanning(grid, statusLbl);
+            AddSpanning(grid, new Rule("CO-OP MOD"));
+            modRow.Action = Theme.Button("REINSTALL");
+            modRow.Action.Click += (s, e) => InstallMod(force: true);
+            AddRow(grid, "WASTELANDPARTY", modRow);
+
+            var statusLine = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, BackColor = Color.Transparent, Margin = new Padding(0, 14, 0, 0), WrapContents = false };
+            statusLbl.Margin = new Padding(0, 10, 0, 0);
+            cursor.Margin = new Padding(0, 10, 0, 0);
+            statusLine.Controls.Add(statusLbl);
+            statusLine.Controls.Add(cursor);
+            int sr = grid.RowCount++;
+            grid.Controls.Add(statusLine, 0, sr);
+            grid.SetColumnSpan(statusLine, 3);
+            playBtn.Anchor = AnchorStyles.Right;
+            playBtn.Margin = new Padding(3, 12, 3, 3);
+            grid.Controls.Add(playBtn, 3, sr);
+
             while (grid.RowStyles.Count < grid.RowCount) grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            AddSpanning(grid, logBox);
-            var links = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
-            var logLink = new LinkLabel { Text = "Open the launcher log", AutoSize = true, Margin = new Padding(3, 6, 12, 3) };
+            var logPanel = new Panel { Dock = DockStyle.Fill, Padding = new Padding(0, 10, 0, 0), BackColor = Color.Transparent, MinimumSize = new Size(0, 90) };
+            logPanel.Controls.Add(logBox);
+            AddSpanning(grid, logPanel);
+            var logLink = new LinkLabel { Text = "OPEN LAUNCHER LOG", AutoSize = true, Margin = new Padding(0, 6, 0, 0) };
             logLink.LinkClicked += (s, e) => Open(Log.FilePath);
-            links.Controls.Add(logLink);
-            AddSpanning(grid, links);
+            AddSpanning(grid, logLink);
             grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             Controls.Add(grid);
+            logLink.LinkColor = Theme.Dim; logLink.ActiveLinkColor = Theme.Green; logLink.Font = Theme.Small; logLink.BackColor = Color.Transparent;
 
+            blink.Tick += (s, e) => cursor.Visible = !cursor.Visible;
+            blink.Start();
             Log.Line += line => BeginInvokeSafe(() => logBox.AppendText(line + Environment.NewLine));
             playBtn.Click += (s, e) => Play();
             Activated += (s, e) => { if (game != null) Refresh(); }; // back from the browser or Explorer: check again
@@ -90,21 +122,27 @@ namespace WastelandParty.Launcher
 
         // ---------- layout helpers ----------
 
-        static void AddRow(TableLayoutPanel g, string caption, Control value, Control action)
+        static void AddRow(TableLayoutPanel g, string caption, Row row)
         {
             int r = g.RowCount++;
-            g.Controls.Add(new Label { Text = caption, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 8, 12, 3) }, 0, r);
-            value.Dock = DockStyle.Fill;
-            if (value is Label l) { l.AutoSize = false; l.TextAlign = ContentAlignment.MiddleLeft; l.Height = 28; }
-            g.Controls.Add(value, 1, r);
-            if (action != null) g.Controls.Add(action, 2, r);
+            var name = Theme.Text(caption, Theme.Section);
+            name.Margin = new Padding(12, 9, 14, 3);
+            g.Controls.Add(name, 0, r);
+            g.Controls.Add(row.Badge, 1, r);
+            row.Detail.AutoSize = false;
+            row.Detail.Dock = DockStyle.Fill;
+            row.Detail.TextAlign = ContentAlignment.MiddleLeft;
+            row.Detail.AutoEllipsis = true;
+            row.Detail.Height = 30;
+            g.Controls.Add(row.Detail, 2, r);
+            if (row.Action != null) { row.Action.Margin = new Padding(6, 3, 0, 3); g.Controls.Add(row.Action, 3, r); }
         }
 
         static void AddSpanning(TableLayoutPanel g, Control c)
         {
             int r = g.RowCount++;
             g.Controls.Add(c, 0, r);
-            g.SetColumnSpan(c, 3);
+            g.SetColumnSpan(c, 4);
         }
 
         static void Open(string target)
@@ -119,10 +157,19 @@ namespace WastelandParty.Launcher
             try { BeginInvoke(a); } catch (ObjectDisposedException) { } catch (InvalidOperationException) { }
         }
 
-        static void Show(Label l, string text, bool ok)
+        enum St { Ok, Missing, Update, None }
+
+        static void Set(Row row, St st, string detail)
         {
-            l.Text = text;
-            l.ForeColor = ok ? Color.DarkGreen : Color.Firebrick;
+            switch (st)
+            {
+                case St.Ok: row.Badge.Set("OK", Theme.Green); break;
+                case St.Missing: row.Badge.Set("MISSING", Theme.Red); break;
+                case St.Update: row.Badge.Set("UPDATE", Theme.Amber); break;
+                default: row.Badge.Set("--", Theme.Faint); break;
+            }
+            row.Detail.Text = detail;
+            row.Detail.ForeColor = st == St.Ok ? Theme.Dim : st == St.None ? Theme.Faint : st == St.Update ? Theme.Amber : Theme.Red;
         }
 
         // ---------- state ----------
@@ -132,11 +179,9 @@ namespace WastelandParty.Launcher
             if (!Game.IsGameDir(dir))
             {
                 game = null;
-                gameBox.Text = "Not found. Click Change... and pick the folder with Fallout4.exe.";
                 return;
             }
             game = new Game(dir);
-            gameBox.Text = dir;
             if (settings.GameDir != dir) { settings.GameDir = dir; settings.Save(); }
             Log.Write("Fallout 4: " + dir + " (game version " + (game.RuntimeVersion?.ToString() ?? "unknown") + ")");
         }
@@ -165,29 +210,36 @@ namespace WastelandParty.Launcher
             base.Refresh();
             if (game == null)
             {
-                Show(runtimeLbl, "-", false);
-                Show(modLbl, "-", false);
-                foreach (var r in Requirement.All) { Show(reqLabels[r], "-", false); reqButtons[r].Visible = false; }
-                statusLbl.Text = "Choose your Fallout 4 folder first.";
+                Set(folderRow, St.Missing, "Not found. Click CHANGE and pick the folder with Fallout4.exe.");
+                Set(versionRow, St.None, "");
+                Set(modRow, St.None, "");
+                modRow.Action.Visible = false;
+                foreach (var r in Requirement.All) { Set(reqRows[r], St.None, ""); reqRows[r].Action.Visible = false; }
+                statusLbl.Text = "> Choose your Fallout 4 folder first.";
                 return;
             }
-            Show(runtimeLbl, game.RuntimeVersion?.ToString() ?? "unknown", game.RuntimeVersion != null);
+            Set(folderRow, St.Ok, game.Dir);
+            Set(versionRow, game.RuntimeVersion != null ? St.Ok : St.Missing, game.RuntimeVersion?.ToString() ?? "Could not read Fallout4.exe");
             foreach (var r in Requirement.All)
             {
                 bool ok = r.Installed(game);
-                Show(reqLabels[r], r.Status(game), ok);
-                reqButtons[r].Visible = !ok;
-                reqButtons[r].Text = r.Status(game) == "Missing" ? "Get it" : "Update";
+                string status = r.Status(game);
+                bool missing = status == "Missing";
+                Set(reqRows[r], ok ? St.Ok : missing ? St.Missing : St.Update, missing ? "Not found in the game folder" : status);
+                reqRows[r].Action.Visible = !ok;
+                reqRows[r].Action.Text = missing ? "> GET IT" : "> UPDATE";
             }
-            Show(modLbl, game.HasMod ? "Installed " + (game.ModVersion ?? "") : "Not installed", game.HasMod);
-            modBtn.Visible = Payload.Present;
+            Set(modRow, game.HasMod ? St.Ok : St.Missing, game.HasMod ? "Build " + (game.ModVersion ?? "unknown") : "Not installed");
+            modRow.Action.Visible = Payload.Present;
 
-            var missing = Missing;
-            statusLbl.Text = missing.Count == 0 && game.HasMod
-                ? "Everything is installed. Press Play."
-                : missing.Count > 0
-                    ? "Still needed: " + string.Join(", ", missing.Select(r => r.Name)) + ". Click Get it next to each one."
-                    : "WastelandParty is not installed. Click Reinstall.";
+            var missingReqs = Missing;
+            bool ready = missingReqs.Count == 0 && game.HasMod;
+            statusLbl.ForeColor = ready ? Theme.Green : Theme.Amber;
+            statusLbl.Text = ready
+                ? "> ALL SYSTEMS GO. Press PLAY."
+                : missingReqs.Count > 0
+                    ? "> " + missingReqs.Count + " requirement" + (missingReqs.Count == 1 ? "" : "s") + " still needed. Click GET IT next to each."
+                    : "> The co-op mod is not installed. Click REINSTALL.";
         }
 
         // ---------- WastelandParty itself ----------
@@ -254,20 +306,19 @@ namespace WastelandParty.Launcher
                 Log.Write("Opened the Nexus page for " + r.Name + ".");
                 Open(r.Page);
             }
-            using (var f = new Form
+            using (var f = new TerminalForm
             {
                 Text = "Install " + r.Name,
                 StartPosition = FormStartPosition.CenterParent,
                 ClientSize = new Size(620, 430),
                 MinimumSize = new Size(480, 360),
-                Font = Font,
                 MinimizeBox = false,
             })
             {
                 var head = new Label
                 {
                     Text = r.Name + " may only be downloaded from Nexus Mods, so the launcher opened its page in your browser. Then:",
-                    Dock = DockStyle.Top, Height = 40, Padding = new Padding(10, 10, 10, 0)
+                    Dock = DockStyle.Top, Height = 48, Padding = new Padding(10, 10, 10, 0)
                 };
                 var body = new TextBox
                 {
@@ -280,8 +331,9 @@ namespace WastelandParty.Launcher
                 Action check = () =>
                 {
                     bool ok = r.Installed(game);
-                    state.Text = ok ? r.Name + " is installed." : r.Status(game);
-                    state.ForeColor = ok ? Color.DarkGreen : Color.Firebrick;
+                    string st = r.Status(game);
+                    state.Text = ok ? "> " + r.Name + " is installed." : "> STATUS: " + (st == "Missing" ? "not installed yet" : st);
+                    state.ForeColor = ok ? Theme.Green : Theme.Amber;
                 };
                 var page = new Button { Text = "Open the Nexus page", AutoSize = true };
                 page.Click += (s, e) => Open(r.Page);
@@ -316,6 +368,11 @@ namespace WastelandParty.Launcher
                 f.Controls.Add(statePanel);
                 f.Controls.Add(bar);
                 f.Controls.Add(head);
+                Theme.Apply(f);
+                body.ScrollBars = ScrollBars.None;
+                body.Font = Theme.Body;
+                f.Shown += (s, e) => { body.SelectionLength = 0; page.Focus(); };
+                f.ClientSize = new Size(700, 480);
                 f.Activated += (s, e) => check();
                 check();
                 f.ShowDialog(this);
