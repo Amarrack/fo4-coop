@@ -161,14 +161,14 @@ std::vector<Sample> sampleHost(Tick tick) {
         float         score;  // distance, a little shorter for actors already being sent
     };
     std::vector<Candidate> found;
-    int runtime = 0, far = 0;
+    int runtime = 0, tooFar = 0;
     for (const auto id : anim_drive::liveActors(1500)) {
         auto* actor = loadedActor(id);
         if (!actor || actor == player || anim_drive::standInBaseOf(actor)) continue;
         const auto p = actor->GetPosition();
         const float d = distance({here.x, here.y, here.z}, p);
         if (d > g_range.load()) {
-            ++far;
+            ++tooFar;
             continue;
         }
         // Created while playing: this id means another actor, or nothing, on a guest's PC.
@@ -184,7 +184,7 @@ std::vector<Sample> sampleHost(Tick tick) {
     const std::size_t over = found.size() > limit ? found.size() - limit : 0;
     if (over) found.resize(limit);
     g_hostRuntime = runtime;
-    g_hostFar = far;
+    g_hostFar = tooFar;
 
     std::string added, dropped;
     std::unordered_set<std::uint32_t> ids;
