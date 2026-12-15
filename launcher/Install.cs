@@ -59,6 +59,16 @@ namespace WastelandParty.Launcher
             }
         }
 
+        /// <summary>
+        /// Like the installer: the shipped WastelandParty.ini replaces the old one, which is
+        /// kept as .ini.bak. Player choices made in F6 live in user.ini and survive.
+        /// </summary>
+        public static void BackupIni(Game game)
+        {
+            string ini = Path.Combine(game.PluginsDir, "WastelandParty.ini");
+            if (File.Exists(ini)) File.Copy(ini, ini + ".bak", true);
+        }
+
         static void CopyTree(string src, string dst, Func<string, bool> skip = null)
         {
             foreach (string dir in Directory.GetDirectories(src, "*", SearchOption.AllDirectories))
@@ -146,7 +156,7 @@ namespace WastelandParty.Launcher
 
         /// <summary>
         /// WastelandParty's mod-manager zip (Data-root layout + fomod\). Keeps the
-        /// player's WastelandParty.ini as .ini.bak, like the installer does.
+        /// player's old WastelandParty.ini as .ini.bak, like the installer does.
         /// </summary>
         public static void Mod(string archive, Game game, string version)
         {
@@ -154,8 +164,7 @@ namespace WastelandParty.Launcher
             try
             {
                 string root = Directory.Exists(Path.Combine(tmp, "Data")) ? Path.Combine(tmp, "Data") : tmp;
-                string ini = Path.Combine(game.PluginsDir, "WastelandParty.ini");
-                if (File.Exists(ini)) File.Copy(ini, ini + ".bak", true);
+                BackupIni(game);
                 CopyTree(root, game.DataDir, rel => rel.StartsWith("fomod", StringComparison.OrdinalIgnoreCase));
                 File.WriteAllText(game.ModVersionFile, version ?? "");
                 Game.EnablePlugin();

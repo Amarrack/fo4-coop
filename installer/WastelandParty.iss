@@ -7,9 +7,10 @@
 ;  - installs the mod's files into Data and enables WastelandParty.esl in plugins.txt;
 ;  - sets bAlwaysActive=1 so the game keeps running when alt-tabbed during co-op;
 ;  - installs WastelandPartyLauncher.exe next to Fallout4.exe and puts it on the desktop.
-;    The launcher fetches F4SE, Address Library and High FPS Physics Fix from Nexus with
-;    the player's own account (their authors don't allow re-uploading them), keeps them
-;    matched to the game version, and starts the game through F4SE.
+;    The launcher checks F4SE, Address Library and High FPS Physics Fix against the game
+;    version; their authors only allow downloading them from Nexus, so for each missing
+;    one it opens the Nexus page and shows step-by-step install directions. It carries
+;    its own copy of WastelandParty, keeps it installed, and starts the game through F4SE.
 
 #ifndef AppVersion
   #define AppVersion "0.1.0"
@@ -43,7 +44,7 @@ SelectDirLabel3=Setup found this Fallout 4 folder. If it is wrong, choose the fo
 SelectDirBrowseLabel=To continue, click Next.
 
 [Tasks]
-Name: "desktopicon"; Description: "Desktop shortcut: Fallout 4 Co-op (the launcher: gets the requirements, then starts the game through F4SE)"
+Name: "desktopicon"; Description: "Desktop shortcut: Fallout 4 Co-op (the launcher: checks the requirements, then starts the game through F4SE)"
 Name: "alwaysactive"; Description: "Keep the game running when you alt-tab (needed for co-op)"
 
 [Files]
@@ -63,7 +64,7 @@ Filename: "{userdocs}\My Games\Fallout4\Fallout4Custom.ini"; Section: "General";
 Name: "{autodesktop}\Fallout 4 Co-op"; Filename: "{app}\WastelandPartyLauncher.exe"; WorkingDir: "{app}"; IconFilename: "{app}\Fallout4.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\WastelandPartyLauncher.exe"; WorkingDir: "{app}"; Description: "Open the launcher (gets F4SE, Address Library and High FPS Physics Fix from Nexus)"; Flags: postinstall nowait skipifsilent runasoriginaluser
+Filename: "{app}\WastelandPartyLauncher.exe"; WorkingDir: "{app}"; Description: "Open the launcher (checks F4SE, Address Library and High FPS Physics Fix)"; Flags: postinstall nowait skipifsilent runasoriginaluser
 
 [Code]
 { ---------- finding the game ---------- }

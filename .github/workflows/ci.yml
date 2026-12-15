@@ -56,12 +56,6 @@ jobs:
             build/windows/**/WastelandParty.pdb
             dist/WastelandParty.ini
             dist/WastelandParty.esl
-      - name: Build the launcher
-        run: dotnet build launcher/WastelandPartyLauncher.csproj -c Release
-      - uses: actions/upload-artifact@v6
-        with:
-          name: WastelandPartyLauncher
-          path: launcher/bin/Release/net48/WastelandPartyLauncher.exe
       - name: Stage files for the installer and the mod-manager zip
         shell: pwsh
         run: |
@@ -73,15 +67,25 @@ jobs:
           if ($pdb) { Copy-Item $pdb.FullName $plugins }
           Copy-Item dist/WastelandParty.ini $plugins
           Copy-Item dist/WastelandParty.esl installer/stage/Data/
-          Copy-Item launcher/bin/Release/net48/WastelandPartyLauncher.exe installer/stage/
           $ver = "0.1.0-" + "${{ github.sha }}".Substring(0, 7)
           "WP_VERSION=$ver" | Out-File -Append $env:GITHUB_ENV
+          Set-Content -NoNewline installer/stage/version.txt $ver
           # Mod-manager zip (MO2 / Vortex): Data-root layout plus fomod/info.xml
           $mm = "installer/output/modmanager"
           New-Item -ItemType Directory -Force "$mm/fomod" | Out-Null
           Copy-Item -Recurse installer/stage/Data/* $mm
           (Get-Content installer/fomod/info.xml) -replace 'VERSION', $ver | Set-Content "$mm/fomod/info.xml"
           Compress-Archive -Path "$mm/*" -DestinationPath "installer/output/WastelandParty-$ver.zip"
+      - name: Build the launcher (carries the staged mod files)
+        shell: pwsh
+        run: |
+          dotnet build launcher/WastelandPartyLauncher.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item launcher/bin/Release/net48/WastelandPartyLauncher.exe installer/stage/
+      - uses: actions/upload-artifact@v6
+        with:
+          name: WastelandPartyLauncher
+          path: launcher/bin/Release/net48/WastelandPartyLauncher.exe
       - name: Build the installer (Inno Setup)
         shell: pwsh
         run: |

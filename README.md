@@ -51,26 +51,19 @@ to the game folder) and xmake copies the DLL there.
 `launcher/` is `WastelandPartyLauncher.exe` (C#, .NET Framework 4.8, so players need no
 runtime). The installer puts it next to `Fallout4.exe` and on the desktop. It:
 
-1. finds the game and reads its runtime version from `Fallout4.exe`;
+1. finds the game and reads its version from `Fallout4.exe`;
 2. checks F4SE (`f4se_1_11_240.dll`), Address Library (`version-1-11-240-*.bin`) and
-   High FPS Physics Fix (0.8.20+ for 1.11.240), and fetches whatever is missing or
-   outdated from Nexus with the player's own account. Their authors forbid re-uploads,
-   so we never bundle or mirror them;
-3. updates WastelandParty itself once a public source is set (`NexusModId` or a public
-   `GitHubRepo` in `%LOCALAPPDATA%\WastelandParty\launcher.json`); until then the
-   installer is the update path;
+   High FPS Physics Fix (0.8.20+ for 1.11.240). Their authors only allow downloads from
+   Nexus, so for each missing one it opens the Nexus page and shows step-by-step install
+   directions, with an "Install from my Downloads" shortcut that unpacks the file the
+   player downloaded. It never downloads, bundles or mirrors them;
+3. carries its own copy of WastelandParty (CI embeds `installer/stage/Data`) and installs
+   it whenever the game's copy is a different build; a public `GitHubRepo` in
+   `%LOCALAPPDATA%\WastelandParty\launcher.json` adds release updates later;
 4. enables `WastelandParty.esl` and starts the game through `f4se_loader.exe`.
 
-Nexus login is "Log in with Nexus" (Nexus SSO, like Vortex: authorise in the browser,
-Nexus sends the launcher a key) once Nexus registers the app and issues its slug
-(`Sso.BuiltInSlug`, or `NexusSsoSlug` in `launcher.json` to test one). Until then, and as
-a fallback, the player pastes a personal API key once. Either key is stored
-DPAPI-encrypted, per Windows user.
-Premium accounts download with no clicks. Free accounts click "Slow download" once per
-file: the launcher borrows the `nxm://` handler only while it waits, then gives it back
-to Vortex/MO2. Nexus allows personal keys for personal use; a public release needs the
-app registered with Nexus for SSO login.
-Log: `%LOCALAPPDATA%\WastelandParty\launcher.log`. Build: `dotnet build launcher -c Release`.
+Log: `%LOCALAPPDATA%\WastelandParty\launcher.log`. Build: `dotnet build launcher -c Release`
+(run after CI's staging step to embed the mod).
 
 ## In-game test
 
