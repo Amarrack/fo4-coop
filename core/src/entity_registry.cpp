@@ -2,9 +2,9 @@
 
 namespace wp {
 
-NetId EntityRegistry::create(EntityKind kind, PlayerId owner, std::uint32_t formId) {
+NetId EntityRegistry::create(EntityKind kind, PlayerId owner, std::uint32_t formId, std::uint32_t baseForm) {
     const NetId id = next_++;
-    entities_[id] = EntityInfo{id, kind, owner, formId};
+    entities_[id] = EntityInfo{id, kind, owner, formId, baseForm};
     return id;
 }
 

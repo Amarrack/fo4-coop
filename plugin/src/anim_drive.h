@@ -13,6 +13,7 @@
 // stand-in's graph and their poll is hooked too: for stand-ins the polled value is
 // replaced with the player's.
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "wp/types.h"
@@ -64,6 +65,20 @@ void setStandInBases(const std::vector<std::uint32_t>& baseIds);
 bool hookEarly();
 std::vector<std::uint32_t> takeStrays();
 std::uint32_t standInBaseOf(RE::Actor* actor);
+
+// ---- NPCs of the host's world -----------------------------------------------------------
+// The host: `liveActors` lists the reference ids of the actors (not the player, not a
+// stand-in) whose animation ran in the last `maxAgeMs`, which is every actor the game is
+// really simulating around us. `setTapped` names the ones being sent to guests; every
+// animation event the game sends one of them, and that its animation takes, is queued
+// for `takeTapped` (reference id, event name), oldest first.
+std::vector<std::uint32_t> liveActors(std::uint32_t maxAgeMs);
+void setTapped(const std::vector<std::uint32_t>& refIds);
+std::vector<std::pair<std::uint32_t, std::string>> takeTapped();
+// A guest: `actor` is its copy of an NPC the host simulates. While `on`, every animation
+// event its own game sends it is refused (walk, attack, draw: its own AI must not act
+// the body), and only events replayed from the host get through. Needs `drive` first.
+void setMirror(RE::Actor* actor, bool on);
 
 struct Stats {
     bool          hooked = false;

@@ -21,12 +21,13 @@ struct EntityInfo {
     EntityKind    kind = EntityKind::Npc;
     PlayerId      owner = kHostPlayer;
     std::uint32_t formId = 0;   // the game's reference FormID, 0 if spawned at runtime
+    std::uint32_t baseForm = 0; // NPCs: the record the reference is placed from (for checking, 0 = unknown)
 };
 
 class EntityRegistry {
 public:
     // Host only: creates an entity with a fresh NetId.
-    NetId create(EntityKind kind, PlayerId owner, std::uint32_t formId = 0);
+    NetId create(EntityKind kind, PlayerId owner, std::uint32_t formId = 0, std::uint32_t baseForm = 0);
     // Guests: mirror an entity the host announced.
     void insert(const EntityInfo& info);
     void remove(NetId id);

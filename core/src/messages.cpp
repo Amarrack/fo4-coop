@@ -189,6 +189,16 @@ struct Encoder {
         w.writeU8(m.from);
         w.writeString(m.text.substr(0, kMaxChat));
     }
+    void operator()(const NpcSpawn& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::NpcSpawn));
+        w.writeU32(m.id);
+        w.writeU32(m.refForm);
+        w.writeU32(m.baseForm);
+    }
+    void operator()(const NpcGone& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::NpcGone));
+        w.writeU32(m.id);
+    }
     void operator()(const AnimEvent& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::AnimEvent));
         w.writeU32(m.actor);
@@ -347,6 +357,20 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.from = r.readU8();
             m.text = r.readString();
             if (m.text.size() > kMaxChat) m.text.resize(kMaxChat);
+            out = m;
+            break;
+        }
+        case MsgType::NpcSpawn: {
+            NpcSpawn m;
+            m.id = r.readU32();
+            m.refForm = r.readU32();
+            m.baseForm = r.readU32();
+            out = m;
+            break;
+        }
+        case MsgType::NpcGone: {
+            NpcGone m;
+            m.id = r.readU32();
             out = m;
             break;
         }

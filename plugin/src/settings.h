@@ -83,6 +83,14 @@ struct Settings {
     bool                     standinCleanup = true;  // remove stand-ins a save kept from an earlier session
     std::string              physicsStep = "auto";   // auto | off: physics step follows the frame time above 60 FPS
     bool                     requireHighFpsFix = true;  // no hosting or joining without High FPS Physics Fix
+    // NPCs of the host's world (npcs.h): sent by the host, followed by each guest's copies.
+    bool                     syncNpcs = true;
+    float                    npcRangeMeters = 45.f;  // around the host's character
+    int                      npcMax = 24;            // nearest first
+    int                      npcEvery = 2;           // ticks between two reads on the host (2 = 15 a second)
+    bool                     npcPlace = true;        // guest: 0 = only watch and log the difference
+    std::string              npcHold = "events";     // guest: events = its own game's animation events are refused | none
+    bool                     npcEvents = true;       // guest: the host's animation events are replayed
     bool                     syncWeapons = true;  // weapons too (armor and clothes only when off)
     // For narrowing down a gear crash: form ids never to put on a stand-in, and
     // how many items to put on at most (0 = no limit).

@@ -165,3 +165,24 @@ TEST_CASE("a full list of animation values fits in one snapshot") {
     CHECK(d.animStepped == s.animStepped);
     CHECK(d.animBools == 0xFFFFFFFFu);
 }
+
+TEST_CASE("NPC announcements round-trip and are reliable") {
+    const auto spawn = decode(encode(NpcSpawn{42, 0x0001CA7Du, 0x00023F1Cu}));
+    REQUIRE(spawn);
+    const auto s = std::get<NpcSpawn>(*spawn);
+    CHECK(s.id == 42);
+    CHECK(s.refForm == 0x0001CA7Du);
+    CHECK(s.baseForm == 0x00023F1Cu);
+    const auto gone = decode(encode(NpcGone{42}));
+    REQUIRE(gone);
+    CHECK(std::get<NpcGone>(*gone).id == 42);
+    CHECK(isReliable(NpcSpawn{}));
+    CHECK(isReliable(NpcGone{}));
+
+    ActorState st;
+    st.id = 42;
+    st.flags = ActorFlags::kDead | ActorFlags::kWeaponDrawn;
+    const auto snap = decode(encode(ActorSnapshot{st}));
+    REQUIRE(snap);
+    CHECK(std::get<ActorSnapshot>(*snap).state.flags == (ActorFlags::kDead | ActorFlags::kWeaponDrawn));
+}

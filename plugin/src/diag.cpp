@@ -14,6 +14,7 @@
 #include <spdlog/spdlog.h>
 
 #include "frame_pace.h"
+#include "npcs.h"
 #include "settings.h"
 #include "wp/messages.h"
 #include "wp/zip_writer.h"
@@ -371,6 +372,7 @@ std::string summaryText() {
     o << std::format("load order: {} plugins, hash {:016X}\n", g_loadOrder.size(), g_loadOrderHash);
     o << "frame pace: " << frame_pace::describe() << "\n";
     if (const auto why = frame_pace::sessionBlocker(); !why.empty()) o << "CO-OP BLOCKED: " << why << "\n";
+    for (const auto& line : npcs::debugLines()) o << line << "\n";
     const auto n = netView();
     o << std::format("session: {} ({}), tick {}\n", n.role.empty() ? "off" : n.role, n.state, n.tick);
     for (const auto& p : n.players) o << "  player " << p << "\n";

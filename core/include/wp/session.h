@@ -48,6 +48,9 @@ struct SessionCallbacks {
     std::function<void(const Chat&)>                     onChat;
     // An animation event of an actor someone else owns: replay it on the stand-in.
     std::function<void(const AnimEvent&)>                onAnimEvent;
+    // Guest: the host started / stopped sending one of its world's actors.
+    std::function<void(const NpcSpawn&)>                 onNpcSpawn;
+    std::function<void(NetId)>                           onNpcGone;
     std::function<void(const Reject&)>                   onRejected;   // guest only
     // Diagnostics: what the session decides and why, and every packet (for tracing).
     std::function<void(LogLevel, const std::string&)>    onLog;
@@ -64,6 +67,12 @@ public:
     // Host's own avatar and host-owned NPCs.
     void publish(const ActorState& s);
     NetId spawnNpc(std::uint32_t formId);
+    // An actor of the host's world that guests should mirror: registers it (once per
+    // reference) and tells every guest, and every guest who joins later. Publish its
+    // state with publish() and its animation events with sendAnimEvent().
+    NetId trackNpc(std::uint32_t refForm, std::uint32_t baseForm);
+    // The host stopped sending it. Returns false for anything but a host-owned NPC.
+    bool untrackNpc(NetId id);
     bool transferOwnership(NetId id, PlayerId to);
     // The host's own interactions go through the same rules as guests'.
     InteractResult interact(const InteractRequest& req);

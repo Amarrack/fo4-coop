@@ -1,4 +1,5 @@
 #include "coop_service.h"
+#include "anim_drive.h"
 #include "anim_events.h"
 #include "anim_spy.h"
 
@@ -12,12 +13,14 @@
 #include <optional>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include "diag.h"
 #include "frame_pace.h"
 #include "looks.h"
 #include "main_thread.h"
+#include "npcs.h"
 #include "puppets.h"
 #include "steam_net.h"
 #include "wp/session.h"
@@ -60,6 +63,15 @@ struct CoopService::Impl {
     std::vector<signed char>       animFound, animBoolFound;  // -1 not asked yet, 0 missing, 1 found
     bool                           animLogged = false;
 
+    // The host's NPCs as last read on the game thread, for the worker to send. Shared,
+    // so a read that finishes after the session ended has somewhere to put its result.
+    struct NpcBox {
+        std::mutex                mtx;
+        std::vector<npcs::Sample> samples;
+        bool                      fresh = false;
+    };
+    std::shared_ptr<NpcBox> npcBox = std::make_shared<NpcBox>();
+
     // Worker only.
     bool difficultyWarned = false;
 
@@ -86,6 +98,7 @@ void CoopService::configure(const Settings& s) {
     std::scoped_lock lock(lifecycle_);
     base_ = s;
     Puppets::get().configure(s);
+    npcs::configure(s);
 }
 
 void CoopService::start(const Settings& s) {
@@ -104,6 +117,7 @@ void CoopService::start(const Settings& s) {
     stopSession();
     std::scoped_lock lock(lifecycle_);
     Puppets::get().configure(s);
+    npcs::configure(s);
     {
         std::scoped_lock l2(shared_);
         status_ = {};
@@ -506,7 +520,22 @@ void CoopService::Impl::run(std::stop_token stop) {
         rejectText = std::format("{} {}", toString(r.reason), r.detail);
         LOG_W(Net, "rejected: {}", rejectText);
     };
-    cb.onAnimEvent = [](const AnimEvent& e) {
+    // Guest: the actors of the host's world it is sending us (see npcs.h).
+    std::unordered_set<NetId> hostNpcs;
+    cb.onNpcSpawn = [&hostNpcs](const NpcSpawn& n) {
+        hostNpcs.insert(n.id);
+        LOG_D(Sync, "the host now sends its actor {:08X} (record {:08X}) as net id {}", n.refForm, n.baseForm, n.id);
+    };
+    cb.onNpcGone = [&hostNpcs](NetId id) {
+        hostNpcs.erase(id);
+        LOG_D(Sync, "the host stopped sending net id {}", id);
+    };
+    cb.onAnimEvent = [&hostNpcs](const AnimEvent& e) {
+        if (hostNpcs.count(e.actor)) {
+            LOG_T(Sync, "animation event '{}' for the host's actor {}", e.name, e.actor);
+            main_thread::post([e] { npcs::playEvent(e.actor, e.name); });
+            return;
+        }
         LOG_T(Anim, "animation event '{}' for avatar {}", e.name, e.actor);
         main_thread::post([e] { Puppets::get().playEvent(e.actor, e.name); });
     };
@@ -552,6 +581,11 @@ void CoopService::Impl::run(std::stop_token stop) {
     bool lookSent = false, gearSent = false;
     std::unordered_map<NetId, std::pair<std::uint32_t, std::shared_ptr<const Appearance>>> lookCache;
     std::unordered_map<NetId, std::pair<std::uint32_t, std::shared_ptr<const Equipment>>> gearCache;
+    // Host: the actors being sent, by reference id (net id, tick last read).
+    std::unordered_map<std::uint32_t, std::pair<NetId, Tick>> npcIds;
+    Tick nextNpcRead = 0;
+    bool npcSending = false, npcViewsPosted = false;
+    std::uint64_t npcEventsSent = 0, npcSnapshotsSent = 0;
     while (!stop.stop_requested()) {
         const Tick tick = static_cast<Tick>((clock::now() - t0) / period) + 1;
         const NetId avatar = host ? host->avatar() : guest->avatar();
@@ -612,6 +646,73 @@ void CoopService::Impl::run(std::stop_token stop) {
             else guest->publish(s);
         }
         if (avatar != kInvalidNetId) requestLocalSample(avatar, tick);
+
+        // The host's world: its actors go out to the guests (see npcs.h).
+        if (host && npcs::enabled()) {
+            const bool anyone = host->connectionCount() > 0;
+            if (anyone && tick >= nextNpcRead) {
+                nextNpcRead = tick + static_cast<Tick>(npcs::every());
+                npcSending = true;
+                main_thread::post([box = npcBox, tick] {
+                    auto samples = npcs::sampleHost(tick);
+                    std::scoped_lock lock(box->mtx);
+                    box->samples = std::move(samples);
+                    box->fresh = true;
+                });
+            }
+            std::vector<npcs::Sample> samples;
+            {
+                std::scoped_lock lock(npcBox->mtx);
+                if (npcBox->fresh) {
+                    npcBox->fresh = false;
+                    samples = std::move(npcBox->samples);
+                    npcBox->samples.clear();
+                }
+            }
+            for (auto& smp : samples) {
+                const NetId id = host->trackNpc(smp.refForm, smp.baseForm);
+                npcIds[smp.refForm] = {id, tick};
+                smp.state.id = id;
+                host->publish(smp.state);
+                ++npcSnapshotsSent;
+            }
+            for (auto it = npcIds.begin(); it != npcIds.end();) {
+                if (tick > it->second.second + 2 * kTickRate) {
+                    host->untrackNpc(it->second.first);
+                    it = npcIds.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            // What the host's game told those actors' animation since the last tick.
+            for (const auto& [ref, name] : anim_drive::takeTapped()) {
+                const auto it = npcIds.find(ref);
+                if (it == npcIds.end()) continue;
+                if (host->sendAnimEvent(it->second.first, name)) ++npcEventsSent;
+                LOG_T(Sync, "the host's actor {:08X}: '{}' sent to guests", ref, name);
+            }
+            if (!anyone && npcSending) {
+                npcSending = false;
+                main_thread::post([] { npcs::stopHost(); });
+            }
+            if (npcSending && tick % (kTickRate * 60) == 0)
+                LOG_D(Sync, "npcs (host): {} actors being sent, {} snapshots and {} animation events so far", npcIds.size(),
+                      npcSnapshotsSent, npcEventsSent);
+        }
+        // A guest: its copies of those actors follow the host's.
+        if (guest && npcs::enabled() && guest->state() == ClientSession::State::InSession) {
+            std::vector<npcs::View> views;
+            for (const auto& e : guest->registry().list(EntityKind::Npc)) {
+                if (!e.formId || e.owner != kHostPlayer) continue;
+                auto s = guest->sampleRemoteNow(e.id, tick);
+                if (!s) continue;
+                s->id = e.id;
+                views.push_back({e.id, e.formId, e.baseForm, *s});
+            }
+            const bool any = !views.empty();
+            if (any || npcViewsPosted) main_thread::post([views = std::move(views)] { npcs::apply(views); });
+            npcViewsPosted = any;
+        }
 
         // Our look and gear go out once we're in, and again whenever they change.
         const bool canPublish = host || guest->state() == ClientSession::State::InSession;
@@ -743,7 +844,11 @@ void CoopService::Impl::run(std::stop_token stop) {
     }
     if (guest) guest->leave();
     diag::publishNet({});
-    main_thread::post([] { Puppets::get().clear(); });
+    main_thread::post([] {
+        Puppets::get().clear();
+        npcs::stopHost();
+        npcs::clear();
+    });
 }
 
 }  // namespace wp::plugin

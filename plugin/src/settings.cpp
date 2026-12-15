@@ -105,6 +105,13 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "standin_cleanup") s.standinCleanup = toBool(val);
         else if (key == "physics_step") s.physicsStep = val;
         else if (key == "require_high_fps_fix") s.requireHighFpsFix = toBool(val);
+        else if (key == "sync_npcs") s.syncNpcs = toBool(val);
+        else if (key == "npc_range") s.npcRangeMeters = std::stof(val);
+        else if (key == "npc_max") s.npcMax = std::stoi(val);
+        else if (key == "npc_every") s.npcEvery = std::stoi(val);
+        else if (key == "npc_place") s.npcPlace = toBool(val);
+        else if (key == "npc_hold") s.npcHold = val;
+        else if (key == "npc_events") s.npcEvents = toBool(val);
         else if (key == "sync_weapons") s.syncWeapons = toBool(val);
         else if (key == "gear_limit") s.gearLimit = std::stoi(val);
         else if (key == "gear_head") s.gearHead = toBool(val);
