@@ -25,13 +25,11 @@ namespace WastelandParty.Launcher
         readonly Dictionary<Requirement, Row> reqRows = new Dictionary<Requirement, Row>();
         readonly Button playBtn = Theme.Button("[ PLAY ]", big: true);
         readonly Label statusLbl = Theme.Text("", Theme.Body);
-        readonly Label cursor = Theme.Text("_", Theme.Body);
         readonly TextBox logBox = new TextBox
         {
             Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.None, Dock = DockStyle.Fill,
             BackColor = Theme.Panel, ForeColor = Theme.Dim, BorderStyle = BorderStyle.FixedSingle, Font = Theme.Small,
         };
-        readonly Timer blink = new Timer { Interval = 530 };
 
         public MainForm(Settings settings)
         {
@@ -78,9 +76,7 @@ namespace WastelandParty.Launcher
 
             var statusLine = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, BackColor = Color.Transparent, Margin = new Padding(0, 14, 0, 0), WrapContents = false };
             statusLbl.Margin = new Padding(0, 10, 0, 0);
-            cursor.Margin = new Padding(0, 10, 0, 0);
             statusLine.Controls.Add(statusLbl);
-            statusLine.Controls.Add(cursor);
             int sr = grid.RowCount++;
             grid.Controls.Add(statusLine, 0, sr);
             grid.SetColumnSpan(statusLine, 3);
@@ -100,11 +96,9 @@ namespace WastelandParty.Launcher
             Controls.Add(grid);
             logLink.LinkColor = Theme.Dim; logLink.ActiveLinkColor = Theme.Green; logLink.Font = Theme.Small; logLink.BackColor = Color.Transparent;
 
-            blink.Tick += (s, e) => cursor.Visible = !cursor.Visible;
-            blink.Start();
             Log.Line += line => BeginInvokeSafe(() => logBox.AppendText(line + Environment.NewLine));
             playBtn.Click += (s, e) => Play();
-            Activated += (s, e) => { if (game != null) Refresh(); }; // back from the browser or Explorer: check again
+            Activated += (s, e) => { if (game != null) UpdateStatus(); }; // back from the browser or Explorer: check again
 
             Shown += async (s, e) =>
             {
@@ -116,7 +110,7 @@ namespace WastelandParty.Launcher
                     InstallMod(force: false);
                     await CheckGitHubUpdate();
                 }
-                Refresh();
+                UpdateStatus();
             };
         }
 
@@ -168,8 +162,18 @@ namespace WastelandParty.Launcher
                 case St.Update: row.Badge.Set("UPDATE", Theme.Amber); break;
                 default: row.Badge.Set("--", Theme.Faint); break;
             }
-            row.Detail.Text = detail;
-            row.Detail.ForeColor = st == St.Ok ? Theme.Dim : st == St.None ? Theme.Faint : st == St.Update ? Theme.Amber : Theme.Red;
+            SetText(row.Detail, detail, st == St.Ok ? Theme.Dim : st == St.None ? Theme.Faint : st == St.Update ? Theme.Amber : Theme.Red);
+        }
+
+        static void SetText(Control c, string text, Color color)
+        {
+            if (c.Text != text) c.Text = text;
+            if (c.ForeColor != color) c.ForeColor = color;
+        }
+
+        static void SetVisible(Control c, bool v)
+        {
+            if (c.Visible != v) c.Visible = v;
         }
 
         // ---------- state ----------
@@ -199,23 +203,23 @@ namespace WastelandParty.Launcher
                 }
                 SetGame(d.SelectedPath);
                 InstallMod(force: false);
-                Refresh();
+                UpdateStatus();
             }
         }
 
         List<Requirement> Missing => game == null ? Requirement.All.ToList() : Requirement.All.Where(r => !r.Installed(game)).ToList();
 
-        public override void Refresh()
+        /// <summary>Re-reads the game folder. Only controls whose text changed repaint.</summary>
+        void UpdateStatus()
         {
-            base.Refresh();
             if (game == null)
             {
                 Set(folderRow, St.Missing, "Not found. Click CHANGE and pick the folder with Fallout4.exe.");
                 Set(versionRow, St.None, "");
                 Set(modRow, St.None, "");
-                modRow.Action.Visible = false;
-                foreach (var r in Requirement.All) { Set(reqRows[r], St.None, ""); reqRows[r].Action.Visible = false; }
-                statusLbl.Text = "> Choose your Fallout 4 folder first.";
+                SetVisible(modRow.Action, false);
+                foreach (var r in Requirement.All) { Set(reqRows[r], St.None, ""); SetVisible(reqRows[r].Action, false); }
+                SetText(statusLbl, "> Choose your Fallout 4 folder first.", Theme.Amber);
                 return;
             }
             Set(folderRow, St.Ok, game.Dir);
@@ -226,20 +230,20 @@ namespace WastelandParty.Launcher
                 string status = r.Status(game);
                 bool missing = status == "Missing";
                 Set(reqRows[r], ok ? St.Ok : missing ? St.Missing : St.Update, missing ? "Not found in the game folder" : status);
-                reqRows[r].Action.Visible = !ok;
-                reqRows[r].Action.Text = missing ? "> GET IT" : "> UPDATE";
+                SetVisible(reqRows[r].Action, !ok);
+                SetText(reqRows[r].Action, missing ? "> GET IT" : "> UPDATE", Theme.Green);
             }
             Set(modRow, game.HasMod ? St.Ok : St.Missing, game.HasMod ? "Build " + (game.ModVersion ?? "unknown") : "Not installed");
-            modRow.Action.Visible = Payload.Present;
+            SetVisible(modRow.Action, Payload.Present);
 
             var missingReqs = Missing;
             bool ready = missingReqs.Count == 0 && game.HasMod;
-            statusLbl.ForeColor = ready ? Theme.Green : Theme.Amber;
-            statusLbl.Text = ready
-                ? "> ALL SYSTEMS GO. Press PLAY."
+            SetText(statusLbl, ready
+                ? "> ALL SYSTEMS GO. Press PLAY._"
                 : missingReqs.Count > 0
-                    ? "> " + missingReqs.Count + " requirement" + (missingReqs.Count == 1 ? "" : "s") + " still needed. Click GET IT next to each."
-                    : "> The co-op mod is not installed. Click REINSTALL.";
+                    ? "> " + missingReqs.Count + " requirement" + (missingReqs.Count == 1 ? "" : "s") + " still needed. Click GET IT next to each._"
+                    : "> The co-op mod is not installed. Click REINSTALL._",
+                ready ? Theme.Green : Theme.Amber);
         }
 
         // ---------- WastelandParty itself ----------
@@ -280,7 +284,7 @@ namespace WastelandParty.Launcher
                 Payload.InstallInto(game);
             }
             catch (Exception e) { Log.Write("Could not install WastelandParty: " + e.Message); }
-            Refresh();
+            UpdateStatus();
         }
 
         async Task CheckGitHubUpdate()
@@ -377,7 +381,7 @@ namespace WastelandParty.Launcher
                 check();
                 f.ShowDialog(this);
             }
-            Refresh();
+            UpdateStatus();
         }
 
         // ---------- play ----------

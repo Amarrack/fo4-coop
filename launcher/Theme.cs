@@ -111,19 +111,47 @@ namespace WastelandParty.Launcher
         }
     }
 
-    /// <summary>The form background: scanlines and glow.</summary>
+    /// <summary>
+    /// The form background: scanlines and glow, drawn once into a bitmap per window size.
+    /// Transparent child controls copy from it, so nothing is recomputed while the
+    /// window repaints, and WS_EX_COMPOSITED paints the whole window in one go, which
+    /// stops child controls from flickering on Windows.
+    /// </summary>
     public class TerminalForm : Form
     {
+        Bitmap background;
+
         public TerminalForm()
         {
             DoubleBuffered = true;
-            SetStyle(ControlStyles.ResizeRedraw | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
             BackColor = Theme.Bg;
             ForeColor = Theme.Green;
             Font = Theme.Body;
+            BackgroundImageLayout = ImageLayout.None;
         }
 
-        protected override void OnPaintBackground(PaintEventArgs e) => Theme.PaintScanlines(e.Graphics, ClientRectangle);
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= 0x02000000; // WS_EX_COMPOSITED
+                return cp;
+            }
+        }
+
+        protected override void OnSizeChanged(EventArgs e)
+        {
+            base.OnSizeChanged(e);
+            if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
+            if (background != null && background.Size == ClientSize) return;
+            var old = background;
+            background = new Bitmap(ClientSize.Width, ClientSize.Height);
+            using (var g = Graphics.FromImage(background)) Theme.PaintScanlines(g, new Rectangle(Point.Empty, ClientSize));
+            BackgroundImage = background;
+            old?.Dispose();
+        }
     }
 
     /// <summary>A status badge like [  OK  ] / [MISSING] / [UPDATE], boxed in its colour.</summary>
@@ -140,6 +168,7 @@ namespace WastelandParty.Launcher
 
         public void Set(string text, Color color)
         {
+            if (Text == text && ForeColor == color) return;
             Text = text; ForeColor = color; Invalidate();
         }
 
