@@ -17,6 +17,9 @@ namespace WastelandParty.Launcher
         public string GameDir { get; set; }
         public string NexusKeyProtected { get; set; }
 
+        // Overrides Sso.BuiltInSlug, for testing a slug Nexus has issued before a new build.
+        public string NexusSsoSlug { get; set; }
+
         // Pin a Nexus file id when the automatic choice is wrong (0 = choose automatically).
         public int F4seFileId { get; set; }
         public int AddressLibraryFileId { get; set; }

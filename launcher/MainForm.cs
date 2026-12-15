@@ -22,7 +22,7 @@ namespace WastelandParty.Launcher
         readonly Label runtimeLbl = new Label(), f4seLbl = new Label(), addrLbl = new Label(), physLbl = new Label(), modLbl = new Label(), nexusLbl = new Label();
         readonly Button installBtn = new Button { Text = "Install / update", AutoSize = true };
         readonly Button playBtn = new Button { Text = "Play", AutoSize = true, Font = new Font(SystemFonts.MessageBoxFont.FontFamily, 11f, FontStyle.Bold) };
-        readonly Button linkBtn = new Button { Text = "Link Nexus account...", AutoSize = true };
+        readonly Button linkBtn = new Button { Text = "Log in with Nexus", AutoSize = true };
         readonly Button cancelBtn = new Button { Text = "Cancel", AutoSize = true, Enabled = false };
         readonly ProgressBar bar = new ProgressBar { Dock = DockStyle.Fill, Maximum = 1000 };
         readonly Label statusLbl = new Label { Dock = DockStyle.Fill, AutoSize = false, Height = 36, ForeColor = Color.DarkBlue };
@@ -67,6 +67,7 @@ namespace WastelandParty.Launcher
 
             var links = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
             links.Controls.Add(Link("Open the launcher log", () => Open(Log.FilePath)));
+            links.Controls.Add(Link("Use a Nexus API key instead", () => { if (PasteKey()) { _ = CheckAccount(); Refresh(); } }));
             links.Controls.Add(Link("Install from my Downloads folder", InstallFromDownloads));
             links.Controls.Add(Link("F4SE on Nexus", () => Open(NexusClient.FilesPage(NexusClient.F4seModId))));
             links.Controls.Add(Link("Address Library on Nexus", () => Open(NexusClient.FilesPage(NexusClient.AddressLibraryModId))));
@@ -79,7 +80,7 @@ namespace WastelandParty.Launcher
             Log.Line += line => BeginInvokeSafe(() => logBox.AppendText(line + Environment.NewLine));
             installBtn.Click += async (s, e) => await RunBusy(ct => InstallAll(ct));
             playBtn.Click += async (s, e) => await Play();
-            linkBtn.Click += (s, e) => LinkNexus();
+            linkBtn.Click += async (s, e) => await RunBusy(async ct => { await LinkNexus(ct); });
             cancelBtn.Click += (s, e) => busy?.Cancel();
 
             Nxm.StartServer(closing.Token);
@@ -201,15 +202,37 @@ namespace WastelandParty.Launcher
                 Show(modLbl, game.HasMod ? "Installed " + (game.ModVersion ?? "") : "Missing. Run WastelandParty-Setup.exe.", game.HasMod);
             }
             string key = settings.NexusKey;
-            Show(nexusLbl, key == null ? "Not linked (needed to download the requirements)" : "Linked", key != null);
-            linkBtn.Text = key == null ? "Link Nexus account..." : "Change...";
+            Show(nexusLbl, key == null ? "Not logged in (needed to download the requirements)" : "Linked", key != null);
+            linkBtn.Text = key == null ? "Log in with Nexus" : "Log in again";
             playBtn.Text = Ready ? "Play" : "Install and play";
             if (busy == null) statusLbl.Text = Ready ? "Everything is installed. Press Play." : "Something is missing. Press Install and play.";
         }
 
         // ---------- Nexus account ----------
 
-        bool LinkNexus()
+        /// <summary>
+        /// Vortex-style login when Nexus has issued our SSO slug; until then, the
+        /// personal API key. Returns true once a key is stored.
+        /// </summary>
+        async Task<bool> LinkNexus(CancellationToken ct)
+        {
+            string slug = Sso.Slug(settings);
+            if (slug == "")
+            {
+                if (!PasteKey()) return false;
+            }
+            else
+            {
+                Status("Log in on the Nexus page that just opened and click Authorise.");
+                string key = await Sso.Login(slug, ct);
+                settings.NexusKey = key;
+                settings.Save();
+            }
+            Refresh();
+            return await CheckAccount() != null;
+        }
+
+        bool PasteKey()
         {
             using (var f = new Form { Text = "Link your Nexus Mods account", FormBorderStyle = FormBorderStyle.FixedDialog, MinimizeBox = false, MaximizeBox = false, StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(520, 230), Font = Font })
             {
@@ -218,7 +241,8 @@ namespace WastelandParty.Launcher
                     Text = "F4SE, Address Library and High FPS Physics Fix may only be downloaded from Nexus Mods, by your own account.\r\n\r\n" +
                            "1. Click the link below and log in to Nexus.\r\n" +
                            "2. Under API Keys, copy your Personal API Key (create it if there is none).\r\n" +
-                           "3. Paste it here. It is stored encrypted on this PC only.\r\n\r\n" +
+                           "3. Paste it here. It is stored encrypted on this PC only.\r\n" +
+                           (Sso.Slug(settings) == "" ? "(\"Log in with Nexus\" replaces this once Nexus approves the launcher.)\r\n\r\n" : "\r\n") +
                            "Premium accounts download with no clicks. Free accounts click \"Slow download\" once per file.",
                     Location = new Point(12, 10), Size = new Size(496, 110)
                 };
@@ -233,8 +257,6 @@ namespace WastelandParty.Launcher
                 settings.NexusKey = box.Text.Trim();
                 settings.Save();
             }
-            _ = CheckAccount();
-            Refresh();
             return true;
         }
 
@@ -254,7 +276,9 @@ namespace WastelandParty.Launcher
             }
             catch (NexusException e) when (e.Status == 401)
             {
-                Show(nexusLbl, "The API key was refused. Link the account again.", false);
+                Show(nexusLbl, "Nexus refused the login (revoked or wrong key). Log in again.", false);
+                settings.NexusKey = null;
+                settings.Save();
                 Log.Write(e.Message);
                 return null;
             }
@@ -319,7 +343,7 @@ namespace WastelandParty.Launcher
             NexusUser user = null;
             if (settings.NexusKey == null && (needAny || settings.NexusModId > 0))
             {
-                if (!LinkNexus()) { Status("Link your Nexus account first, or use \"Install from my Downloads folder\"."); return; }
+                if (!await LinkNexus(ct)) { Status("Log in with Nexus first, or use \"Install from my Downloads folder\"."); return; }
             }
             if (settings.NexusKey != null && (needAny || settings.NexusModId > 0))
             {

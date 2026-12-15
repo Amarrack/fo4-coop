@@ -61,7 +61,11 @@ runtime). The installer puts it next to `Fallout4.exe` and on the desktop. It:
    installer is the update path;
 4. enables `WastelandParty.esl` and starts the game through `f4se_loader.exe`.
 
-Nexus login is a personal API key pasted once (stored DPAPI-encrypted, per user).
+Nexus login is "Log in with Nexus" (Nexus SSO, like Vortex: authorise in the browser,
+Nexus sends the launcher a key) once Nexus registers the app and issues its slug
+(`Sso.BuiltInSlug`, or `NexusSsoSlug` in `launcher.json` to test one). Until then, and as
+a fallback, the player pastes a personal API key once. Either key is stored
+DPAPI-encrypted, per Windows user.
 Premium accounts download with no clicks. Free accounts click "Slow download" once per
 file: the launcher borrows the `nxm://` handler only while it waits, then gives it back
 to Vortex/MO2. Nexus allows personal keys for personal use; a public release needs the
