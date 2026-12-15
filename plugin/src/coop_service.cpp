@@ -22,6 +22,7 @@
 #include "looks.h"
 #include "main_thread.h"
 #include "npcs.h"
+#include "objects.h"
 #include "puppets.h"
 #include "steam_net.h"
 #include "wp/session.h"
@@ -101,6 +102,7 @@ void CoopService::configure(const Settings& s) {
     Puppets::get().configure(s);
     npcs::configure(s);
     aggro::configure(s);
+    objects::configure(s);
 }
 
 void CoopService::start(const Settings& s) {
@@ -121,6 +123,7 @@ void CoopService::start(const Settings& s) {
     Puppets::get().configure(s);
     npcs::configure(s);
     aggro::configure(s);
+    objects::configure(s);
     {
         std::scoped_lock l2(shared_);
         status_ = {};
@@ -493,6 +496,20 @@ void CoopService::Impl::run(std::stop_token stop) {
     }
     SessionConfig cfg;
     cfg.playerName = settings.name;
+    cfg.snapshotRepeat = std::clamp(settings.snapshotRepeat, 0, 3);
+    cfg.eventRepeat = std::clamp(settings.eventRepeat, 0, 3);
+    {
+        // How far in the past the others are shown: the INI gives milliseconds.
+        const double tickMs = 1000.0 / kTickRate;
+        const double lo = std::clamp(static_cast<double>(settings.playbackDelayMs), 0.0, 500.0) / tickMs;
+        const double hi = std::clamp(static_cast<double>(settings.playbackDelayMaxMs), 0.0, 2000.0) / tickMs;
+        SnapshotBuffer::setDelay(lo, 2.0, (std::max)(lo, hi));
+        LOG_I(Net, "network: {} ticks a second; each packet repeats an actor's last {} updates; each action is sent {} "
+                   "more times at once; others are shown {:.0f} ms in the past on a steady link (up to {:.0f} ms), "
+                   "actions {} their moment",
+              kTickRate, cfg.snapshotRepeat, cfg.eventRepeat, lo * tickMs, (std::max)(lo, hi) * tickMs,
+              settings.eventTiming ? "wait for" : "don't wait for");
+    }
     if (const auto d = ownDifficulty.load(); d != 255) cfg.difficulty = d;
     // Later: fill gameVersion from REL::Module and loadOrderHash from the data handler.
 
@@ -538,6 +555,14 @@ void CoopService::Impl::run(std::stop_token stop) {
             npcs::applyHit(form, fraction, attacker);
         });
     };
+    // Loose objects another player's game is moving (see objects.h).
+    PlayerId ownPlayer = kNoPlayer;  // refreshed every tick
+    cb.onObjects = [&ownPlayer](const std::vector<ObjectState>& objs, bool rest) {
+        main_thread::post([objs, rest, we = ownPlayer] { objects::apply(objs, rest, we); });
+    };
+    cb.onObjectGone = [&ownPlayer](const ObjectGone& g) {
+        main_thread::post([g, we = ownPlayer] { objects::gone(g, we); });
+    };
     // Guest: the actors of the host's world it is sending us (see npcs.h).
     std::unordered_set<NetId> hostNpcs;
     cb.onNpcSpawn = [&hostNpcs](const NpcSpawn& n) {
@@ -548,7 +573,16 @@ void CoopService::Impl::run(std::stop_token stop) {
         hostNpcs.erase(id);
         LOG_D(Sync, "the host stopped sending net id {}", id);
     };
-    cb.onAnimEvent = [&hostNpcs](const AnimEvent& e) {
+    // An action of someone else's actor. Its movement is shown a little in the past, so the
+    // action waits until the movement shown reaches the moment it happened (event_timing).
+    struct WaitingEvent {
+        AnimEvent ev;
+        Tick      arrived = 0;
+    };
+    std::vector<WaitingEvent> waitingEvents;
+    Tick eventClock = 0;  // the loop's tick, for the callback
+    std::uint64_t eventsHeld = 0, eventsLate = 0;
+    const auto playEventNow = [&hostNpcs](const AnimEvent& e) {
         if (hostNpcs.count(e.actor)) {
             LOG_T(Sync, "animation event '{}' for the host's actor {}", e.name, e.actor);
             main_thread::post([e] { npcs::playEvent(e.actor, e.name); });
@@ -556,6 +590,10 @@ void CoopService::Impl::run(std::stop_token stop) {
         }
         LOG_T(Anim, "animation event '{}' for avatar {}", e.name, e.actor);
         main_thread::post([e] { Puppets::get().playEvent(e.actor, e.name); });
+    };
+    cb.onAnimEvent = [&waitingEvents, &eventClock, &playEventNow, this](const AnimEvent& e) {
+        if (!settings.eventTiming || e.tick == 0) playEventNow(e);
+        else waitingEvents.push_back({e, eventClock});
     };
     cb.onChat = [this, &names](const Chat& c) {
         const auto it = names.find(c.from);
@@ -591,7 +629,7 @@ void CoopService::Impl::run(std::stop_token stop) {
     Puppets::get().measureDamage(host.has_value());
     using clock = std::chrono::steady_clock;
     const auto t0 = clock::now();
-    const auto period = std::chrono::milliseconds(1000 / kTickRate);
+    const auto period = std::chrono::microseconds(1000000 / kTickRate);
     auto next = t0;
     float localHealth = 1.0f;
     bool localSneak = false;
@@ -602,13 +640,21 @@ void CoopService::Impl::run(std::stop_token stop) {
     std::unordered_map<NetId, std::pair<std::uint32_t, std::shared_ptr<const Equipment>>> gearCache;
     // Host: the actors being sent, by reference id (net id, tick last read).
     std::unordered_map<std::uint32_t, std::pair<NetId, Tick>> npcIds;
-    Tick nextNpcRead = 0;
+    Tick nextNpcRead = 0, nextObjectRead = 0;
+    struct ObjectBox {
+        std::mutex               mtx;
+        std::vector<ObjectState> moves, rest;
+        std::vector<ObjectGone>  gone;
+    };
+    const auto objectBox = std::make_shared<ObjectBox>();
     bool npcSending = false, npcViewsPosted = false;
-    std::uint64_t npcEventsSent = 0, npcSnapshotsSent = 0;
+    std::uint64_t npcEventsSent = 0, npcSnapshotsSent = 0, npcPacketsSent = 0;
     while (!stop.stop_requested()) {
         const Tick tick = static_cast<Tick>((clock::now() - t0) / period) + 1;
         const NetId avatar = host ? host->avatar() : guest->avatar();
         ownAvatar = avatar;
+        eventClock = tick;
+        ownPlayer = host ? kHostPlayer : guest->playerId();
         const auto ownD = ownDifficulty.load();
 
         if (host) {
@@ -662,15 +708,75 @@ void CoopService::Impl::run(std::stop_token stop) {
             }
             localHealth = s.health;
             localSneak = (s.flags & ActorFlags::kSneaking) != 0;
-            if (host) host->publish(s);
-            else guest->publish(s);
+            if (host) host->publishMany({s});
+            else guest->publishMany({s});
         }
         if (avatar != kInvalidNetId) requestLocalSample(avatar, tick);
+
+        // Actions of the others whose moment the movement shown has reached. Never held
+        // longer than a third of a second: a late action beats a missing one.
+        if (!waitingEvents.empty()) {
+            std::size_t kept = 0;
+            for (auto& w : waitingEvents) {
+                const auto shown = host ? host->playbackTick(w.ev.actor, tick) : guest->playbackTick(w.ev.actor, tick);
+                const bool tooLong = tick > w.arrived + kTickRate / 3;
+                if (shown && static_cast<double>(w.ev.tick) > *shown && !tooLong) {
+                    if (kept != static_cast<std::size_t>(&w - waitingEvents.data())) waitingEvents[kept] = std::move(w);
+                    ++kept;
+                    continue;
+                }
+                if (tick > w.arrived) ++eventsHeld;
+                if (tooLong) ++eventsLate;
+                LOG_T(Anim, "action '{}' of {} played {} ticks after it arrived (its moment: tick {}, shown now: {:.1f})",
+                      w.ev.name, w.ev.actor, tick - w.arrived, w.ev.tick, shown ? *shown : -1.0);
+                playEventNow(w.ev);
+            }
+            waitingEvents.resize(kept);
+        }
+        if (settings.eventTiming && tick % (kTickRate * 60) == 0 && (eventsHeld || eventsLate))
+            LOG_D(Anim, "action timing: {} actions held back to their moment so far, {} of them gave up waiting after a "
+                        "third of a second",
+                  eventsHeld, eventsLate);
 
         // What the host's world did to other players' stand-ins is their damage to take.
         if (host)
             for (const auto& hit : Puppets::get().takeHits())
                 host->sendHit(HitEvent{avatar, hit.avatar, 0, 0, hit.points});
+
+        // Loose objects our own game is moving go to everyone else (see objects.h).
+        const bool inSession = host ? host->connectionCount() > 0 : guest->state() == ClientSession::State::InSession;
+        if (objects::enabled() && inSession && ownPlayer != kNoPlayer) {
+            if (tick >= nextObjectRead) {
+                nextObjectRead = tick + static_cast<Tick>(objects::every());
+                main_thread::post([box = objectBox, we = ownPlayer] {
+                    auto report = objects::sample(we);
+                    if (report.moves.empty() && report.rest.empty() && report.gone.empty()) return;
+                    std::scoped_lock lock(box->mtx);
+                    box->moves.insert(box->moves.end(), report.moves.begin(), report.moves.end());
+                    box->rest.insert(box->rest.end(), report.rest.begin(), report.rest.end());
+                    box->gone.insert(box->gone.end(), report.gone.begin(), report.gone.end());
+                });
+            }
+            objects::Report report;
+            {
+                std::scoped_lock lock(objectBox->mtx);
+                report.moves.swap(objectBox->moves);
+                report.rest.swap(objectBox->rest);
+                report.gone.swap(objectBox->gone);
+            }
+            if (!report.moves.empty()) {
+                if (host) host->sendObjects(std::move(report.moves), false);
+                else guest->sendObjects(std::move(report.moves), false);
+            }
+            if (!report.rest.empty()) {
+                if (host) host->sendObjects(std::move(report.rest), true);
+                else guest->sendObjects(std::move(report.rest), true);
+            }
+            for (const auto& g : report.gone) {
+                if (host) host->sendObjectGone(g.ref, g.owner);
+                else guest->sendObjectGone(g.ref, g.owner);
+            }
+        }
 
         // The host's world: its actors go out to the guests (see npcs.h).
         if (host && npcs::enabled()) {
@@ -680,7 +786,7 @@ void CoopService::Impl::run(std::stop_token stop) {
                 npcSending = true;
                 main_thread::post([box = npcBox, tick, avatar] {
                     auto samples = npcs::sampleHost(tick);
-                    aggro::update(avatar, samples);  // who each enemy in the fight goes for
+                    if (!samples.empty()) aggro::update(avatar, samples);  // who each enemy in the fight goes for
                     std::scoped_lock lock(box->mtx);
                     box->samples = std::move(samples);
                     box->fresh = true;
@@ -695,14 +801,17 @@ void CoopService::Impl::run(std::stop_token stop) {
                     npcBox->samples.clear();
                 }
             }
+            std::vector<ActorState> npcStates;
+            npcStates.reserve(samples.size());
             for (auto& smp : samples) {
                 const NetId id = host->trackNpc(smp.refForm, smp.baseForm);
                 npcIds[smp.refForm] = {id, tick};
                 npcRefs[id] = smp.refForm;
                 smp.state.id = id;
-                host->publish(smp.state);
+                npcStates.push_back(smp.state);
                 ++npcSnapshotsSent;
             }
+            if (!npcStates.empty()) npcPacketsSent += host->publishMany(npcStates);
             for (auto it = npcIds.begin(); it != npcIds.end();) {
                 if (tick > it->second.second + 2 * kTickRate) {
                     host->untrackNpc(it->second.first);
@@ -727,8 +836,8 @@ void CoopService::Impl::run(std::stop_token stop) {
                 });
             }
             if (npcSending && tick % (kTickRate * 60) == 0)
-                LOG_D(Sync, "npcs (host): {} actors being sent, {} snapshots and {} animation events so far", npcIds.size(),
-                      npcSnapshotsSent, npcEventsSent);
+                LOG_D(Sync, "npcs (host): {} actors being sent, {} snapshots in {} packets and {} animation events so far",
+                      npcIds.size(), npcSnapshotsSent, npcPacketsSent, npcEventsSent);
         }
         // A guest: its copies of those actors follow the host's.
         if (guest && npcs::enabled() && guest->state() == ClientSession::State::InSession) {
@@ -885,6 +994,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         npcs::stopHost();
         npcs::clear();
         aggro::clear();
+        objects::clear();
     });
 }
 

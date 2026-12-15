@@ -85,9 +85,23 @@ struct Settings {
     bool                     requireHighFpsFix = true;  // no hosting or joining without High FPS Physics Fix
     // NPCs of the host's world (npcs.h): sent by the host, followed by each guest's copies.
     bool                     syncNpcs = true;
-    float                    npcRangeMeters = 45.f;  // around the host's character
-    int                      npcMax = 24;            // nearest first
-    int                      npcEvery = 2;           // ticks between two reads on the host (2 = 15 a second)
+    float                    npcRangeMeters = 100.f; // around the host's character
+    int                      npcMax = 64;            // nearest first
+    int                      npcEvery = 1;           // ticks (1/60 s) between two reads on the host (1 = 60 a second)
+    // Loose objects moved by physics (objects.h).
+    bool                     syncObjects = true;
+    float                    objectRangeMeters = 40.f;  // around our character
+    int                      objectEvery = 3;           // ticks between two looks (3 = 20 a second)
+    int                      objectMax = 600;           // objects watched at most, nearest first
+    bool                     objectPlace = true;        // 0 = others' reports are only logged, nothing is moved
+    bool                     objectCopies = true;       // an item someone dropped is placed here too
+    // The network: see the INI.
+    int                      snapshotRepeat = 1;     // earlier updates of an actor carried again in each packet (0..3)
+    int                      eventRepeat = 2;        // unreliable copies of each action sent at once (0..3)
+    bool                     eventTiming = true;     // actions are played at the moment of the movement shown
+    float                    playbackDelayMs = 33.f; // how far in the past others are shown on a steady link
+    float                    playbackDelayMaxMs = 330.f;
+    std::vector<std::string> animFloatsExtra = {"PitchDelta", "DirectionDegrees"};  // added to animFloats
     bool                     npcPlace = true;        // guest: 0 = only watch and log the difference
     std::string              npcHold = "events";     // guest: events = its own game's animation events are refused | none
     bool                     npcEvents = true;       // guest: the host's animation events are replayed
@@ -97,6 +111,7 @@ struct Settings {
     bool                     npcSpawned = true;      // actors the host's game created while playing are sent, guests place copies
     bool                     npcSuppressLocal = true;  // guest: actors only its own game created are hidden for the session
     bool                     npcRestrain = false;    // guest: its copies are also restrained by script (Actor.SetRestrained)
+    bool                     npcBodies = true;       // guest: a dead actor's body is moved to where the host's came to lie
     bool                     npcCleanup = true;      // after a load: undo what a save kept from a session (copies, hidden actors)
     // Who enemies attack (host): see wp/threat.h. Percentages and seconds as in the INI.
     bool                     aggroRules = true;      // the host works out each enemy's target by the threat rules

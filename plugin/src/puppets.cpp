@@ -1656,6 +1656,23 @@ bool scriptHasSight(RE::Actor* viewer, RE::Actor* target, std::function<void(boo
     return callOn(viewer, "HasDetectionLOS", cb, static_cast<RE::TESObjectREFR*>(target));
 }
 
+bool placeObject(std::uint32_t baseForm, std::function<void(std::uint32_t)> done) {
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    auto* form = RE::TESForm::GetFormByID(baseForm);
+    if (!player || !player->parentCell || !form) return false;
+    CallbackPtr cb{new PlacedCallback(std::move(done))};
+    // PlaceAtMe(Form akFormToPlace, int aiCount, bool abForcePersist, bool abInitiallyDisabled,
+    // bool abDeleteWhenAble).
+    return callOn(player, "PlaceAtMe", cb, form, 1, false, false, true);
+}
+
+bool scriptTranslateTo(RE::TESObjectREFR* ref, float x, float y, float z, float ax, float ay, float az, float speed) {
+    return ref && fire(ref, "TranslateTo", x, y, z, ax, ay, az, speed, 0.0f);
+}
+bool scriptStopTranslation(RE::TESObjectREFR* ref) { return ref && fire(ref, "StopTranslation"); }
+bool scriptSetPosition(RE::TESObjectREFR* ref, float x, float y, float z) { return ref && fire(ref, "SetPosition", x, y, z); }
+bool scriptSetAngle(RE::TESObjectREFR* ref, float ax, float ay, float az) { return ref && fire(ref, "SetAngle", ax, ay, az); }
+
 bool scriptEnable(RE::TESObjectREFR* ref, bool on) { return ref && fire(ref, on ? "Enable" : "Disable", false); }
 bool scriptDelete(RE::TESObjectREFR* ref) { return ref && fire(ref, "Delete"); }
 bool scriptRestrain(RE::Actor* actor, bool on) { return actor && fire(actor, "SetRestrained", on); }

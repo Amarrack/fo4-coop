@@ -11,5 +11,8 @@ void post(std::function<void()> work);   // thread-safe
 void everyFrame(std::function<void()> work);  // runs every frame after posted work; startup only
 // The time step the game gave the player's update this frame, in game seconds (game thread).
 float frameDelta();
+// Counts the frames this hook ran (game thread): two reads with the same number saw the
+// same moment of the game.
+unsigned long long frameNumber();
 
 }  // namespace wp::plugin::main_thread

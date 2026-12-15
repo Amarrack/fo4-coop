@@ -42,6 +42,10 @@ Settings loadSettings(const std::string& path) {
     Settings s;
     readInto(s, path);
     if (!g_userIni.empty()) readInto(s, g_userIni);  // what the player chose in game wins
+    // More animation detail: the extra values ride at the end of the same list.
+    for (const auto& name : s.animFloatsExtra)
+        if (!name.empty() && std::find(s.animFloats.begin(), s.animFloats.end(), name) == s.animFloats.end())
+            s.animFloats.push_back(name);
     return s;
 }
 
@@ -62,6 +66,7 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "name") s.name = val.substr(0, 32);
         else if (key == "anim_sync") s.animSync = toBool(val);
         else if (key == "anim_floats") s.animFloats = splitList(val);
+        else if (key == "anim_floats_extra") s.animFloatsExtra = splitList(val);
         else if (key == "anim_bools") s.animBools = splitList(val);
         else if (key == "anim_events") s.animEvents = toBool(val);
         else if (key == "anim_event_skip") s.animEventSkip = splitList(val);
@@ -109,6 +114,11 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "npc_range") s.npcRangeMeters = std::stof(val);
         else if (key == "npc_max") s.npcMax = std::stoi(val);
         else if (key == "npc_every") s.npcEvery = std::stoi(val);
+        else if (key == "snapshot_repeat") s.snapshotRepeat = std::stoi(val);
+        else if (key == "event_repeat") s.eventRepeat = std::stoi(val);
+        else if (key == "event_timing") s.eventTiming = toBool(val);
+        else if (key == "playback_delay_ms") s.playbackDelayMs = std::stof(val);
+        else if (key == "playback_delay_max_ms") s.playbackDelayMaxMs = std::stof(val);
         else if (key == "npc_place") s.npcPlace = toBool(val);
         else if (key == "npc_hold") s.npcHold = val;
         else if (key == "npc_events") s.npcEvents = toBool(val);
@@ -119,6 +129,13 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "npc_suppress_local") s.npcSuppressLocal = toBool(val);
         else if (key == "npc_restrain") s.npcRestrain = toBool(val);
         else if (key == "npc_cleanup") s.npcCleanup = toBool(val);
+        else if (key == "npc_bodies") s.npcBodies = toBool(val);
+        else if (key == "sync_objects") s.syncObjects = toBool(val);
+        else if (key == "object_range") s.objectRangeMeters = std::stof(val);
+        else if (key == "object_every") s.objectEvery = std::stoi(val);
+        else if (key == "object_max") s.objectMax = std::stoi(val);
+        else if (key == "object_place") s.objectPlace = toBool(val);
+        else if (key == "object_copies") s.objectCopies = toBool(val);
         else if (key == "aggro_rules") s.aggroRules = toBool(val);
         else if (key == "aggro_order") s.aggroOrder = toBool(val);
         else if (key == "aggro_sight") s.aggroSight = toBool(val);
