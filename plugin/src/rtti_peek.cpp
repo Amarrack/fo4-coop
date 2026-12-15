@@ -47,7 +47,22 @@ bool readName(std::uintptr_t vtable, std::uintptr_t base, std::uintptr_t end, ch
     }
 }
 
+bool copyGuarded(const void* from, void* to, std::size_t size) {
+    __try {
+        const auto* src = static_cast<const unsigned char*>(from);
+        auto* dst = static_cast<unsigned char*>(to);
+        for (std::size_t i = 0; i < size; ++i) dst[i] = src[i];
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 }  // namespace
+
+bool copyBytes(const void* from, void* to, std::size_t size) {
+    return from && to && reinterpret_cast<std::uintptr_t>(from) > 0x10000 && copyGuarded(from, to, size);
+}
 
 std::uintptr_t imageBase() { return range().base; }
 

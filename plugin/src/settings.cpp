@@ -119,6 +119,7 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "npc_suppress_local") s.npcSuppressLocal = toBool(val);
         else if (key == "npc_restrain") s.npcRestrain = toBool(val);
         else if (key == "npc_cleanup") s.npcCleanup = toBool(val);
+        else if (key == "shot_probe") s.shotProbe = toBool(val);
         else if (key == "aggro_rules") s.aggroRules = toBool(val);
         else if (key == "aggro_order") s.aggroOrder = toBool(val);
         else if (key == "aggro_sight") s.aggroSight = toBool(val);

@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <string>
 
 // Writes a short crash report into WastelandParty.log when the game crashes: where it
@@ -10,5 +11,9 @@ namespace wp::plugin::crash_log {
 void install();
 // small (default), full or off: the minidump written next to the logs on a crash.
 void setDumpMode(const std::string& mode);
+// Whether the installed Address Library has this id for the running game. The library's
+// own lookup does not check, so a game function that was never called before is asked
+// about here first.
+bool knowsId(std::uint64_t id);
 
 }  // namespace wp::plugin::crash_log

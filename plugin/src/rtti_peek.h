@@ -15,5 +15,7 @@ bool inGameImage(std::uintptr_t address);
 // receives where this vtable's part sits inside the whole object (0x48 for an actor's
 // animation-graph holder).
 bool className(std::uintptr_t vtable, char* out, std::size_t size, std::uint32_t* offset = nullptr);
+// Copies `size` bytes from `from` to `to`. A bad address ends the copy (false), never the game.
+bool copyBytes(const void* from, void* to, std::size_t size);
 
 }  // namespace wp::plugin::rtti
