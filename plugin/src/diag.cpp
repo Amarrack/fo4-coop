@@ -13,6 +13,7 @@
 #include <spdlog/sinks/ringbuffer_sink.h>
 #include <spdlog/spdlog.h>
 
+#include "frame_pace.h"
 #include "settings.h"
 #include "wp/messages.h"
 #include "wp/zip_writer.h"
@@ -368,6 +369,7 @@ std::string summaryText() {
     o << g_versions << "\n";
     o << "time: " << localStamp("%Y-%m-%d %H:%M:%S") << "\n";
     o << std::format("load order: {} plugins, hash {:016X}\n", g_loadOrder.size(), g_loadOrderHash);
+    o << "frame pace: " << frame_pace::describe() << "\n";
     const auto n = netView();
     o << std::format("session: {} ({}), tick {}\n", n.role.empty() ? "off" : n.role, n.state, n.tick);
     for (const auto& p : n.players) o << "  player " << p << "\n";

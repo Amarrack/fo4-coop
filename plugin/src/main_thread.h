@@ -9,5 +9,7 @@ namespace wp::plugin::main_thread {
 void install();                          // call once from F4SE_PLUGIN_LOAD
 void post(std::function<void()> work);   // thread-safe
 void everyFrame(std::function<void()> work);  // runs every frame after posted work; startup only
+// The time step the game gave the player's update this frame, in game seconds (game thread).
+float frameDelta();
 
 }  // namespace wp::plugin::main_thread

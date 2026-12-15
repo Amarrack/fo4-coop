@@ -6,6 +6,7 @@
 #include "coop_service.h"
 #include "diag.h"
 #include "crash_log.h"
+#include "frame_pace.h"
 #include "intro_skip.h"
 #include "main_thread.h"
 #include "overlay.h"
@@ -71,6 +72,8 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
                 wp::plugin::main_thread::everyFrame([] { wp::plugin::steam::pump(); });
             }
             if (settings.overlay) wp::plugin::overlay::install(settings.menuKey);
+            wp::plugin::frame_pace::configure(settings);
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::frame_pace::onFrame(); });
             break;
         }
         case F4SE::MessagingInterface::kPostLoadGame:
