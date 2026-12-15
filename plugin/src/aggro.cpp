@@ -10,7 +10,9 @@
 #include <mutex>
 #include <unordered_map>
 
+#include "crash_log.h"
 #include "main_thread.h"
+#include "rtti_peek.h"
 #include "puppets.h"
 #include "wp/threat.h"
 
@@ -147,6 +149,15 @@ void update(NetId own, const std::vector<npcs::Sample>& samples) {
             g_director.setRules(g_rules);
         }
     }
+    // Reading an enemy's target goes through the game's handle lookup, which is only
+    // called when the Address Library really has it (its own lookup doesn't check).
+    static const bool handles = [] {
+        const auto lookup = RE::ID::BSPointerHandle::BSPointerHandleManagerInterface::GetSmartPointer;
+        const bool ok = crash_log::knowsId(lookup.id()) && rtti::inGameImage(lookup.address());
+        if (!ok) LOG_W(Sync, "aggro: off: the Address Library has no handle lookup (id {}), so targets can't be read", lookup.id());
+        return ok;
+    }();
+    if (!handles) return;
     auto* player = RE::PlayerCharacter::GetSingleton();
     if (!player || !player->parentCell) return;
     if (static_cast<unsigned>(player->gunState) == 8u || static_cast<unsigned>(player->meleeAttackState) != 0u)

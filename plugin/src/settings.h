@@ -112,6 +112,7 @@ struct Settings {
     bool                     npcSuppressLocal = true;  // guest: actors only its own game created are hidden for the session
     bool                     npcRestrain = false;    // guest: its copies are also restrained by script (Actor.SetRestrained)
     bool                     npcBodies = true;       // guest: a dead actor's body is moved to where the host's came to lie
+    bool                     shotProbe = true;       // log every projectile the game launches and every impact (shots.h)
     bool                     npcCleanup = true;      // after a load: undo what a save kept from a session (copies, hidden actors)
     // Who enemies attack (host): see wp/threat.h. Percentages and seconds as in the INI.
     bool                     aggroRules = true;      // the host works out each enemy's target by the threat rules

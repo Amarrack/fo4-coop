@@ -13,6 +13,7 @@
 #include "overlay.h"
 #include "puppets.h"
 #include "settings.h"
+#include "shots.h"
 #include "steam_net.h"
 #include "steam_probe.h"
 
@@ -75,6 +76,8 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             if (settings.overlay) wp::plugin::overlay::install(settings.menuKey);
             wp::plugin::frame_pace::configure(settings);
             wp::plugin::main_thread::everyFrame([] { wp::plugin::frame_pace::onFrame(); });
+            wp::plugin::shots::install(settings);
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::shots::onFrame(); });
             break;
         }
         case F4SE::MessagingInterface::kPostLoadGame:

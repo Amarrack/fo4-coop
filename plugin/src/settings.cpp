@@ -136,6 +136,7 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "object_max") s.objectMax = std::stoi(val);
         else if (key == "object_place") s.objectPlace = toBool(val);
         else if (key == "object_copies") s.objectCopies = toBool(val);
+        else if (key == "shot_probe") s.shotProbe = toBool(val);
         else if (key == "aggro_rules") s.aggroRules = toBool(val);
         else if (key == "aggro_order") s.aggroOrder = toBool(val);
         else if (key == "aggro_sight") s.aggroSight = toBool(val);
