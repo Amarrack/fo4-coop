@@ -16,9 +16,17 @@
 //    the others place a new one from the same record. When the owner's item is gone
 //    (picked up), the copies go; when someone picks up their copy, the owner's goes.
 //
+//  - The host's world is the one everyone sees (object_host_world): the host tells once
+//    where every loose object around it lies, and a guest puts its own copy there when it
+//    lies elsewhere. A guest's own dropped items from before the session are hidden while
+//    it is in the session, unless the host's game has the same item (the same save).
+//  - An item of the world itself that someone takes is switched off for everyone
+//    (object_pickups).
+//
 // Not covered here: bodies (npcs.h moves a guest's body to where the host's came to lie),
-// thrown grenades and mines (those are projectiles of the attack), and items picked up
-// from the world itself (shared loot is a later step: only dropped items are removed).
+// thrown grenades and mines (those are projectiles of the attack), and what the host took
+// from the world before the session (the guest still has it until the host's save is
+// handed over on joining).
 //
 // Game thread unless it says otherwise.
 #include <cstdint>
@@ -46,6 +54,9 @@ Report sample(PlayerId we);
 // What another player's game moved.
 void apply(const std::vector<ObjectState>& objects, bool rest, PlayerId we);
 void gone(const ObjectGone& g, PlayerId we);
+// Someone joined: what the others were told once (where the loose objects around the host
+// lie, the items we dropped) is told again.
+void playerJoined();
 // Session over: nothing is driven anymore.
 void clear();
 

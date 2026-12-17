@@ -25,6 +25,9 @@ struct Settings {
     std::vector<std::string> animFloats = {"Speed", "Direction", "TurnDelta", "SpeedSmoothed", "TurnDeltaSmoothed",
                                            "Pitch"};
     std::vector<std::string> animBools;
+    // When a player's look up/down is sent as the stand-in's aim: gun = while a gun is
+    // drawn | drawn = while any weapon (fists too) is drawn | always | never.
+    std::string              pitchWhen = "gun";
     // Sprint, draw, put away, attack, block and reload are given to the game as actions
     // on the stand-in (what a key press becomes); the game picks the animation.
     bool                     actionReplay = true;
@@ -45,6 +48,8 @@ struct Settings {
     // Our own character runs at a slow jog with the weapon away (a character whose intro
     // was skipped keeps the pre-war casual walk): reset its animation set once.
     bool                     fixSlowRun = true;
+    // Stuck blur / depth of field from the skipped intro is cleaned up (screen_fx.h).
+    bool                     fixBlur = true;
     // One-off animations: the events our player's graph accepts are replayed on the
     // stand-ins elsewhere. animEventSkip: names never sent.
     bool                     animEvents = true;
@@ -95,6 +100,8 @@ struct Settings {
     int                      objectMax = 600;           // objects watched at most, nearest first
     bool                     objectPlace = true;        // 0 = others' reports are only logged, nothing is moved
     bool                     objectCopies = true;       // an item someone dropped is placed here too
+    bool                     objectHostWorld = true;    // loose objects lie where they lie in the host's world
+    bool                     objectPickups = true;      // an item taken from the world is gone for everyone
     // The network: see the INI.
     int                      snapshotRepeat = 1;     // earlier updates of an actor carried again in each packet (0..3)
     int                      eventRepeat = 2;        // unreliable copies of each action sent at once (0..3)

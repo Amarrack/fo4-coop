@@ -29,6 +29,8 @@ std::atomic<float> g_range{40.f * kUnitsPerMeter};
 std::atomic<int>   g_max{600};
 std::atomic<bool>  g_place{true};
 std::atomic<bool>  g_copies{true};
+std::atomic<bool>  g_hostWorld{true};   // object_host_world: the host's world is the one everyone sees
+std::atomic<bool>  g_pickups{true};     // object_pickups: an item taken from the world is gone for everyone
 
 struct Tracked {
     RE::NiPointer<RE::TESObjectREFR> ref;
@@ -46,6 +48,12 @@ struct Tracked {
     // A copy we placed of an item another player dropped: whose, and its id there.
     PlayerId          copyOf = kNoPlayer;
     std::uint32_t     copyRef = 0;
+    // An item made while playing that we saw appear right next to our own character during
+    // the session: one we dropped. Any other such item was lying there before.
+    bool              ourDrop = false;
+    bool              retell = false;      // a player joined since we told the others about it
+    bool              baseline = false;    // host: the others were told where it lies in the host's world
+    bool              hostHas = false;     // guest: the host's game has this very item too (the same save)
 };
 std::unordered_map<std::uint32_t, Tracked> g_objects;  // by our reference id
 clock::time_point g_scanAt{};
@@ -64,6 +72,18 @@ bool          g_cellProblem = false;
 
 std::mutex               g_debugMtx;
 std::vector<std::string> g_debug;
+
+// The host's world is the one everyone sees (object_host_world).
+clock::time_point g_sessionAt{};   // when this session's first look happened
+clock::time_point g_loadAt{};      // when our character last arrived somewhere (door, fast travel, load)
+RE::TESObjectCELL* g_lastCell = nullptr;
+RE::NiPoint3      g_lastPos;
+// Guest: where the host says an object lies that our game hasn't loaded yet (by its id).
+std::unordered_map<std::uint32_t, ObjectState> g_pendingRest;
+// Guest: items of our own game from before the session that we hid, to show again after it.
+std::vector<std::uint32_t> g_hiddenOwn;
+std::uint64_t g_baselineSent = 0, g_baselineSame = 0, g_baselineMoved = 0, g_pickupsSent = 0, g_pickupsGot = 0;
+int           g_hideLogs = 0;
 
 std::uint64_t key(PlayerId owner, std::uint32_t ref) { return (static_cast<std::uint64_t>(owner) << 32) | ref; }
 
@@ -163,6 +183,10 @@ void scan(clock::time_point now, RE::PlayerCharacter* player) {
         if (auto* node = t.ref->Get3D()) t.pos = node->world.translate;
         t.angle = t.ref->data.angle;
         t.readAt = now;
+        // Dropped by us just now, or lying there since before the session? An item we drop
+        // appears next to us, well into the session and not right after arriving somewhere.
+        t.ourDrop = id >= 0xFF000000u && f.dist <= 15.f * kUnitsPerMeter && g_sessionAt != clock::time_point{} &&
+                    now - g_sessionAt > std::chrono::seconds(6) && now - g_loadAt > std::chrono::seconds(6);
     }
     // Out of range and of no interest anymore. Ones in use (moving, driven, a copy) stay.
     for (auto it = g_objects.begin(); it != g_objects.end();) {
@@ -198,6 +222,13 @@ std::uint32_t resolve(const ObjectState& o, clock::time_point now) {
         if (const auto t = g_objects.find(o.ref); t != g_objects.end()) ourCopy = t->second.copyOf != kNoPlayer;
         if (!ourCopy) {
             g_copyOf[k] = o.ref;
+            // One we hid as "only in our own game" and the host has after all: back it comes.
+            if (const auto h = std::find(g_hiddenOwn.begin(), g_hiddenOwn.end(), o.ref); h != g_hiddenOwn.end()) {
+                g_hiddenOwn.erase(h);
+                scriptEnable(ref, true);
+                LOG_I(Sync, "objects: {:08X} ({}) is in player {}'s game too; shown again", o.ref, nameOf(o.base),
+                      static_cast<int>(o.owner));
+            }
             return o.ref;
         }
     }
@@ -271,12 +302,15 @@ void configure(const Settings& s) {
     g_max = std::clamp(s.objectMax, 10, 2000);
     g_place = s.objectPlace;
     g_copies = s.objectCopies;
+    g_hostWorld = s.objectHostWorld;
+    g_pickups = s.objectPickups;
     static bool logged = false;
     if (!logged) {
         logged = true;
         LOG_I(Sync, "objects: sync_objects {}, range {:.0f} m, looked at every {} ticks, at most {}, object_place {}, "
-                    "object_copies {}",
-              s.syncObjects, g_range.load() / kUnitsPerMeter, g_every.load(), g_max.load(), g_place.load(), g_copies.load());
+                    "object_copies {}, object_host_world {}, object_pickups {}",
+              s.syncObjects, g_range.load() / kUnitsPerMeter, g_every.load(), g_max.load(), g_place.load(), g_copies.load(),
+              g_hostWorld.load(), g_pickups.load());
     }
 }
 
@@ -291,12 +325,40 @@ Report sample(PlayerId we) {
     if (main_thread::frameNumber() == lastFrame) return out;  // same moment of the game
     lastFrame = main_thread::frameNumber();
     const auto now = clock::now();
+    const bool isHost = we == kHostPlayer;
+    if (g_sessionAt == clock::time_point{}) {
+        g_sessionAt = now;
+        g_loadAt = now;
+        LOG_I(Sync, "objects: session started for us as {}; {}", isHost ? "the host" : "a guest",
+              !g_hostWorld ? "object_host_world = 0: nobody's world is preferred"
+              : isHost     ? "the others are told where the loose objects around us lie"
+                           : "loose objects here follow the host's world, and our own dropped items from before are hidden");
+    }
+    // Arriving somewhere (a door, fast travel, a load): what shows up next was lying there.
+    {
+        const auto here = player->GetPosition();
+        const float jump = std::fabs(here.x - g_lastPos.x) + std::fabs(here.y - g_lastPos.y) + std::fabs(here.z - g_lastPos.z);
+        const bool indoors = player->parentCell->IsInterior();
+        if ((indoors && player->parentCell != g_lastCell) || jump > 3000.f) g_loadAt = now;
+        g_lastCell = player->parentCell;
+        g_lastPos = here;
+    }
     if (now - g_scanAt > std::chrono::seconds(2)) {
         g_scanAt = now;
         scan(now, player);
+        // Guest: what the host said about objects that have only now loaded here.
+        if (!g_pendingRest.empty()) {
+            std::vector<ObjectState> due;
+            for (const auto& [id, t] : g_objects)
+                if (const auto p = g_pendingRest.find(id); p != g_pendingRest.end() && t.ref && t.ref->Get3D()) {
+                    due.push_back(p->second);
+                    g_pendingRest.erase(p);
+                }
+            if (!due.empty()) apply(due, true, we);
+        }
     }
     ++g_reads;
-    int announced = 0;
+    int announced = 0, baselined = 0;
     for (auto it = g_objects.begin(); it != g_objects.end();) {
         const auto id = it->first;
         auto& t = it->second;
@@ -304,6 +366,13 @@ Report sample(PlayerId we) {
         if (!ref || ref->IsDeleted() || ref->IsDisabled()) {
             // Gone from our world: picked up, or removed. The others hear it when it was an
             // item one of us dropped (ours they have a copy of, or our copy of theirs).
+            if (ref && id < 0xFF000000u && g_pickups && now - t.firstSeen > std::chrono::seconds(3)) {
+                // An item of the world itself was taken (or removed) here: gone for everyone.
+                out.gone.push_back({we, id});
+                ++g_pickupsSent;
+                LOG_I(Sync, "objects: {:08X} ({}) of the world is gone here ({}); telling the others", id, nameOf(t.base),
+                      ref->IsDeleted() ? "taken" : "disabled");
+            }
             if (ref && id >= 0xFF000000u) {
                 if (t.copyOf != kNoPlayer) {
                     out.gone.push_back({t.copyOf, t.copyRef});
@@ -342,15 +411,50 @@ Report sample(PlayerId we) {
         }
         // An item created while playing (someone dropped it) that the others have not heard
         // of: they are told once where it lies, so they have it too. A few per look.
-        if (!t.reported && id >= 0xFF000000u && t.copyOf == kNoPlayer && !changed && announced < 6) {
+        const bool ownItem = id >= 0xFF000000u && t.copyOf == kNoPlayer;
+        // Guest: an item of our own game from before the session (dropped junk) that the host's
+        // game doesn't have is not part of the shared world: hidden until the session ends.
+        // The host gets ten seconds first to say which of them it has too (the same save).
+        if (ownItem && !isHost && g_hostWorld && !t.ourDrop && !t.hostHas) {
+            if (now - g_sessionAt < std::chrono::seconds(10) || now - t.firstSeen < std::chrono::seconds(5)) continue;
+            if (const auto c = g_copyOf.find(key(kHostPlayer, id)); c != g_copyOf.end() && c->second == id) {
+                t.hostHas = true;  // the same object in both games: nothing to hide, nothing to tell
+                continue;
+            }
+            if (!g_place) continue;
+            scriptEnable(ref, false);
+            ++g_calls;
+            g_hiddenOwn.push_back(id);
+            if (g_hideLogs < 120) {
+                ++g_hideLogs;
+                LOG_I(Sync, "objects: {:08X} ({}) lay here in our own game before the session and isn't in the host's; hidden "
+                            "until the session ends",
+                      id, nameOf(t.base));
+            }
+            continue;
+        }
+        // Only the host tells of items that lay there before; a guest tells of what it drops.
+        const bool mayTell = isHost || !g_hostWorld || t.ourDrop;
+        if ((!t.reported || t.retell) && ownItem && mayTell && !changed && announced < 6) {
             ++announced;
             t.reported = true;
+            t.retell = false;
+            t.baseline = true;
             out.rest.push_back(stateOf(id, t));
             if (g_moveLogs < 80) {
                 ++g_moveLogs;
                 LOG_D(Sync, "objects: {:08X} ({}) was created while playing (dropped); telling the others where it lies", id,
                       nameOf(t.base));
             }
+            continue;
+        }
+        // Host: every loose object of the world around us is told once (and again when someone
+        // joins): where it lies in the host's world is where it lies for everyone.
+        if (isHost && g_hostWorld && !t.baseline && id < 0xFF000000u && !changed && !t.moving && baselined < 12) {
+            ++baselined;
+            ++g_baselineSent;
+            t.baseline = true;
+            out.rest.push_back(stateOf(id, t));
             continue;
         }
         if (changed) {
@@ -388,9 +492,11 @@ Report sample(PlayerId we) {
         }
         auto line = std::format("objects: watching {} loose objects; {} moving in our game, {} moved by others' reports; sent "
                                 "{} moves, {} rests, {} gone; got {} moves, {} rests; {} copies placed; {} script calls ({} "
-                                "refused)",
+                                "refused); host's world: {} told, {} already matched here, {} put right, {} waiting for "
+                                "their area to load, {} of our own hidden; pickups: {} told, {} heard",
                                 g_objects.size(), moving, driven, g_movesSent, g_restsSent, g_goneSent, g_movesGot, g_restsGot,
-                                g_copiesPlaced, g_calls, g_refused);
+                                g_copiesPlaced, g_calls, g_refused, g_baselineSent, g_baselineSame, g_baselineMoved,
+                                g_pendingRest.size(), g_hiddenOwn.size(), g_pickupsSent, g_pickupsGot);
         LOG_D(Sync, "{}", line);
         std::scoped_lock lock(g_debugMtx);
         g_debug = {std::move(line)};
@@ -405,7 +511,22 @@ void apply(const std::vector<ObjectState>& objects, bool rest, PlayerId we) {
     for (const auto& o : objects) {
         if (o.owner == we) continue;
         const auto id = resolve(o, now);
-        if (!id) continue;
+        if (!id) {
+            // The host's word about an object of the world our game hasn't loaded: kept for
+            // when it loads here.
+            if (rest && o.owner == kHostPlayer && o.ref < 0xFF000000u && g_hostWorld && g_pendingRest.size() < 6000 &&
+                !RE::TESForm::GetFormByID(o.ref))
+                g_pendingRest[o.ref] = o;
+            continue;
+        }
+        if (!g_objects.count(id)) {
+            auto* known = RE::TESForm::GetFormByID(id);
+            auto* knownRef = known ? known->As<RE::TESObjectREFR>() : nullptr;
+            if (rest && o.owner == kHostPlayer && g_hostWorld && id < 0xFF000000u && (!knownRef || !knownRef->Get3D())) {
+                if (g_pendingRest.size() < 6000) g_pendingRest[id] = o;
+                continue;
+            }
+        }
         auto& t = g_objects[id];
         if (!t.ref) {
             auto* form = RE::TESForm::GetFormByID(id);
@@ -418,6 +539,19 @@ void apply(const std::vector<ObjectState>& objects, bool rest, PlayerId we) {
         // Two PCs moving the same object: the host's word wins, then the lower player id.
         // Ours stands when we are moving it ourselves and outrank the sender.
         if (t.moving && we < o.owner) continue;
+        // Already there (the usual case when the host tells where things lie): nothing to do.
+        if (rest) {
+            const auto here = ref->Get3D()->world.translate;
+            const auto a = ref->data.angle;
+            const float off = std::fabs(o.pos.x - here.x) + std::fabs(o.pos.y - here.y) + std::fabs(o.pos.z - here.z);
+            const float turn = std::fabs(o.angle.x - a.x) + std::fabs(o.angle.y - a.y) + std::fabs(o.angle.z - a.z);
+            const bool beingMoved = t.drivenAt != clock::time_point{} && now - t.drivenAt < std::chrono::seconds(2);
+            if (!beingMoved && !t.moving && off < 3.f && turn < 0.06f) {
+                ++g_baselineSame;
+                continue;
+            }
+            if (!beingMoved) ++g_baselineMoved;
+        }
         t.moving = false;
         t.drivenAt = now;
         t.drivenBy = o.owner;
@@ -461,6 +595,23 @@ void gone(const ObjectGone& g, PlayerId we) {
         if (g_place) removeObject(g.ref, "another player picked up their copy of it");
         return;
     }
+    if (g.ref < 0xFF000000u) {
+        // An item of the world itself that another player took: gone here too (not deleted,
+        // only switched off: it is that player's now).
+        if (!g_pickups) return;
+        ++g_pickupsGot;
+        g_pendingRest.erase(g.ref);
+        g_objects.erase(g.ref);
+        g_copyOf.erase(key(g.owner, g.ref));
+        auto* form = RE::TESForm::GetFormByID(g.ref);
+        auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
+        auto* base = ref ? ref->GetObjectReference() : nullptr;
+        if (!ref || ref->IsDeleted() || ref->IsDisabled() || !looseKind(base)) return;
+        if (g_place) scriptEnable(ref, false);
+        LOG_I(Sync, "objects: player {} took {:08X} ({}) from the world; {} here", static_cast<int>(g.owner), g.ref,
+              nameOf(base->GetFormID()), g_place ? "switched off" : "left alone (object_place = 0)");
+        return;
+    }
     const auto k = key(g.owner, g.ref);
     const auto it = g_copyOf.find(k);
     if (it == g_copyOf.end()) return;
@@ -473,6 +624,20 @@ void gone(const ObjectGone& g, PlayerId we) {
 
 void clear() {
     if (!g_objects.empty()) LOG_I(Sync, "objects: session over; {} objects no longer watched", g_objects.size());
+    // A guest's own items from before the session come back with its own world.
+    int shown = 0;
+    for (const auto id : g_hiddenOwn) {
+        auto* form = RE::TESForm::GetFormByID(id);
+        auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
+        if (ref && !ref->IsDeleted() && ref->IsDisabled()) shown += scriptEnable(ref, true);
+    }
+    if (!g_hiddenOwn.empty())
+        LOG_I(Sync, "objects: {} of the {} items of our own game hidden for the session are shown again", shown,
+              g_hiddenOwn.size());
+    g_hiddenOwn.clear();
+    g_pendingRest.clear();
+    g_sessionAt = {};
+    g_lastCell = nullptr;
     g_objects.clear();
     g_copyOf.clear();
     g_copyTries.clear();
@@ -481,6 +646,16 @@ void clear() {
     g_scanAt = {};
     std::scoped_lock lock(g_debugMtx);
     g_debug.clear();
+}
+
+void playerJoined() {
+    int n = 0;
+    for (auto& [id, t] : g_objects) {
+        t.baseline = false;
+        if (id >= 0xFF000000u && t.copyOf == kNoPlayer && t.reported) t.retell = true;
+        ++n;
+    }
+    LOG_I(Sync, "objects: a player joined; the {} loose objects around us are told again", n);
 }
 
 std::vector<std::string> debugLines() {

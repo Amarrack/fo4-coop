@@ -85,6 +85,8 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "gait_jog_events") s.gaitJogEvents = splitList(val);
         else if (key == "standin_guard") s.standinGuard = toBool(val);
         else if (key == "fix_slow_run") s.fixSlowRun = toBool(val);
+        else if (key == "pitch_when") s.pitchWhen = val;
+        else if (key == "fix_blur") s.fixBlur = toBool(val);
         else if (key == "gait_values") {
             s.gaitValues.clear();
             for (const auto& n : splitList(val)) {
@@ -136,6 +138,8 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "object_max") s.objectMax = std::stoi(val);
         else if (key == "object_place") s.objectPlace = toBool(val);
         else if (key == "object_copies") s.objectCopies = toBool(val);
+        else if (key == "object_host_world") s.objectHostWorld = toBool(val);
+        else if (key == "object_pickups") s.objectPickups = toBool(val);
         else if (key == "shot_probe") s.shotProbe = toBool(val);
         else if (key == "aggro_rules") s.aggroRules = toBool(val);
         else if (key == "aggro_order") s.aggroOrder = toBool(val);

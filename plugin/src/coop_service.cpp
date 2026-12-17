@@ -51,6 +51,12 @@ struct CoopService::Impl {
 
     // Game-thread only.
     std::vector<std::uint8_t>      lastLookBytes, lastGearBytes;
+    // Aim pitch (pitch_when): the camera's up/down angle bends a stand-in's whole upper
+    // body, which is right while its player aims a gun and reads as "leaning forward" the
+    // rest of the time (first Steam test, Dec 16).
+    bool                           ownGunEquipped = false;
+    std::vector<bool>              animIsPitch;
+    int                            pitchHeld = -1;  // last logged: 1 = held back, 0 = sent
     std::optional<ActorState>      lastLocal;
     // Where our character was in the last few frames (game thread), for its velocity.
     struct PastLocal {
@@ -248,6 +254,19 @@ void CoopService::Impl::sampleAnimation(RE::PlayerCharacter* player, ActorState&
             if (animBools.size() < 32) animBools.emplace_back(n.c_str());
         animFound.assign(animFloats.size(), -1);
         animBoolFound.assign(animBools.size(), -1);
+        for (const auto& n : animFloats) animIsPitch.push_back(_strnicmp(n.c_str(), "Pitch", 5) == 0);
+    }
+    // Whether our look up/down goes out as the stand-in's aim.
+    bool sendPitch = true;
+    const bool drawn = player->weaponState != RE::WEAPON_STATE::kSheathed;
+    if (settings.pitchWhen == "never") sendPitch = false;
+    else if (settings.pitchWhen == "drawn") sendPitch = drawn;
+    else if (settings.pitchWhen != "always") sendPitch = drawn && ownGunEquipped;  // "gun"
+    if (pitchHeld != static_cast<int>(!sendPitch)) {
+        pitchHeld = static_cast<int>(!sendPitch);
+        LOG_D(Anim, "aim pitch is {} (pitch_when = {}; weapon drawn {}, a gun equipped {})",
+              sendPitch ? "sent: our stand-ins aim up and down with our view" : "held back: our stand-ins stand upright",
+              settings.pitchWhen, drawn, ownGunEquipped);
     }
     // Each name is logged when it is first asked for and again whenever it appears or
     // disappears: the player's graph changes with the camera (first or third person).
@@ -276,6 +295,7 @@ void CoopService::Impl::sampleAnimation(RE::PlayerCharacter* player, ActorState&
             ok = player->GetGraphVariableImplFloat(animFloats[i], v);
         }
         s.anim[i] = ok ? v : 0.f;
+        if (!sendPitch && animIsPitch[i]) s.anim[i] = 0.f;
         if (animFound[i] != static_cast<signed char>(ok)) {
             animFound[i] = static_cast<signed char>(ok);
             LOG_I(Anim, "anim {} {} {} (now {:.1f}){}", animFloatIsInt[i] ? "int" : "float", animFloats[i].c_str(),
@@ -456,6 +476,11 @@ void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
             if (bytes != lastGearBytes) {
                 lastGearBytes = std::move(bytes);
                 LOG_I(Gear, "our gear changed ({} items equipped)", e.items.size());
+                ownGunEquipped = false;
+                for (const auto& it : e.items) {
+                    auto* weapon = RE::TESForm::GetFormByID<RE::TESObjectWEAP>(it.form);
+                    if (weapon && weapon->IsGunWeapon()) ownGunEquipped = true;
+                }
                 if (diag::on(diag::Cat::Gear, LogLevel::Debug))
                     for (const auto& it : e.items) LOG_D(Gear, "  our gear {:08X} ({} mods)", it.form, it.mods.size());
                 gear = std::move(e);
@@ -530,6 +555,7 @@ void CoopService::Impl::run(std::stop_token stop) {
     cb.onPlayerJoined = [this](const PlayerInfo& p, NetId av) {
         LOG_I(Net, "{} joined as player {} (avatar {})", p.name, static_cast<int>(p.id), av);
         owner.addChatLine(std::format("* {} joined", p.name));
+        main_thread::post([] { objects::playerJoined(); });
     };
     cb.onPlayerLeft = [this](PlayerId id) {
         LOG_I(Net, "player {} left", static_cast<int>(id));
