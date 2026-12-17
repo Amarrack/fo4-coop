@@ -788,7 +788,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         // The host's sky and clock go to the guests every five seconds (see world_sync.h).
         if (inSession && !worldSessionTold) {
             worldSessionTold = true;
-            main_thread::post([isHost = host != nullptr] { world_sync::sessionStarted(isHost); });
+            main_thread::post([isHost = host.has_value()] { world_sync::sessionStarted(isHost); });
         }
         if (host && inSession && world_sync::enabled()) {
             if (tick >= nextWorldRead) {
