@@ -11,7 +11,7 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 9;
+inline constexpr std::uint16_t kProtocolVersion = 10;
 
 enum class MsgType : std::uint8_t {
     Hello = 1,
@@ -38,6 +38,7 @@ enum class MsgType : std::uint8_t {
     ObjectRest,
     ObjectGone,
     Shots,
+    WorldState,
 };
 
 enum class RejectReason : std::uint8_t {
@@ -285,11 +286,22 @@ struct Equipment {
     std::uint32_t             revision = 0;  // local bookkeeping, not sent
 };
 
+// The host's sky and clock: every guest shows the same weather at the same time of day.
+// `weather` is the weather record now showing on the host (0 = unknown, leave alone);
+// `gameHour` the host's hour of the day, 0..24 (negative = unknown); `timeScale` how many
+// game minutes pass in a real one.
+struct WorldState {
+    std::uint32_t weather = 0;
+    float         gameHour = -1.f;
+    float         timeScale = 0.f;
+    bool          operator==(const WorldState&) const = default;
+};
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat,
                              ActorSnapshot, OwnershipChange, InteractRequest, InteractResult,
                              HitEvent, Chat, Appearance, Equipment, Ping, Pong, AnimEvent,
                              NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves, ObjectRest, ObjectGone,
-                             Shots>;
+                             Shots, WorldState>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

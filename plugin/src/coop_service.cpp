@@ -25,6 +25,7 @@
 #include "objects.h"
 #include "puppets.h"
 #include "steam_net.h"
+#include "world_sync.h"
 #include "wp/session.h"
 
 namespace wp::plugin {
@@ -109,6 +110,7 @@ void CoopService::configure(const Settings& s) {
     npcs::configure(s);
     aggro::configure(s);
     objects::configure(s);
+    world_sync::configure(s);
 }
 
 void CoopService::start(const Settings& s) {
@@ -130,6 +132,7 @@ void CoopService::start(const Settings& s) {
     npcs::configure(s);
     aggro::configure(s);
     objects::configure(s);
+    world_sync::configure(s);
     {
         std::scoped_lock l2(shared_);
         status_ = {};
@@ -589,6 +592,8 @@ void CoopService::Impl::run(std::stop_token stop) {
     cb.onObjectGone = [&ownPlayer](const ObjectGone& g) {
         main_thread::post([g, we = ownPlayer] { objects::gone(g, we); });
     };
+    // Guest: the host's sky and clock (see world_sync.h).
+    cb.onWorld = [](const WorldState& w) { main_thread::post([w] { world_sync::apply(w); }); };
     // Guest: the actors of the host's world it is sending us (see npcs.h).
     std::unordered_set<NetId> hostNpcs;
     cb.onNpcSpawn = [&hostNpcs](const NpcSpawn& n) {
@@ -673,6 +678,15 @@ void CoopService::Impl::run(std::stop_token stop) {
         std::vector<ObjectGone>  gone;
     };
     const auto objectBox = std::make_shared<ObjectBox>();
+    // The host's sky and clock, read on the game thread and sent from here.
+    struct WorldBox {
+        std::mutex mtx;
+        WorldState state;
+        bool       fresh = false;
+    };
+    const auto worldBox = std::make_shared<WorldBox>();
+    Tick nextWorldRead = 0;
+    bool worldSessionTold = false;
     bool npcSending = false, npcViewsPosted = false;
     std::uint64_t npcEventsSent = 0, npcSnapshotsSent = 0, npcPacketsSent = 0;
     while (!stop.stop_requested()) {
@@ -771,6 +785,29 @@ void CoopService::Impl::run(std::stop_token stop) {
 
         // Loose objects our own game is moving go to everyone else (see objects.h).
         const bool inSession = host ? host->connectionCount() > 0 : guest->state() == ClientSession::State::InSession;
+        // The host's sky and clock go to the guests every five seconds (see world_sync.h).
+        if (inSession && !worldSessionTold) {
+            worldSessionTold = true;
+            main_thread::post([isHost = host != nullptr] { world_sync::sessionStarted(isHost); });
+        }
+        if (host && inSession && world_sync::enabled()) {
+            if (tick >= nextWorldRead) {
+                nextWorldRead = tick + static_cast<Tick>(5 * kTickRate);
+                main_thread::post([box = worldBox] {
+                    const auto s = world_sync::sample();
+                    std::scoped_lock lock(box->mtx);
+                    box->state = s;
+                    box->fresh = true;
+                });
+            }
+            std::optional<WorldState> world;
+            {
+                std::scoped_lock lock(worldBox->mtx);
+                if (worldBox->fresh) world = worldBox->state;
+                worldBox->fresh = false;
+            }
+            if (world) host->sendWorld(*world);
+        }
         if (objects::enabled() && inSession && ownPlayer != kNoPlayer) {
             if (tick >= nextObjectRead) {
                 nextObjectRead = tick + static_cast<Tick>(objects::every());
@@ -1021,6 +1058,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         npcs::clear();
         aggro::clear();
         objects::clear();
+        world_sync::sessionEnded();
     });
 }
 

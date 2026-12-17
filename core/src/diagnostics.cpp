@@ -57,6 +57,7 @@ std::string msgTypeName(std::uint8_t type) {
         case MsgType::ObjectRest: return "ObjectRest";
         case MsgType::ObjectGone: return "ObjectGone";
         case MsgType::Shots: return "Shots";
+        case MsgType::WorldState: return "WorldState";
     }
     return "type " + std::to_string(type);
 }

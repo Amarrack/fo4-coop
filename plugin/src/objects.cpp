@@ -13,7 +13,9 @@
 #include <unordered_set>
 
 #include "anim_drive.h"
+#include "crash_log.h"
 #include "main_thread.h"
+#include "rtti_peek.h"
 #include "puppets.h"
 
 namespace wp::plugin::objects {
@@ -54,6 +56,13 @@ struct Tracked {
     bool              retell = false;      // a player joined since we told the others about it
     bool              baseline = false;    // host: the others were told where it lies in the host's world
     bool              hostHas = false;     // guest: the host's game has this very item too (the same save)
+    // Guest: the host has said where this object of the world lies. Until then what our own
+    // game does to it stays here: second Steam test, the guest's kickball lay 8 m from the
+    // host's, and the guest's game "moved" the host's over to its own place.
+    bool              hostSaid = false;
+    // Being put somewhere makes an object settle for a moment (it drops a little, rolls):
+    // that is not us moving it, and is not reported until this time.
+    clock::time_point quietUntil{};
 };
 std::unordered_map<std::uint32_t, Tracked> g_objects;  // by our reference id
 clock::time_point g_scanAt{};
@@ -84,6 +93,25 @@ std::unordered_map<std::uint32_t, ObjectState> g_pendingRest;
 std::vector<std::uint32_t> g_hiddenOwn;
 std::uint64_t g_baselineSent = 0, g_baselineSame = 0, g_baselineMoved = 0, g_pickupsSent = 0, g_pickupsGot = 0;
 int           g_hideLogs = 0;
+
+// The object our own character is carrying (holding the grab key), 0 when none. Second
+// Steam test: a carried object that was held still was reported "at rest", so the other
+// PC let go of its copy, which fell, and it jumped back up at the next step.
+std::uint32_t carriedByUs(RE::PlayerCharacter* player) {
+    static const bool handles = [] {
+        const auto lookup = RE::ID::BSPointerHandle::BSPointerHandleManagerInterface::GetSmartPointer;
+        return crash_log::knowsId(lookup.id()) && rtti::inGameImage(lookup.address());
+    }();
+    if (!handles) return 0;
+    RE::ObjectRefHandle held;
+    if (!rtti::copyBytes(reinterpret_cast<const char*>(player) + offsetof(RE::PlayerCharacter, grabbedObject), &held, sizeof(held)))
+        return 0;
+    if (!held) return 0;
+    const auto ref = held.get();
+    return ref ? ref->GetFormID() : 0;
+}
+std::uint32_t g_carried = 0;
+int           g_carryLogs = 0;
 
 std::uint64_t key(PlayerId owner, std::uint32_t ref) { return (static_cast<std::uint64_t>(owner) << 32) | ref; }
 
@@ -232,6 +260,20 @@ std::uint32_t resolve(const ObjectState& o, clock::time_point now) {
             return o.ref;
         }
     }
+    // An item both games made by themselves (a quest puts the same three things next to
+    // the start of every new game): no shared id, but the same record at the same place.
+    if (o.ref >= 0xFF000000u) {
+        for (auto& [ourId, t] : g_objects) {
+            if (ourId < 0xFF000000u || t.base != o.base || t.copyOf != kNoPlayer || t.hostHas || t.ourDrop) continue;
+            const float off = std::fabs(t.pos.x - o.pos.x) + std::fabs(t.pos.y - o.pos.y) + std::fabs(t.pos.z - o.pos.z);
+            if (off > 150.f) continue;
+            t.hostHas = true;
+            g_copyOf[k] = ourId;
+            LOG_I(Sync, "objects: player {}'s {:08X} ({}) lies where our own {:08X} of the same kind lies; taken as the same object",
+                  static_cast<int>(o.owner), o.ref, nameOf(o.base), ourId);
+            return ourId;
+        }
+    }
     if (o.ref < 0xFF000000u || !g_copies) {
         if (g_unknownLogged.size() < 200 && g_unknownLogged.insert(k).second)
             LOG_I(Sync, "objects: player {} moves {:08X} ({}); our game has {} under that id, so it is not shown here{}",
@@ -358,6 +400,18 @@ Report sample(PlayerId we) {
         }
     }
     ++g_reads;
+    // What we carry counts as moving for as long as we hold it, also while we stand still.
+    {
+        const auto carried = carriedByUs(player);
+        if (carried != g_carried && g_carryLogs < 40) {
+            ++g_carryLogs;
+            const auto t = g_objects.find(carried ? carried : g_carried);
+            LOG_I(Sync, "objects: our character {} {:08X} ({}){}", carried ? "picked up and carries" : "let go of",
+                  carried ? carried : g_carried, t != g_objects.end() ? nameOf(t->second.base) : std::string("not a watched object"),
+                  carried && t == g_objects.end() ? "; it is not among the loose objects we watch, so the others don't see it carried" : "");
+        }
+        g_carried = carried;
+    }
     int announced = 0, baselined = 0;
     for (auto it = g_objects.begin(); it != g_objects.end();) {
         const auto id = it->first;
@@ -396,14 +450,16 @@ Report sample(PlayerId we) {
         const float moved = std::sqrt((p.x - t.pos.x) * (p.x - t.pos.x) + (p.y - t.pos.y) * (p.y - t.pos.y) +
                                       (p.z - t.pos.z) * (p.z - t.pos.z));
         const float turned = std::fabs(a.x - t.angle.x) + std::fabs(a.y - t.angle.y) + std::fabs(a.z - t.angle.z);
-        const bool changed = moved > 0.5f || turned > 0.02f;
-        if (changed && dt > 0.001f && dt < 0.5f) t.vel = {(p.x - t.pos.x) / dt, (p.y - t.pos.y) / dt, (p.z - t.pos.z) / dt};
-        else if (!changed) t.vel = {};
+        const bool held = id == g_carried;
+        const bool changed = moved > 0.5f || turned > 0.02f || held;
+        if (moved > 0.5f && dt > 0.001f && dt < 0.5f) t.vel = {(p.x - t.pos.x) / dt, (p.y - t.pos.y) / dt, (p.z - t.pos.z) / dt};
+        else if (moved <= 0.5f) t.vel = {};
         t.pos = p;
         t.angle = a;
         t.readAt = now;
         // Moved by someone else's reports: not ours to report.
-        const bool driven = t.drivenAt != clock::time_point{} && now - t.drivenAt < std::chrono::milliseconds(700);
+        const bool driven = (t.drivenAt != clock::time_point{} && now - t.drivenAt < std::chrono::milliseconds(700)) ||
+                            now < t.quietUntil;
         // The first three seconds everything settles after its area loads: not news.
         if (driven || now - t.firstSeen < std::chrono::seconds(3)) {
             t.moving = false;
@@ -455,6 +511,12 @@ Report sample(PlayerId we) {
             ++g_baselineSent;
             t.baseline = true;
             out.rest.push_back(stateOf(id, t));
+            continue;
+        }
+        // Guest: an object of the world the host hasn't spoken about yet is not ours to move
+        // for everyone (it may lie somewhere else in the host's world).
+        if (!isHost && g_hostWorld && id < 0xFF000000u && !t.hostSaid) {
+            t.moving = false;
             continue;
         }
         if (changed) {
@@ -539,6 +601,7 @@ void apply(const std::vector<ObjectState>& objects, bool rest, PlayerId we) {
         // Two PCs moving the same object: the host's word wins, then the lower player id.
         // Ours stands when we are moving it ourselves and outrank the sender.
         if (t.moving && we < o.owner) continue;
+        if (o.owner == kHostPlayer) t.hostSaid = true;
         // Already there (the usual case when the host tells where things lie): nothing to do.
         if (rest) {
             const auto here = ref->Get3D()->world.translate;
@@ -570,18 +633,29 @@ void apply(const std::vector<ObjectState>& objects, bool rest, PlayerId we) {
             sent = scriptSetAngle(ref, o.angle.x * kDegrees, o.angle.y * kDegrees, o.angle.z * kDegrees) && sent;
             g_calls += 3;
         } else {
-            // The game glides it: fast enough to be there when the next report is due. Not
-            // more often than ten times a second per object.
-            if (now - t.calledAt < std::chrono::milliseconds(95)) continue;
+            // The game glides it. It used to be sent to where the object was when its report
+            // left, at a speed that got it there in a tenth of a second: it arrived, stopped,
+            // and jumped on at the next report (second Steam test: a carried object "glitching
+            // across the screen"). Now it is sent to where the object will be a little later,
+            // at the speed it really has, so one glide runs into the next. A few objects are
+            // steered 16 times a second, many at once 10 times.
+            int steered = 0;
+            for (const auto& [otherId, other] : g_objects)
+                steered += other.drivenAt != clock::time_point{} && now - other.drivenAt < std::chrono::milliseconds(700);
+            if (now - t.calledAt < std::chrono::milliseconds(steered <= 6 ? 58 : 95)) continue;
+            constexpr float kLead = 0.2f;  // seconds ahead
+            const Vec3 aim{o.pos.x + o.vel.x * kLead, o.pos.y + o.vel.y * kLead, o.pos.z + o.vel.z * kLead};
             const auto here = ref->Get3D()->world.translate;
-            const float dist = std::sqrt((o.pos.x - here.x) * (o.pos.x - here.x) + (o.pos.y - here.y) * (o.pos.y - here.y) +
-                                         (o.pos.z - here.z) * (o.pos.z - here.z));
-            const float speed = std::clamp(dist / 0.1f, 50.f, 6000.f);
-            sent = scriptTranslateTo(ref, o.pos.x, o.pos.y, o.pos.z, o.angle.x * kDegrees, o.angle.y * kDegrees,
+            const float dist = std::sqrt((aim.x - here.x) * (aim.x - here.x) + (aim.y - here.y) * (aim.y - here.y) +
+                                         (aim.z - here.z) * (aim.z - here.z));
+            const float speed = std::clamp(dist / kLead, 20.f, 6000.f);
+            sent = scriptTranslateTo(ref, aim.x, aim.y, aim.z, o.angle.x * kDegrees, o.angle.y * kDegrees,
                                      o.angle.z * kDegrees, speed);
             ++g_calls;
         }
         t.calledAt = now;
+        // It settles after being put down (longer on a guest, whose word counts for less).
+        t.quietUntil = now + (rest ? std::chrono::milliseconds(we == kHostPlayer ? 1200 : 3000) : std::chrono::milliseconds(1000));
         if (!sent) ++g_refused;
     }
 }
@@ -644,6 +718,7 @@ void clear() {
     g_wanted.clear();
     g_unknownLogged.clear();
     g_scanAt = {};
+    g_carried = 0;
     std::scoped_lock lock(g_debugMtx);
     g_debug.clear();
 }

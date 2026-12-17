@@ -33,6 +33,9 @@ bool enabled();                     // any thread
 void update(NetId own, const std::vector<npcs::Sample>& samples);
 // Host: `attacker` (a guest's avatar) took `fraction` of this actor's full health.
 void noteHit(std::uint32_t enemyRef, NetId attacker, float fraction);
+// Host: how many enemies the game has attacking this party member right now; -1 when it
+// isn't known (the rules are off, or no look in the last two seconds).
+int enemiesOn(NetId avatar);
 // Session over.
 void clear();
 

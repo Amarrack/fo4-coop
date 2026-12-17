@@ -1,4 +1,5 @@
 #include "puppets.h"
+#include "aggro.h"
 #include "diag.h"
 
 #include <algorithm>
@@ -388,6 +389,8 @@ void Puppets::configure(const Settings& s) {
     syncMods_ = s.syncMods;
     standinCleanup_ = s.standinCleanup;
     standinVulnerable_ = s.standinVulnerable;
+    standinTeammate_ = s.standinTeammate;
+    friendlyFire_ = s.friendlyFire;
     fixSlowRun_ = s.fixSlowRun;
     syncWeapons_ = s.syncWeapons;
     gearSkip_ = s.gearSkip;
@@ -810,6 +813,10 @@ void Puppets::prepare(RE::Actor* actor, Puppet& p) {
     p.vulnerableSet = false;
     fire(actor, "SetGhost", true);
     fire(actor, "IgnoreFriendlyHits", true);
+    // One of the party: a hit from a player doesn't turn it hostile, and the players' allies
+    // (Codsworth, companions, settlers) leave it alone. Second Steam test: the host punched
+    // a guest's stand-in, it turned on the host, Codsworth attacked it, and the guest died.
+    if (standinTeammate_) fire(actor, "SetPlayerTeammate", true, false, false);
     fire(actor, "BlockActivation", true, true);  // no talk, trade, recruit or pickpocket prompt
     // Path mode needs the AI to walk; the stand-in's base has no packages, so it does nothing else.
     // Follow and Path modes need the AI to walk; puppet_ai = 0 only applies to exact placement.
@@ -1556,10 +1563,26 @@ void Puppets::trackDamage(RE::Actor* actor, Puppet& p, NetId id) {
               id, sent ? "call sent" : "call REFUSED", before, full, actor->GetActorValue(*avs->health));
         return;
     }
+    // Our own character attacking (for friendly fire): looked at every tick, a punch is short.
+    const auto now = std::chrono::steady_clock::now();
+    if (auto* player = RE::PlayerCharacter::GetSingleton();
+        player && (static_cast<unsigned>(player->gunState) == 8u || static_cast<unsigned>(player->meleeAttackState) != 0u))
+        ownAttackAt_ = now;
     const float full = actor->GetPermanentActorValue(*avs->health);
     const float drop = full - actor->GetActorValue(*avs->health);
     if (drop < 0.5f) return;
     actor->RestoreActorValue(*avs->health, drop);
+    // Friendly fire off: what the stand-in lost while our own character was attacking and
+    // no enemy was on it came from us, and is not passed on. (With an enemy on it too the
+    // two can't be told apart, and it is passed on.)
+    if (!friendlyFire_ && ownAttackAt_ != std::chrono::steady_clock::time_point{} &&
+        now - ownAttackAt_ < std::chrono::milliseconds(1500) && aggro::enemiesOn(id) == 0) {
+        if (p.hitLogs++ < 40)
+            LOG_I(Sync, "damage: avatar {}'s stand-in lost {:.0f} health to our own character's attack; not passed on "
+                        "(friendly_fire = 0)",
+                  id, drop);
+        return;
+    }
     p.damageTaken += drop;
     if (p.hitLogs++ < 40)
         LOG_D(Sync, "damage: avatar {}'s stand-in lost {:.0f} health in our game; sent to its player ({:.0f} so far)", id,

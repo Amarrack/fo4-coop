@@ -408,6 +408,28 @@ TEST_CASE("animation events reach everyone except their sender, in order") {
     CHECK(isReliable(AnimEvent{1, "x"}));
 }
 
+TEST_CASE("the host's sky and clock reach every guest, also one who joins later") {
+    std::vector<WorldState> aWorld, bWorld;
+    SessionCallbacks aCb, bCb;
+    aCb.onWorld = [&](const WorldState& s) { aWorld.push_back(s); };
+    bCb.onWorld = [&](const WorldState& s) { bWorld.push_back(s); };
+
+    World w;
+    w.addGuest("A", 7, aCb);
+    w.host.sendWorld(WorldState{0x0012A18Eu, 13.5f, 20.f});
+    w.pump();
+    REQUIRE(aWorld.size() == 1);
+    CHECK(aWorld[0] == WorldState{0x0012A18Eu, 13.5f, 20.f});
+
+    w.host.sendWorld(WorldState{0x001CA7E4u, 13.75f, 20.f});
+    w.addGuest("B", 7, bCb);
+    w.pump();
+    REQUIRE(aWorld.size() == 2);
+    REQUIRE(bWorld.size() == 1);
+    CHECK(bWorld[0].weather == 0x001CA7E4u);
+    CHECK(isReliable(WorldState{}));
+}
+
 TEST_CASE("the host's NPCs: announced to guests, also to late joiners, and taken back") {
     std::vector<NpcSpawn> aSpawned, bSpawned;
     std::vector<NetId> aGone;

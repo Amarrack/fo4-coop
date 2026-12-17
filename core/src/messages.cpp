@@ -238,6 +238,12 @@ struct Encoder {
         w.writeU8(m.owner);
         w.writeU32(m.ref);
     }
+    void operator()(const WorldState& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::WorldState));
+        w.writeU32(m.weather);
+        w.writeFloat(m.gameHour);
+        w.writeFloat(m.timeScale);
+    }
     void operator()(const Shots& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::Shots));
         const auto shots = std::min(m.shots.size(), kMaxBatchShots);
@@ -490,6 +496,14 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             ObjectGone m;
             m.owner = r.readU8();
             m.ref = r.readU32();
+            out = m;
+            break;
+        }
+        case MsgType::WorldState: {
+            WorldState m;
+            m.weather = r.readU32();
+            m.gameHour = r.readFloat();
+            m.timeScale = r.readFloat();
             out = m;
             break;
         }
