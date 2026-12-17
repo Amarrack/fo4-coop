@@ -65,6 +65,7 @@ struct SessionCallbacks {
     // Shots other players' games (and, on a guest, the host's NPCs) fired and where they
     // landed; each one is delivered once.
     std::function<void(const std::vector<Shot>&, const std::vector<ShotImpact>&)> onShots;
+    std::function<void(const WorldState&)>               onWorld;      // guest only: the host's sky and clock
     std::function<void(const Reject&)>                   onRejected;   // guest only
     // Diagnostics: what the session decides and why, and every packet (for tracing).
     std::function<void(LogLevel, const std::string&)>    onLog;
@@ -141,6 +142,8 @@ public:
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
     // names a shooter we don't simulate is left out.
     std::size_t sendShots(std::vector<Shot>& shots, const std::vector<ShotImpact>& impacts);
+    // The host's sky and clock, for every guest now and every guest who joins later.
+    void sendWorld(const WorldState& world);
     NetId spawnNpc(std::uint32_t formId);
     // An actor of the host's world that guests should mirror: registers it (once per
     // reference) and tells every guest, and every guest who joins later. Publish its
@@ -227,6 +230,7 @@ private:
     ShotLedger    shotLedger_;
     std::unordered_map<NetId, Appearance> appearance_;
     std::unordered_map<NetId, Equipment> equipment_;
+    std::optional<WorldState> world_;  // the last sky and clock sent, for guests who join later
     std::uint32_t lookRevision_ = 0;
 };
 

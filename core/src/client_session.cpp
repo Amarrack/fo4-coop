@@ -175,6 +175,8 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (registry_.isOwner(ev->actor, id_)) return;  // ours: we already played it
         if (!events_.firstTime(*ev)) return;             // a copy of one we have
         if (cb_.onAnimEvent) cb_.onAnimEvent(*ev);
+    } else if (auto* world = std::get_if<WorldState>(&*msg)) {
+        if (cb_.onWorld) cb_.onWorld(*world);
     } else if (auto* c = std::get_if<Chat>(&*msg)) {
         if (cb_.onChat) cb_.onChat(*c);
     } else if (auto* look = std::get_if<Appearance>(&*msg)) {

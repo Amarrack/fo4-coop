@@ -33,6 +33,9 @@ threat::Director g_director;
 clock::time_point g_lastAt{};
 clock::time_point g_summaryAt{};
 clock::time_point g_ownAttackAt{};
+// Enemies the game has attacking each party member, from the last look, and when that was.
+std::unordered_map<NetId, int> g_enemiesOn;
+clock::time_point g_enemiesOnAt{};
 
 struct Enemy {
     std::string       name;
@@ -158,6 +161,12 @@ void update(NetId own, const std::vector<npcs::Sample>& samples) {
         return ok;
     }();
     if (!handles) return;
+    static const bool hostility = [] {
+        const auto id = RE::ID::Actor::GetHostileToActor;
+        const bool ok = crash_log::knowsId(id.id()) && rtti::inGameImage(id.address());
+        if (!ok) LOG_W(Sync, "aggro: the Address Library has no hostility check (id {}); allies that turn on a player count as enemies", id.id());
+        return ok;
+    }();
     auto* player = RE::PlayerCharacter::GetSingleton();
     if (!player || !player->parentCell) return;
     if (static_cast<unsigned>(player->gunState) == 8u || static_cast<unsigned>(player->meleeAttackState) != 0u)
@@ -178,6 +187,7 @@ void update(NetId own, const std::vector<npcs::Sample>& samples) {
     };
 
     int fighting = 0, sightCalls = 0;
+    std::unordered_map<NetId, int> onNow;  // enemies the game has attacking each of us right now
     std::unordered_map<std::uint32_t, RE::Actor*> actors;
     for (const auto& smp : samples) {
         if (smp.state.flags & ActorFlags::kDead) {
@@ -188,6 +198,18 @@ void update(NetId own, const std::vector<npcs::Sample>& samples) {
         auto* form = RE::TESForm::GetFormByID(smp.refForm);
         auto* actor = form ? form->As<RE::Actor>() : nullptr;
         if (!actor || actor->IsDisabled() || !actor->Get3D() || isDead(actor)) continue;
+
+        // Only someone hostile to the host's character is an enemy. Second Steam test: the
+        // host punched a guest's stand-in, Codsworth went for the stand-in, and the rules
+        // here counted Codsworth as an enemy "in the fight".
+        if (hostility && !actor->GetHostileToActor(player)) {
+            if (const auto was = g_enemies.find(smp.refForm); was != g_enemies.end()) {
+                LOG_D(Sync, "aggro: {:08X} ({}) is not hostile to the host; not an enemy", smp.refForm, was->second.name);
+                g_enemies.erase(was);
+                g_director.forget(smp.refForm);
+            }
+            continue;
+        }
 
         // Who the game has it attacking right now.
         const auto targetPtr = actor->currentCombatTarget.get();
@@ -219,6 +241,7 @@ void update(NetId own, const std::vector<npcs::Sample>& samples) {
         }
         ++fighting;
         actors[smp.refForm] = actor;
+        if (gameTarget != kInvalidNetId) ++onNow[gameTarget];
 
         // Rule 1 and 9: what it lost since the last look, and to whom.
         const float health = smp.state.health;
@@ -304,6 +327,9 @@ void update(NetId own, const std::vector<npcs::Sample>& samples) {
         }
     }
 
+    g_enemiesOn = std::move(onNow);
+    g_enemiesOnAt = now;
+
     if (now - g_summaryAt > std::chrono::seconds(10)) {
         g_summaryAt = now;
         std::vector<std::string> lines;
@@ -326,7 +352,15 @@ void update(NetId own, const std::vector<npcs::Sample>& samples) {
     (void)moved;
 }
 
+int enemiesOn(NetId avatar) {
+    if (g_enemiesOnAt == clock::time_point{} || clock::now() - g_enemiesOnAt > std::chrono::seconds(2)) return -1;
+    const auto it = g_enemiesOn.find(avatar);
+    return it == g_enemiesOn.end() ? 0 : it->second;
+}
+
 void clear() {
+    g_enemiesOn.clear();
+    g_enemiesOnAt = {};
     if (!g_enemies.empty()) LOG_I(Sync, "aggro: session over; {} enemies left to the game", g_enemies.size());
     g_enemies.clear();
     g_sightCache.clear();

@@ -2,6 +2,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
+#include <cstring>
+#include <format>
 #include <cstdlib>
 #include <deque>
 #include <mutex>
@@ -19,7 +22,7 @@ namespace {
 constexpr std::uint32_t kMQ101 = 0x0001ED86;  // War Never Changes (pre-war and Vault 111)
 constexpr std::uint32_t kMQ102 = 0x0001CC2A;  // Out of Time (from waking in the vault)
 
-enum class Step { Off, WaitLooks, WaitSpecial, Running, WaitLoad, Done };
+enum class Step { Off, WaitLooks, WaitSpecial, Running, WaitLoad, WaitMove, WaitBlur, Done };
 
 std::atomic<Step> g_step = Step::Off;
 bool g_enabled = true;
@@ -32,6 +35,7 @@ std::deque<std::string> g_queue;
 std::chrono::steady_clock::time_point g_nextAt{};
 std::chrono::steady_clock::time_point g_arrivedAt{};  // when our character was first seen standing in Sanctuary
 const RE::TESObjectCELL* g_startCell = nullptr;       // the pre-war bathroom the skip starts in
+RE::NiPoint3 g_arrivedPos;                             // where our character stood on arriving
 
 std::string trim(std::string s) {
     const auto a = s.find_first_not_of(" \t");
@@ -90,40 +94,84 @@ void startSkip() {
     g_nextAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(1200);  // let the fade finish
 }
 
-// The last step, once our character stands in Sanctuary. It used to wait for the loading
-// screen to close, but the wait only began on the first frame after the loading screen,
-// so it ran at the next load or never (first Steam test, Dec 16: the friend's character
-// kept the pre-war walk for the whole session, and nothing cleaned up the screen).
-void finish() {
-    g_step = Step::Done;
-    fade(false);
-    logQuest("in Sanctuary", kMQ101);
-    logQuest("in Sanctuary", kMQ102);
-    // The pre-war part of the intro gives the player a casual walk; the stage that takes
-    // it off again was jumped over with the rest. Now, and once more a few seconds later.
-    const bool reset = resetAnimArchetype(RE::PlayerCharacter::GetSingleton());
-    LOG_I(Core, "intro skip: animation set reset to neutral: {}", reset ? "call sent" : "call REFUSED");
-    Puppets::get().resetPlayerAnimSoon();
-    // The same for what the pre-war part does to the screen (blur, depth of field, weather).
-    screen_fx::clearStuck("the end of the intro skip");
-    LOG_I(Core, "intro skip: done");
+// The two state words of our character, for the log: the second test's stuck character
+// read "FFF00100" in the second word where a free one reads "FF100100" (bits 21 to 23).
+std::string stateBits(RE::PlayerCharacter* player) {
+    std::uint32_t raw[2] = {0, 0};
+    std::memcpy(raw, reinterpret_cast<const std::byte*>(static_cast<const RE::ActorState*>(player)) + 8, sizeof(raw));
+    return std::format("{:08X} {:08X}", raw[0], raw[1]);
+}
+
+// After the commands, in steps. History:
+//  - First it waited for the loading screen to close, but the wait only began on the first
+//    frame after that loading screen, so it ran at the next load or never (first Steam
+//    test, Dec 16): no clean-up of the screen, and the pre-war walk stayed.
+//  - Then everything ran two seconds after arriving (fade in, animation set reset, screen
+//    clean-up, end of character-creation mode). On a new character that left it unable to
+//    move for good (second Steam test), while the very same clean-up from the F6 button on
+//    a loaded save was harmless. Which call did it is not known.
+// So now nothing is touched until our character has walked two metres, which proves it is
+// free; then the screen effects are stopped, and only if the blur is still there three
+// seconds later is character-creation mode ended by script. Each step logs the state bits.
+void afterArrival() {
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    auto* ui = RE::UI::GetSingleton();
+    if (!player || !player->parentCell || !player->Get3D()) return;
+    const auto now = std::chrono::steady_clock::now();
+    const auto here = player->GetPosition();
+    if (g_step == Step::WaitLoad) {
+        // Frames only run again once the loading screen is over and the world is there.
+        if (player->parentCell == g_startCell || (ui && ui->GetMenuOpen("LoadingMenu"))) return;
+        if (g_arrivedAt == std::chrono::steady_clock::time_point{}) {
+            g_arrivedAt = now;
+            return;
+        }
+        if (now - g_arrivedAt < std::chrono::seconds(2)) return;
+        g_arrivedAt = now;
+        g_arrivedPos = here;
+        logQuest("in Sanctuary", kMQ101);
+        logQuest("in Sanctuary", kMQ102);
+        LOG_I(Core, "intro skip: arrived; state bits {}. Waiting for our character to walk two metres before anything "
+                    "else is touched",
+              stateBits(player));
+        g_step = Step::WaitMove;
+        return;
+    }
+    if (g_step == Step::WaitMove) {
+        const float moved = std::sqrt((here.x - g_arrivedPos.x) * (here.x - g_arrivedPos.x) +
+                                      (here.y - g_arrivedPos.y) * (here.y - g_arrivedPos.y));
+        const bool walked = moved > 140.f;
+        if (!walked && now - g_arrivedAt < std::chrono::seconds(45)) return;
+        if (walked) {
+            LOG_I(Core, "intro skip: our character walks ({:.1f} m); state bits {}", moved / 70.f, stateBits(player));
+            // The pre-war part of the intro gives the player a casual walk; the stage that
+            // takes it off again was jumped over with the rest. Reset in three seconds.
+            Puppets::get().resetPlayerAnimSoon();
+        } else {
+            LOG_W(Core, "intro skip: our character has NOT moved in 45 s; state bits {}. The animation set is left alone",
+                  stateBits(player));
+        }
+        // What the pre-war part does to the screen (the blur from three metres on).
+        screen_fx::stopEffects("the end of the intro skip");
+        g_nextAt = now + std::chrono::seconds(3);
+        g_step = Step::WaitBlur;
+        return;
+    }
+    if (g_step == Step::WaitBlur) {
+        if (now < g_nextAt) return;
+        const bool blurred = screen_fx::blurStuck();
+        LOG_I(Core, "intro skip: three seconds after the screen effects were stopped the blur is {}; state bits {}",
+              blurred ? "STILL THERE: ending character-creation mode by script too" : "gone", stateBits(player));
+        if (blurred) screen_fx::endCharacterCreation("the blur outlasted the first clean-up");
+        g_step = Step::Done;
+        LOG_I(Core, "intro skip: done");
+    }
 }
 
 // Runs queued commands from the per-frame hook.
 void pump() {
-    if (g_step == Step::WaitLoad) {
-        // Frames only run again once the loading screen is over and the world is there.
-        auto* player = RE::PlayerCharacter::GetSingleton();
-        auto* ui = RE::UI::GetSingleton();
-        if (!player || !player->parentCell || !player->Get3D() || player->parentCell == g_startCell) return;
-        if (ui && ui->GetMenuOpen("LoadingMenu")) return;
-        if (g_arrivedAt == std::chrono::steady_clock::time_point{}) {
-            g_arrivedAt = std::chrono::steady_clock::now();
-            return;
-        }
-        if (std::chrono::steady_clock::now() - g_arrivedAt < std::chrono::seconds(2)) return;
-        g_arrivedAt = {};
-        finish();
+    if (g_step == Step::WaitLoad || g_step == Step::WaitMove || g_step == Step::WaitBlur) {
+        afterArrival();
         return;
     }
     if (g_step != Step::Running) return;

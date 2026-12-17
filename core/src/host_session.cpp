@@ -321,6 +321,9 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
     // How everyone already here looks and what they carry.
     for (const auto& [id, a] : appearance_) sendTo(peer, a);
     for (const auto& [id, e] : equipment_) sendTo(peer, e);
+
+    // The sky and the clock of the host's world.
+    if (world_) sendTo(peer, *world_);
 }
 
 void HostSession::onLeave(ConnId conn) {
@@ -454,6 +457,11 @@ void HostSession::sendObjects(std::vector<ObjectState> objects, bool rest) {
         if (rest) broadcast(ObjectRest{std::move(part)});
         else broadcast(ObjectMoves{std::move(part)});
     }
+}
+
+void HostSession::sendWorld(const WorldState& world) {
+    world_ = world;
+    broadcast(world);
 }
 
 void HostSession::sendObjectGone(std::uint32_t ref, PlayerId owner) {

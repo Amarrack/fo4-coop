@@ -9,6 +9,7 @@
 #include "frame_pace.h"
 #include "intro_skip.h"
 #include "screen_fx.h"
+#include "world_sync.h"
 #include "main_thread.h"
 #include "npcs.h"
 #include "overlay.h"
@@ -88,6 +89,8 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             else wp::plugin::Puppets::get().resetPlayerAnimSoon();  // a new game gets it at the end of the intro skip
             wp::plugin::screen_fx::onGameLoaded(msg->type == F4SE::MessagingInterface::kNewGame);
             wp::plugin::npcs::afterLoad();  // undo what a save kept from an earlier session
+            if (msg->type == F4SE::MessagingInterface::kPostLoadGame)
+                wp::plugin::main_thread::post([] { wp::plugin::world_sync::afterLoad(); });
             // The Co-op window (F6) starts sessions. mode = host/join in the INI still
             // auto-starts one on load, for the test bot.
             wp::plugin::crash_log::install();  // again, in case something replaced it

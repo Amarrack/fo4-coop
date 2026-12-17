@@ -196,6 +196,9 @@ private:
     };
     bool standinCleanup_ = true;
     bool standinVulnerable_ = true;
+    bool standinTeammate_ = true;
+    bool friendlyFire_ = false;
+    std::chrono::steady_clock::time_point ownAttackAt_{};  // host: when our own character last attacked
     std::atomic<bool> measureDamage_{false};
     std::mutex hitMtx_;
     std::vector<PlayerHit> hits_;  // under hitMtx_

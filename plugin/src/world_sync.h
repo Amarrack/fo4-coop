@@ -1,0 +1,36 @@
+#pragma once
+// The host's sky, clock and a stopgap for dying.
+//
+// Weather and time of day (second Steam test, Dec 16: a storm on one screen, sun on the
+// other). The host's game decides both:
+//  - Every five seconds the host sends the weather record now showing, its hour of the day
+//    and its time scale (a WorldState message; a guest who joins later gets the last one).
+//  - A guest whose own game shows another weather switches to the host's: at once the
+//    first time, with the game's normal transition after that (console fw / sw). Its
+//    clock is set when it is more than two game minutes off.
+//  - When the session ends the guest's weather is given back to its own game.
+// INI: sync_weather, sync_time.
+//
+// Dying (player_essential). A player who dies is sent to their last save by the game, and
+// with no save, to the main menu: the session is over for them. Until the downed / revive
+// rules of the design are built, a player in a session can't die: at no health the
+// character goes down and gets up again (the game's own "essential" rule).
+//
+// Game thread unless it says otherwise.
+#include <string>
+#include <vector>
+
+#include "settings.h"
+#include "wp/messages.h"
+
+namespace wp::plugin::world_sync {
+
+void configure(const Settings& s);   // any thread
+bool enabled();                      // any thread: weather or time is synced
+WorldState sample();                 // host: what our sky and clock are now
+void apply(const WorldState& host);  // guest: what the host's are
+void sessionStarted(bool host);      // we host with a guest, or are in a host's session
+void sessionEnded();
+void afterLoad();                    // a save was loaded outside a session
+
+}  // namespace wp::plugin::world_sync

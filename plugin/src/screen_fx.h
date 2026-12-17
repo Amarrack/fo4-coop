@@ -18,6 +18,7 @@
 //
 // Every game function used here is asked about in the Address Library first, and every
 // read of game memory is guarded.
+#include <cstdint>
 #include <string>
 
 #include "settings.h"
@@ -29,5 +30,10 @@ void onGameLoaded(bool newGame);            // any thread: a save was loaded or 
 void clearStuck(const char* why);           // game thread
 void requestClear(const char* why);         // any thread (the F6 button)
 std::string stateLine();                    // game thread: what the screen is doing right now
+std::uint32_t currentWeather();             // game thread: the weather record now showing, 0 = unknown
+bool blurStuck();                           // game thread: an effect blurs everything from close up
+// The two halves of the clean-up, for the intro skip (see intro_skip.cpp).
+void stopEffects(const char* why);          // game thread: screen effect records, aiming blur, forced weather
+void endCharacterCreation(const char* why); // game thread: the script calls that end character-creation mode
 
 }  // namespace wp::plugin::screen_fx

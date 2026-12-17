@@ -153,6 +153,11 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "aggro_stealth") s.aggroStealth = std::stof(val);
         else if (key == "aggro_helpers") s.aggroHelpers = std::stof(val);
         else if (key == "standin_vulnerable") s.standinVulnerable = toBool(val);
+        else if (key == "standin_teammate") s.standinTeammate = toBool(val);
+        else if (key == "friendly_fire") s.friendlyFire = toBool(val);
+        else if (key == "player_essential") s.playerEssential = toBool(val);
+        else if (key == "sync_weather") s.syncWeather = toBool(val);
+        else if (key == "sync_time") s.syncTime = toBool(val);
         else if (key == "player_damage") s.playerDamage = toBool(val);
         else if (key == "sync_weapons") s.syncWeapons = toBool(val);
         else if (key == "gear_limit") s.gearLimit = std::stoi(val);

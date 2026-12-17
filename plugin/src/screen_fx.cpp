@@ -129,7 +129,25 @@ std::string stateLine() {
     return out;
 }
 
+std::uint32_t currentWeather() { return readWeather().current; }
+
+// Second Steam test: the stuck blur read "strength 0.90, from 190, over 310" among the
+// effects on top, with the area itself at "0.50, from 1000 or more". An effect that blurs
+// from closer than about seven metres at more than the area's strength is one.
+bool blurStuck() {
+    const auto s = readScreen();
+    if (!s.known) return false;
+    const auto& fx = s.now.modData.depthOfField;
+    const auto& area = s.now.baseData.dofData;
+    return fx.strength > area.strength + 0.15f && fx.distance < 500.f;
+}
+
 void clearStuck(const char* why) {
+    stopEffects(why);
+    endCharacterCreation(why);
+}
+
+void stopEffects(const char* why) {
     report(std::format("before the clean-up ({})", why).c_str());
 
     // 1. Every screen effect record of the game is stopped. Stopping one that isn't running
@@ -168,21 +186,31 @@ void clearStuck(const char* why) {
         }
     }
 
-    // 3. Script side: a weather forced by the intro, and the character-creation mode.
+    // 3. A weather forced by the intro.
+    bool scripts = false;
+    if (auto v = vm()) {
+        v->DispatchStaticCall("Weather", "ReleaseOverride", RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>{});
+        scripts = true;
+    }
+    LOG_I(Core, "screen clean-up ({}): {} of {} screen effect records stopped{}; aiming depth of field: {}; forced weather "
+                "released by script: {}",
+          why, stopped, records, canStop ? "" : " (the Address Library has no stop function)", aim,
+          scripts ? "call sent" : "NO script engine");
+    // What it looks like afterwards is written two seconds later: effects fade out.
+    g_reportAt = clock::now() + std::chrono::seconds(2);
+    g_reportDue = true;
+}
+
+void endCharacterCreation(const char* why) {
     bool scripts = false;
     if (auto v = vm()) {
         const RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> none{};
-        v->DispatchStaticCall("Weather", "ReleaseOverride", none);
         v->DispatchStaticCall("Game", "SetInChargen", none, false, false, false);
         v->DispatchStaticCall("Game", "SetCharGenHUDMode", none, 0);
         v->DispatchStaticCall("Game", "PrecacheCharGenClear", none);
         scripts = true;
     }
-    LOG_I(Core, "screen clean-up ({}): {} of {} screen effect records stopped{}; aiming depth of field: {}; forced weather "
-                "released and character-creation mode ended by script: {}",
-          why, stopped, records, canStop ? "" : " (the Address Library has no stop function)", aim,
-          scripts ? "calls sent" : "NO script engine");
-    // What it looks like afterwards is written two seconds later: effects fade out.
+    LOG_I(Core, "screen clean-up ({}): character-creation mode ended by script: {}", why, scripts ? "calls sent" : "NO script engine");
     g_reportAt = clock::now() + std::chrono::seconds(2);
     g_reportDue = true;
 }
@@ -198,8 +226,8 @@ void onGameLoaded(bool newGame) {
 
 void install(const Settings& s) {
     g_fixOnLoad = s.fixBlur;
-    LOG_I(Core, "screen: fix_blur {} (clean-up at the end of the intro skip, and after a load when a weather is still "
-                "forced on a character whose intro is over)",
+    LOG_I(Core, "screen: fix_blur {} (clean-up at the end of the intro skip, and after a load when an effect still "
+                "blurs everything from close up on a character whose intro is over)",
           s.fixBlur);
     main_thread::everyFrame([] {
         const auto now = clock::now();
@@ -219,9 +247,8 @@ void install(const Settings& s) {
         // A save from before this fix: the intro is over and a weather is still forced.
         if (!g_autoTried && g_fixOnLoad) {
             g_autoTried = true;
-            const auto w = readWeather();
-            if (w.known && w.forced && introStage() >= 1000)
-                clearStuck("a weather is still forced after the intro; this save was made with the old intro skip");
+            if (blurStuck() && introStage() >= 1000)
+                clearStuck("an effect blurs everything from close up after the intro; this save is from an older intro skip");
         }
     });
 }

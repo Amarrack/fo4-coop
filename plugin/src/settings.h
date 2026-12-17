@@ -136,6 +136,11 @@ struct Settings {
     // Damage to players, worked out where the attacker is simulated.
     bool                     standinVulnerable = true;  // host: stand-ins can be hit; what they lose goes to their player
     bool                     playerDamage = true;       // we take the damage the host worked out for us
+    bool                     standinTeammate = true;    // stand-ins count as the players' teammates (allies leave them alone)
+    bool                     friendlyFire = false;      // a player's own attacks hurt other players
+    bool                     playerEssential = true;    // in a session our character goes down and gets up instead of dying
+    bool                     syncWeather = true;        // guests show the host's weather
+    bool                     syncTime = true;           // guests run on the host's clock
     bool                     syncWeapons = true;  // weapons too (armor and clothes only when off)
     // For narrowing down a gear crash: form ids never to put on a stand-in, and
     // how many items to put on at most (0 = no limit).
