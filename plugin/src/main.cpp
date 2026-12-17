@@ -9,9 +9,11 @@
 #include "frame_pace.h"
 #include "intro_skip.h"
 #include "main_thread.h"
+#include "npcs.h"
 #include "overlay.h"
 #include "puppets.h"
 #include "settings.h"
+#include "shots.h"
 #include "steam_net.h"
 #include "steam_probe.h"
 
@@ -74,12 +76,15 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             if (settings.overlay) wp::plugin::overlay::install(settings.menuKey);
             wp::plugin::frame_pace::configure(settings);
             wp::plugin::main_thread::everyFrame([] { wp::plugin::frame_pace::onFrame(); });
+            wp::plugin::shots::install(settings);
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::shots::onFrame(); });
             break;
         }
         case F4SE::MessagingInterface::kPostLoadGame:
         case F4SE::MessagingInterface::kNewGame: {
             if (msg->type == F4SE::MessagingInterface::kNewGame) wp::plugin::intro_skip::onNewGame();
             else wp::plugin::Puppets::get().resetPlayerAnimSoon();  // a new game gets it at the end of the intro skip
+            wp::plugin::npcs::afterLoad();  // undo what a save kept from an earlier session
             // The Co-op window (F6) starts sessions. mode = host/join in the INI still
             // auto-starts one on load, for the test bot.
             wp::plugin::crash_log::install();  // again, in case something replaced it

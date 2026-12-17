@@ -1,0 +1,87 @@
+#pragma once
+// NPCs and creatures of the host's world ("host-owned NPC sync", design doc Phase 1).
+//
+// The rule from the design: every actor has one owner, the owner simulates it, everyone
+// else plays it back. The host owns the world's actors. So:
+//
+//  - The host reads the actors its game is really simulating around it (every actor
+//    whose animation runs, see anim_drive::liveActors) a few times a second: position,
+//    heading, speed, the animation values its graph is fed, weapon out, sneaking, health,
+//    dead. Each goes out as a snapshot, and every animation event the host's game sends
+//    it (move start, attack, draw ...) goes out as an event.
+//  - A guest finds its own copy of the same actor (same reference id: same load order,
+//    same save), puts it exactly where the host has it every frame, feeds its animation
+//    the host's values, replays the host's events on it, and refuses the events its own
+//    game sends it, so its own AI can't act the body.
+//
+// Actors that exist in the save under the same id on both PCs are matched by that id.
+// Actors the host's game creates while playing (ids FFxxxxxx) differ per PC: the host
+// sends the record each was made from, a guest places a copy from it, and hides the
+// actors only its own game created. Health and deaths follow the host; a guest's own
+// hits are sent to the host and applied there. Who enemies attack is aggro.h.
+//
+// All functions are for the game thread unless they say otherwise.
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "settings.h"
+#include "wp/types.h"
+
+namespace wp::plugin::npcs {
+
+struct Sample {
+    std::uint32_t refForm = 0;
+    std::uint32_t baseForm = 0;
+    ActorState    state;   // id is filled in by the session
+};
+
+struct View {
+    NetId         id = kInvalidNetId;
+    std::uint32_t refForm = 0;
+    std::uint32_t baseForm = 0;
+    ActorState    state;
+};
+
+void configure(const Settings& s);
+bool enabled();   // any thread
+int  every();     // any thread: ticks between two reads on the host
+
+// Host: the actors to send this time, nearest first, at most npc_max.
+std::vector<Sample> sampleHost(Tick tick);
+// Host: nothing is being sent anymore (session over).
+void stopHost();
+
+// Guest: what the host says about its actors right now. Actors missing from `views`
+// are given back to our own game.
+void apply(const std::vector<View>& views);
+// Guest, every rendered frame: exact placement between two network samples.
+void frame();
+// Guest: an animation event the host's game sent this actor.
+void playEvent(NetId id, const std::string& name);
+// Guest: gives every actor back to our own game (session over).
+void clear();
+// A game was just loaded (any thread): a save made during a session keeps the copies we
+// placed and the actors we hid; they are undone a few seconds from now (INI npc_cleanup).
+void afterLoad();
+
+// Damage. The host's game owns every actor's health. A guest shows the host's health on
+// its copies; when one of them loses health in the guest's own game while the guest's
+// player is attacking, that loss is the guest's hit: it is queued here (as a fraction of
+// the actor's full health, since a leveled actor can have different numbers per PC), sent
+// to the host, and applied there. Deaths come back from the host like any other state.
+struct Hit {
+    NetId target = kInvalidNetId;
+    float fraction = 0.f;
+};
+std::vector<Hit> takeHits();  // any thread
+// Host: a guest's hit on one of our actors.
+void applyHit(std::uint32_t refForm, float fraction, NetId attacker);
+// A guest: the host's world hit our character's stand-in there for `points` of health
+// (see Puppets::measureDamage); our own character takes it (INI player_damage).
+void hurtPlayer(float points);
+
+// Lines for the F6 Debug tab and the debug summary. Any thread.
+std::vector<std::string> debugLines();
+
+}  // namespace wp::plugin::npcs

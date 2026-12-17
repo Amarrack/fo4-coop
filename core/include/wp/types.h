@@ -51,6 +51,7 @@ inline constexpr std::uint8_t kPowerArmor   = 1 << 2;
 inline constexpr std::uint8_t kTeleported   = 1 << 3;  // don't blend from the previous position
 inline constexpr std::uint8_t kInMenu       = 1 << 4;
 inline constexpr std::uint8_t kDowned       = 1 << 5;
+inline constexpr std::uint8_t kDead         = 1 << 6;  // NPCs: dead on its owner's machine
 }  // namespace ActorFlags
 
 }  // namespace wp

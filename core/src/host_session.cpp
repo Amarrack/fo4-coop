@@ -270,6 +270,10 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
                                     static_cast<int>(slot), peer.avatar, players().size()));
     if (cb_.onPlayerJoined) cb_.onPlayerJoined({slot, peer.name}, peer.avatar);
 
+    // The actors of the host's world that are being mirrored right now.
+    for (const auto& e : registry_.list(EntityKind::Npc))
+        if (e.owner == kHostPlayer && e.formId) sendTo(peer, NpcSpawn{e.id, e.formId, e.baseForm});
+
     // How everyone already here looks and what they carry.
     for (const auto& [id, a] : appearance_) sendTo(peer, a);
     for (const auto& [id, e] : equipment_) sendTo(peer, e);
@@ -316,6 +320,21 @@ void HostSession::publish(const ActorState& s) {
 NetId HostSession::spawnNpc(std::uint32_t formId) {
     if (auto existing = registry_.findByForm(formId)) return *existing;
     return registry_.create(EntityKind::Npc, kHostPlayer, formId);
+}
+
+NetId HostSession::trackNpc(std::uint32_t refForm, std::uint32_t baseForm) {
+    if (auto existing = registry_.findByForm(refForm)) return *existing;
+    const NetId id = registry_.create(EntityKind::Npc, kHostPlayer, refForm, baseForm);
+    broadcast(NpcSpawn{id, refForm, baseForm});
+    return id;
+}
+
+bool HostSession::untrackNpc(NetId id) {
+    const auto* e = registry_.find(id);
+    if (!e || e->kind != EntityKind::Npc || e->owner != kHostPlayer) return false;
+    registry_.remove(id);
+    broadcast(NpcGone{id});
+    return true;
 }
 
 bool HostSession::transferOwnership(NetId id, PlayerId to) {

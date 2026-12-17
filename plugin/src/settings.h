@@ -83,6 +83,37 @@ struct Settings {
     bool                     standinCleanup = true;  // remove stand-ins a save kept from an earlier session
     std::string              physicsStep = "auto";   // auto | off: physics step follows the frame time above 60 FPS
     bool                     requireHighFpsFix = true;  // no hosting or joining without High FPS Physics Fix
+    // NPCs of the host's world (npcs.h): sent by the host, followed by each guest's copies.
+    bool                     syncNpcs = true;
+    float                    npcRangeMeters = 45.f;  // around the host's character
+    int                      npcMax = 24;            // nearest first
+    int                      npcEvery = 2;           // ticks between two reads on the host (2 = 15 a second)
+    bool                     npcPlace = true;        // guest: 0 = only watch and log the difference
+    std::string              npcHold = "events";     // guest: events = its own game's animation events are refused | none
+    bool                     npcEvents = true;       // guest: the host's animation events are replayed
+    bool                     npcHealth = true;       // guest: its copies show the host's health
+    bool                     npcDeaths = true;       // guest: an actor dead on the host dies here too
+    bool                     npcDamage = true;       // guest: its own hits are sent to the host and applied there
+    bool                     npcSpawned = true;      // actors the host's game created while playing are sent, guests place copies
+    bool                     npcSuppressLocal = true;  // guest: actors only its own game created are hidden for the session
+    bool                     npcRestrain = false;    // guest: its copies are also restrained by script (Actor.SetRestrained)
+    bool                     shotProbe = true;       // log every projectile the game launches and every impact (shots.h)
+    bool                     npcCleanup = true;      // after a load: undo what a save kept from a session (copies, hidden actors)
+    // Who enemies attack (host): see wp/threat.h. Percentages and seconds as in the INI.
+    bool                     aggroRules = true;      // the host works out each enemy's target by the threat rules
+    bool                     aggroOrder = true;      // ... and tells the enemy (0 = work out and log only)
+    bool                     aggroSight = true;      // line of sight is asked from the game (0 = everyone counts as seen)
+    float                    aggroStick = 30.f;      // % more threat needed to switch
+    float                    aggroSpread = 60.f;     // % of the enemies that may go for one player
+    float                    aggroRange = 50.f;      // m: beyond it a player is dropped
+    float                    aggroLostSight = 3.f;   // s out of sight before a player is lost
+    float                    aggroTauntHit = 25.f;   // % of an enemy's full health in one hit = taunt
+    float                    aggroTauntTime = 4.f;   // s a taunt holds
+    float                    aggroStealth = 25.f;    // % of the usual threat a sneaking player builds
+    float                    aggroHelpers = 50.f;    // % of a companion's or turret's damage counted for its player
+    // Damage to players, worked out where the attacker is simulated.
+    bool                     standinVulnerable = true;  // host: stand-ins can be hit; what they lose goes to their player
+    bool                     playerDamage = true;       // we take the damage the host worked out for us
     bool                     syncWeapons = true;  // weapons too (armor and clothes only when off)
     // For narrowing down a gear crash: form ids never to put on a stand-in, and
     // how many items to put on at most (0 = no limit).

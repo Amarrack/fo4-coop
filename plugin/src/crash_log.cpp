@@ -187,6 +187,13 @@ LONG WINAPI onCrash(EXCEPTION_POINTERS* info) {
 
 }  // namespace
 
+bool knowsId(std::uint64_t id) {
+    loadIds();
+    for (const auto& m : g_ids)
+        if (m.id == id) return m.offset != 0;
+    return false;
+}
+
 void setDumpMode(const std::string& mode) { g_dumpMode = mode; }
 
 void install() {

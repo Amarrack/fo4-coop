@@ -7,8 +7,12 @@
 #include <cstdio>
 #include <cstring>
 #include <format>
+#include <chrono>
+#include <deque>
 #include <mutex>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include "anim_spy.h"
@@ -26,7 +30,7 @@ using GraphMgr = RE::BSTSmartPointer<RE::BSAnimationGraphManager>;
 constexpr std::size_t kNotify = 0x01;      // NotifyAnimationGraphImpl
 constexpr std::size_t kPreUpdate = 0x16;   // PreUpdateAnimationGraphManager
 constexpr std::size_t kPostUpdate = 0x17;  // PostUpdateAnimationGraphManager
-constexpr std::size_t kSlots = 8;
+constexpr std::size_t kSlots = 40;    // stand-ins plus a guest's copies of the host's NPCs
 
 struct Values {
     std::array<float, kMaxAnimFloats> floats{};
@@ -60,6 +64,7 @@ struct Slot {
     std::atomic<int>           wantDrawn{-1};    // its player's weapon: -1 unknown, 0 away, 1 out
     std::atomic<bool>          wantSprint{false};
     std::atomic<int>           wantSneak{-1};    // -1 unknown, 0 standing, 1 sneaking
+    std::atomic<bool>          mirror{false};    // a guest's copy of a host NPC: its own game's events are refused
     std::atomic<std::uint64_t> blockedDraws{0}, blockedEvents{0};
     std::atomic<std::uint64_t> preUpdates{0};
     std::atomic<float>         wrote{0}, readBack{0};
@@ -92,9 +97,44 @@ std::atomic<notify_t> g_origNotify{nullptr};
 
 std::atomic<bool> g_guard{true};
 
+// The host's NPCs (see the header). Any thread.
+std::mutex g_liveMtx;
+std::unordered_map<std::uint32_t, std::uint32_t> g_live;    // reference id -> last update, ms (under g_liveMtx)
+std::unordered_set<std::uint32_t>                g_tapped;  // under g_liveMtx
+std::deque<std::pair<std::uint32_t, std::string>> g_tappedEvents;  // under g_liveMtx
+std::atomic<bool>          g_anyTapped{false};
+std::atomic<std::uint64_t> g_tapDropped{0};
+
+std::uint32_t nowMs() {
+    using namespace std::chrono;
+    return static_cast<std::uint32_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+}
+
+void noteLive(const Holder* self) {
+    const auto id = static_cast<const RE::Actor*>(self)->GetFormID();
+    if (!id) return;
+    const auto now = nowMs();
+    std::scoped_lock lock(g_liveMtx);
+    if (g_live.size() < 512 || g_live.count(id)) g_live[id] = now;
+}
+
+void tap(const Holder* self, const RE::BSFixedString& event) {
+    if (!g_anyTapped.load(std::memory_order_relaxed)) return;
+    const auto id = static_cast<const RE::Actor*>(self)->GetFormID();
+    std::scoped_lock lock(g_liveMtx);
+    if (!g_tapped.count(id)) return;
+    if (g_tappedEvents.size() >= 512) {  // nobody is taking them: don't grow
+        g_tapDropped.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    g_tappedEvents.emplace_back(id, event.c_str());
+}
+
 // True for an event the game itself sends a stand-in against what its player is doing.
 bool overruled(const Slot& slot, const char* event) {
-    if (!event || !g_guard.load(std::memory_order_relaxed) || anim_spy::currentOrigin()) return false;
+    if (!event || anim_spy::currentOrigin()) return false;
+    if (slot.mirror.load(std::memory_order_relaxed)) return true;
+    if (!g_guard.load(std::memory_order_relaxed)) return false;
     if (slot.wantDrawn.load(std::memory_order_relaxed) == 1 &&
         (_stricmp(event, "Unequip") == 0 || _stricmp(event, "weapUnequip") == 0 || _stricmp(event, "weaponSheathe") == 0))
         return true;
@@ -108,6 +148,13 @@ bool overruled(const Slot& slot, const char* event) {
 bool notifyThunk(Holder* self, const RE::BSFixedString& event) {
     Slot* slot = find(self);
     if (slot && overruled(*slot, event.c_str())) {
+        if (slot->mirror.load(std::memory_order_relaxed)) {
+            if (slot->blockedEvents.fetch_add(1, std::memory_order_relaxed) < 8)
+                LOG_D(Sync, "npc {:08X}: refused our own game's '{}' (the host runs this actor); {}",
+                      static_cast<const RE::Actor*>(self)->GetFormID(), event.c_str(),
+                      anim_spy::actorState(static_cast<const RE::Actor*>(self)));
+            return false;
+        }
         if (slot->blockedEvents.fetch_add(1, std::memory_order_relaxed) < 12)
             LOG_I(Anim, "stand-in {:08X}: refused the game's own '{}' (its player has the weapon {}, sprinting {}); {}",
                   static_cast<const RE::Actor*>(self)->GetFormID(), event.c_str(),
@@ -118,6 +165,7 @@ bool notifyThunk(Holder* self, const RE::BSFixedString& event) {
     const auto orig = g_origNotify.load();
     const bool taken = orig ? orig(self, event) : false;
     anim_spy::onActorEvent(self, event, taken, slot != nullptr);
+    if (taken && !slot) tap(self, event);
     return taken;
 }
 
@@ -273,6 +321,7 @@ void postThunk(const Holder* self, const GraphMgr& mgr) {
     anim_spy::sample(self, slot != nullptr);
     if (!slot) {
         noteStray(self);
+        noteLive(self);
         return;
     }
     const auto update = slot->postUpdates.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -703,6 +752,7 @@ void drive(RE::Actor* actor, const ActorState& s) {
                 candidate.wantDrawn = -1;
                 candidate.wantSprint = false;
                 candidate.wantSneak = -1;
+                candidate.mirror = false;
                 candidate.blockedDraws = 0;
                 candidate.blockedEvents = 0;
                 candidate.preUpdates = 0;
@@ -722,7 +772,7 @@ void drive(RE::Actor* actor, const ActorState& s) {
                 break;
             }
         if (!slot) return;  // more stand-ins than slots: the rest keep the old path
-        LOG_I(Anim, "animation drive on for stand-in {:08X}", actor->GetFormID());
+        LOG_I(Anim, "animation drive on for {:08X}", actor->GetFormID());
         hookDraw(actor);
     }
     std::scoped_lock lock(g_mtx);
@@ -789,6 +839,39 @@ bool hookEarly() {
     return hookTable(vtbl, "Actor (hooked at load, to find left-over stand-ins)");
 }
 
+std::vector<std::uint32_t> liveActors(std::uint32_t maxAgeMs) {
+    const auto now = nowMs();
+    std::vector<std::uint32_t> out;
+    std::scoped_lock lock(g_liveMtx);
+    for (auto it = g_live.begin(); it != g_live.end();) {
+        const auto age = now - it->second;
+        if (age <= maxAgeMs) out.push_back(it->first);
+        it = age > 10000 ? g_live.erase(it) : std::next(it);
+    }
+    return out;
+}
+
+void setTapped(const std::vector<std::uint32_t>& refIds) {
+    std::scoped_lock lock(g_liveMtx);
+    g_tapped.clear();
+    g_tapped.insert(refIds.begin(), refIds.end());
+    if (g_tapped.empty()) g_tappedEvents.clear();
+    g_anyTapped.store(!g_tapped.empty(), std::memory_order_relaxed);
+}
+
+std::vector<std::pair<std::uint32_t, std::string>> takeTapped() {
+    std::vector<std::pair<std::uint32_t, std::string>> out;
+    std::scoped_lock lock(g_liveMtx);
+    out.assign(g_tappedEvents.begin(), g_tappedEvents.end());
+    g_tappedEvents.clear();
+    return out;
+}
+
+void setMirror(RE::Actor* actor, bool on) {
+    if (!actor) return;
+    if (Slot* slot = find(static_cast<const Holder*>(actor))) slot->mirror.store(on, std::memory_order_relaxed);
+}
+
 void configureGuard(bool on) { g_guard = on; }
 
 void setWants(RE::Actor* actor, bool weaponDrawn, bool sprinting, bool sneaking) {
@@ -811,6 +894,7 @@ void release(RE::Actor* actor) {
     const Holder* holder = static_cast<const Holder*>(actor);
     std::scoped_lock lock(g_mtx);
     if (Slot* slot = find(holder)) {
+        slot->mirror.store(false, std::memory_order_relaxed);
         slot->instanceCount.store(0, std::memory_order_release);
         slot->holder.store(nullptr, std::memory_order_release);
         slot->actor.store(nullptr, std::memory_order_release);

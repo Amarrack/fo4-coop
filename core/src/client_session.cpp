@@ -136,6 +136,15 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         log(LogLevel::Info, std::format("guest: {} now simulated by player {}{}", o->id, static_cast<int>(o->owner),
                                         o->owner == id_ ? " (us)" : ""));
         if (cb_.onOwnershipChange) cb_.onOwnershipChange(o->id, o->owner);
+    } else if (auto* n = std::get_if<NpcSpawn>(&*msg)) {
+        // A snapshot may have arrived first (other channel) and made a nameless entry.
+        registry_.remove(n->id);
+        registry_.insert({n->id, EntityKind::Npc, kHostPlayer, n->refForm, n->baseForm});
+        if (cb_.onNpcSpawn) cb_.onNpcSpawn(*n);
+    } else if (auto* g = std::get_if<NpcGone>(&*msg)) {
+        registry_.remove(g->id);
+        remote_.erase(g->id);
+        if (cb_.onNpcGone) cb_.onNpcGone(g->id);
     } else if (auto* res = std::get_if<InteractResult>(&*msg)) {
         log(LogLevel::Debug, std::format("guest: action {} on {:08X} by player {} (request {}): {}",
                                          static_cast<int>(res->action), res->refForm, static_cast<int>(res->by),

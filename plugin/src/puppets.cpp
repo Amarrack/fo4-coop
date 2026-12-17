@@ -9,6 +9,7 @@
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #include "actions.h"
 #include "anim_drive.h"
@@ -386,6 +387,7 @@ void Puppets::configure(const Settings& s) {
     syncGear_ = s.syncGear;
     syncMods_ = s.syncMods;
     standinCleanup_ = s.standinCleanup;
+    standinVulnerable_ = s.standinVulnerable;
     fixSlowRun_ = s.fixSlowRun;
     syncWeapons_ = s.syncWeapons;
     gearSkip_ = s.gearSkip;
@@ -805,6 +807,7 @@ void Puppets::onSpawned(NetId id, std::uint32_t generation, RE::TESObjectREFR* r
 // A stand-in is someone else's character: it can't be shot (friendly fire comes with
 // combat sync), can't be talked to or used, and only does what its player does.
 void Puppets::prepare(RE::Actor* actor, Puppet& p) {
+    p.vulnerableSet = false;
     fire(actor, "SetGhost", true);
     fire(actor, "IgnoreFriendlyHits", true);
     fire(actor, "BlockActivation", true, true);  // no talk, trade, recruit or pickpocket prompt
@@ -894,6 +897,7 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
         trackDrift(actor, p, s);
         move(actor, p, s);
         animate(actor, p, s);
+        if (standinVulnerable_ && measureDamage_.load(std::memory_order_relaxed)) trackDamage(actor, p, s.id);
         // Gear goes on only once the body has loaded and settled for two seconds: equipping
         // onto a stand-in whose 3D is still being built is the prime suspect in the gear crash.
         if (actor->Get3D()) ++p.readyTicks;
@@ -1532,6 +1536,136 @@ std::vector<std::string> Puppets::debugLines() const {
 bool resetAnimArchetype(RE::Actor* actor) {
     if (!actor) return false;
     return fire(actor, "ChangeAnimArchetype", static_cast<RE::BGSKeyword*>(nullptr));
+}
+
+// The host's world can hurt another player only through that player's stand-in here.
+// The stand-in takes the hit with the gear its player wears; what it lost is the damage,
+// sent to its player's own game, and the stand-in is topped up again.
+void Puppets::trackDamage(RE::Actor* actor, Puppet& p, NetId id) {
+    auto* avs = RE::ActorValue::GetSingleton();
+    if (!avs || !avs->health) return;
+    if (!p.vulnerableSet) {
+        if (p.readyTicks < kTickRate) return;  // a second after its body loaded
+        p.vulnerableSet = true;
+        const float before = actor->GetPermanentActorValue(*avs->health);
+        actor->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kPermanent, *avs->health, 100000.f);
+        const float full = actor->GetPermanentActorValue(*avs->health);
+        actor->RestoreActorValue(*avs->health, 200000.f);
+        const bool sent = fire(actor, "SetGhost", false);
+        LOG_I(Sync, "damage: avatar {}'s stand-in can be hit now (ghost off: {}); health pool {:.0f} -> {:.0f}, at {:.0f}",
+              id, sent ? "call sent" : "call REFUSED", before, full, actor->GetActorValue(*avs->health));
+        return;
+    }
+    const float full = actor->GetPermanentActorValue(*avs->health);
+    const float drop = full - actor->GetActorValue(*avs->health);
+    if (drop < 0.5f) return;
+    actor->RestoreActorValue(*avs->health, drop);
+    p.damageTaken += drop;
+    if (p.hitLogs++ < 40)
+        LOG_D(Sync, "damage: avatar {}'s stand-in lost {:.0f} health in our game; sent to its player ({:.0f} so far)", id,
+              drop, p.damageTaken);
+    std::scoped_lock lock(hitMtx_);
+    if (hits_.size() < 256) hits_.push_back({id, drop});
+}
+
+std::vector<Puppets::PlayerHit> Puppets::takeHits() {
+    std::scoped_lock lock(hitMtx_);
+    return std::exchange(hits_, {});
+}
+
+std::vector<Puppets::StandIn> Puppets::standIns() {
+    std::vector<StandIn> out;
+    for (auto& [id, p] : puppets_) {
+        if (p.pending || !p.haveFrameTarget) continue;
+        auto ref = p.handle.get();
+        auto* actor = ref ? ref->As<RE::Actor>() : nullptr;
+        if (actor && !actor->IsDisabled() && actor->Get3D()) out.push_back({id, actor, p.frameTarget});
+    }
+    return out;
+}
+
+namespace {
+// Hands the reference a script call returned (PlaceActorAtMe) to the game thread, by id.
+class PlacedCallback final : public RE::BSScript::IStackCallbackFunctor {
+public:
+    explicit PlacedCallback(std::function<void(std::uint32_t)> done) : done_(std::move(done)) {}
+
+    void operator()(RE::BSScript::Variable result) override {
+        std::uint32_t id = 0;
+        auto v = vm();
+        if (result.is<RE::BSScript::Object>() && v) {
+            if (auto obj = RE::BSScript::get<RE::BSScript::Object>(result)) {
+                const auto& handles = v->GetObjectHandlePolicy();
+                const auto handle = obj->GetHandle();
+                std::uint32_t type = 0;
+                if (handles.GetHandleType(handle, type))
+                    if (auto* ref = static_cast<RE::TESObjectREFR*>(handles.GetObjectForHandle(type, handle)))
+                        id = ref->GetFormID();
+            }
+        }
+        main_thread::post([done = done_, id] { done(id); });
+    }
+    void CallQueued() override {}
+    void CallCanceled() override {
+        main_thread::post([done = done_] { done(0); });
+    }
+    void StartMultiDispatch() override {}
+    void EndMultiDispatch() override {}
+
+private:
+    std::function<void(std::uint32_t)> done_;
+};
+}  // namespace
+
+bool placeActor(std::uint32_t baseForm, std::function<void(std::uint32_t)> done) {
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    auto* form = RE::TESForm::GetFormByID(baseForm);
+    auto* base = form ? form->As<RE::TESNPC>() : nullptr;
+    if (!player || !player->parentCell || !base) return false;
+    CallbackPtr cb{new PlacedCallback(std::move(done))};
+    // PlaceActorAtMe(ActorBase, int aiLevelMod, EncounterZone akZone); 4 = no level change.
+    return callOn(player, "PlaceActorAtMe", cb, base, 4, static_cast<RE::BGSEncounterZone*>(nullptr));
+}
+
+namespace {
+// Hands a script call's yes/no answer to the game thread.
+class BoolCallback final : public RE::BSScript::IStackCallbackFunctor {
+public:
+    explicit BoolCallback(std::function<void(bool answered, bool value)> done) : done_(std::move(done)) {}
+
+    void operator()(RE::BSScript::Variable result) override {
+        const bool answered = result.is<bool>();
+        const bool value = answered && RE::BSScript::get<bool>(result);
+        main_thread::post([done = done_, answered, value] { done(answered, value); });
+    }
+    void CallQueued() override {}
+    void CallCanceled() override {
+        main_thread::post([done = done_] { done(false, false); });
+    }
+    void StartMultiDispatch() override {}
+    void EndMultiDispatch() override {}
+
+private:
+    std::function<void(bool, bool)> done_;
+};
+}  // namespace
+
+bool scriptHasSight(RE::Actor* viewer, RE::Actor* target, std::function<void(bool answered, bool sees)> done) {
+    if (!viewer || !target) return false;
+    CallbackPtr cb{new BoolCallback(std::move(done))};
+    return callOn(viewer, "HasDetectionLOS", cb, static_cast<RE::TESObjectREFR*>(target));
+}
+
+bool scriptEnable(RE::TESObjectREFR* ref, bool on) { return ref && fire(ref, on ? "Enable" : "Disable", false); }
+bool scriptDelete(RE::TESObjectREFR* ref) { return ref && fire(ref, "Delete"); }
+bool scriptRestrain(RE::Actor* actor, bool on) { return actor && fire(actor, "SetRestrained", on); }
+bool scriptStartCombat(RE::Actor* enemy, RE::Actor* target) {
+    return enemy && target && fire(enemy, "StartCombat", target, true);
+}
+
+bool scriptKill(RE::Actor* actor) {
+    if (!actor) return false;
+    return fire(actor, "Kill", static_cast<RE::Actor*>(nullptr));
 }
 
 }  // namespace wp::plugin

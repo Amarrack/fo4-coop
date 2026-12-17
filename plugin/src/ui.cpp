@@ -14,6 +14,7 @@
 #include "coop_service.h"
 #include "diag.h"
 #include "frame_pace.h"
+#include "npcs.h"
 #include "puppets.h"
 #include "main_thread.h"
 #include "steam_net.h"
@@ -77,6 +78,11 @@ void drawDebugTab(float scale) {
     const auto lines = Puppets::get().debugLines();
     if (lines.empty()) ImGui::TextDisabled("none");
     for (const auto& l : lines) ImGui::TextWrapped("%s", l.c_str());
+
+    theme::section("NPCS");
+    const auto npcLines = npcs::debugLines();
+    if (npcLines.empty()) ImGui::TextDisabled("none sent or followed");
+    for (const auto& l : npcLines) ImGui::TextWrapped("%s", l.c_str());
 
     theme::section("REPORT");
     if (theme::button("SAVE REPORT", 160 * scale)) startReport();

@@ -11,7 +11,7 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 7;
+inline constexpr std::uint16_t kProtocolVersion = 8;
 
 enum class MsgType : std::uint8_t {
     Hello = 1,
@@ -31,6 +31,8 @@ enum class MsgType : std::uint8_t {
     Ping,
     Pong,
     AnimEvent,
+    NpcSpawn,
+    NpcGone,
 };
 
 enum class RejectReason : std::uint8_t {
@@ -145,6 +147,19 @@ struct AnimEvent {
     std::string name;
 };
 
+// Host -> all: from now on the host sends snapshots and animation events for this
+// actor of its world, and every guest shows its own copy of that actor the same way.
+// `refForm` is the reference's FormID, the same on every machine with the same load
+// order and save. Sent again to players who join later.
+struct NpcSpawn {
+    NetId         id = kInvalidNetId;
+    std::uint32_t refForm = 0;
+    std::uint32_t baseForm = 0;   // the record it is placed from, to notice a different actor behind the same id
+};
+// Host -> all: no more snapshots for it (it left the host's loaded area). Guests give
+// their copy back to their own game.
+struct NpcGone { NetId id = kInvalidNetId; };
+
 // A player's look from character creation, applied to their stand-in on other PCs.
 // Forms are FormIDs, valid because the handshake requires matching load orders.
 inline constexpr std::size_t kMaxHeadParts = 24;
@@ -191,7 +206,8 @@ struct Equipment {
 
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat,
                              ActorSnapshot, OwnershipChange, InteractRequest, InteractResult,
-                             HitEvent, Chat, Appearance, Equipment, Ping, Pong, AnimEvent>;
+                             HitEvent, Chat, Appearance, Equipment, Ping, Pong, AnimEvent,
+                             NpcSpawn, NpcGone>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

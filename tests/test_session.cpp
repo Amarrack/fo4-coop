@@ -407,3 +407,72 @@ TEST_CASE("animation events reach everyone except their sender, in order") {
     CHECK(std::get<AnimEvent>(*msg).name.size() == kMaxAnimEventName);
     CHECK(isReliable(AnimEvent{1, "x"}));
 }
+
+TEST_CASE("the host's NPCs: announced to guests, also to late joiners, and taken back") {
+    std::vector<NpcSpawn> aSpawned, bSpawned;
+    std::vector<NetId> aGone;
+    std::vector<std::string> aEvents;
+    SessionCallbacks aCb, bCb;
+    aCb.onNpcSpawn = [&](const NpcSpawn& n) { aSpawned.push_back(n); };
+    aCb.onNpcGone = [&](NetId id) { aGone.push_back(id); };
+    aCb.onAnimEvent = [&](const AnimEvent& e) { aEvents.push_back(e.name); };
+    bCb.onNpcSpawn = [&](const NpcSpawn& n) { bSpawned.push_back(n); };
+
+    World w;
+    auto& a = w.addGuest("A", 7, aCb);
+    const NetId codsworth = w.host.trackNpc(0x0001CA7Du, 0x00023F1Cu);
+    CHECK(w.host.trackNpc(0x0001CA7Du, 0x00023F1Cu) == codsworth);  // once per reference
+    const NetId raider = w.host.trackNpc(0x000ABCDEu, 0);
+    w.pump();
+    REQUIRE(aSpawned.size() == 2);
+    CHECK(aSpawned[0].id == codsworth);
+    CHECK(aSpawned[0].refForm == 0x0001CA7Du);
+    CHECK(aSpawned[0].baseForm == 0x00023F1Cu);
+    const auto* e = a.registry().find(codsworth);
+    REQUIRE(e);
+    CHECK(e->kind == EntityKind::Npc);
+    CHECK(e->owner == kHostPlayer);
+    CHECK(e->formId == 0x0001CA7Du);
+
+    // Its state and its animation events travel like an avatar's.
+    ActorState s;
+    s.id = codsworth;
+    s.pos = {100, 200, 300};
+    s.flags = ActorFlags::kDead;
+    for (int i = 0; i < 4; ++i) {
+        s.tick = w.now + 1;
+        w.host.publish(s);
+        w.pump(1);
+    }
+    const auto seen = a.sampleRemoteNow(codsworth, w.now);
+    REQUIRE(seen);
+    CHECK(seen->pos.x == doctest::Approx(100));
+    CHECK((seen->flags & ActorFlags::kDead) != 0);
+    CHECK(w.host.sendAnimEvent(codsworth, "moveStart"));
+    w.pump();
+    CHECK(aEvents == std::vector<std::string>{"moveStart"});
+
+    // A guest can't speak for the host's NPC.
+    CHECK_FALSE(a.publish(s));
+    CHECK_FALSE(a.sendAnimEvent(codsworth, "attackStart"));
+
+    // Someone who joins later is told about every NPC being mirrored.
+    w.addGuest("B", 7, bCb);
+    CHECK(bSpawned.size() == 2);
+
+    // The host stops sending one: guests drop it, a later joiner never hears of it.
+    CHECK(w.host.untrackNpc(raider));
+    CHECK_FALSE(w.host.untrackNpc(raider));
+    CHECK_FALSE(w.host.untrackNpc(w.host.avatar()));
+    w.pump();
+    REQUIRE(aGone.size() == 1);
+    CHECK(aGone[0] == raider);
+    CHECK(a.registry().find(raider) == nullptr);
+    CHECK_FALSE(a.sampleRemoteNow(raider, w.now));
+    std::vector<NpcSpawn> cSpawned;
+    SessionCallbacks cCb;
+    cCb.onNpcSpawn = [&](const NpcSpawn& n) { cSpawned.push_back(n); };
+    w.addGuest("C", 7, cCb);
+    REQUIRE(cSpawned.size() == 1);
+    CHECK(cSpawned[0].id == codsworth);
+}
