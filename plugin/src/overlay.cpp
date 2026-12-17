@@ -162,6 +162,18 @@ void install(int menuKey) {
 
 bool isOpen() { return g_open; }
 
+bool keyHeld(int virtualKey) {
+    // Before the overlay knows the game's window: any window of this process in front counts.
+    const HWND front = GetForegroundWindow();
+    if (g_hwnd) {
+        if (front != g_hwnd) return false;
+    } else {
+        DWORD pid = 0;
+        if (!front || !GetWindowThreadProcessId(front, &pid) || pid != GetCurrentProcessId()) return false;
+    }
+    return virtualKey > 0 && (GetAsyncKeyState(virtualKey) & 0x8000) != 0;
+}
+
 void setOpen(bool open) {
     if (open != g_open.load()) g_toggleRequest = true;
 }

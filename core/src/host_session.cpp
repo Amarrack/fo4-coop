@@ -175,6 +175,17 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         // About its own object, or about a copy it has of someone else's (it picked it up).
         if (cb_.onObjectGone) cb_.onObjectGone(*gone);
         broadcast(*gone, peer.id);
+    } else if (auto* life = std::get_if<PlayerLife>(&*msg)) {
+        setLifeOf(peer.id, life->down);   // a player speaks for itself only
+    } else if (auto* stim = std::get_if<StimpakRequest>(&*msg)) {
+        decideStimpak(peer.id, stim->target);
+    } else if (std::holds_alternative<RespawnRequest>(*msg)) {
+        if (!down_.count(peer.id)) {
+            log(LogLevel::Debug, std::format("host: player {} gives up, but isn't down; ignored", static_cast<int>(peer.id)));
+        } else {
+            log(LogLevel::Info, std::format("host: player {} is down and gives up waiting", static_cast<int>(peer.id)));
+            if (cb_.onGiveUp) cb_.onGiveUp(peer.id);
+        }
     } else if (auto* req = std::get_if<InteractRequest>(&*msg)) {
         const InteractResult res = decide(*req, peer.id);
         log(LogLevel::Debug, std::format("host: player {} asks action {} on {:08X} (request {}): {}",
@@ -324,6 +335,9 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
 
     // The sky and the clock of the host's world.
     if (world_) sendTo(peer, *world_);
+
+    // Who is down right now.
+    for (PlayerId id : down_) sendTo(peer, PlayerLife{id, true});
 }
 
 void HostSession::onLeave(ConnId conn) {
@@ -350,6 +364,9 @@ void HostSession::onLeave(ConnId conn) {
     }
     broadcast(PlayerLeft{id});
     if (cb_.onPlayerLeft) cb_.onPlayerLeft(id);
+    // The one who left may have been the last one standing.
+    down_.erase(id);
+    checkWipe();
 }
 
 void HostSession::reject(Peer& peer, RejectReason reason, std::string detail) {
@@ -457,6 +474,62 @@ void HostSession::sendObjects(std::vector<ObjectState> objects, bool rest) {
         if (rest) broadcast(ObjectRest{std::move(part)});
         else broadcast(ObjectMoves{std::move(part)});
     }
+}
+
+void HostSession::setLife(bool down) { setLifeOf(kHostPlayer, down); }
+
+void HostSession::setLifeOf(PlayerId id, bool down) {
+    if ((down_.count(id) != 0) == down) return;
+    if (down) down_.insert(id);
+    else down_.erase(id);
+    if (!down) wipeAsked_ = false;
+    log(LogLevel::Info, std::format("host: player {} is {}; {} of {} players down", static_cast<int>(id),
+                                    down ? "DOWN" : "up again", down_.size(), players().size()));
+    broadcast(PlayerLife{id, down}, id);
+    if (id != kHostPlayer && cb_.onLife) cb_.onLife(PlayerLife{id, down});
+    checkWipe();
+}
+
+void HostSession::checkWipe() {
+    if (wipeAsked_ || !down_.count(kHostPlayer)) return;
+    for (const auto& [c, p] : peers_)
+        if (p.id != kNoPlayer && !down_.count(p.id)) return;
+    wipeAsked_ = true;
+    log(LogLevel::Info, std::format("host: all {} players are down: the party respawns", players().size()));
+    if (cb_.onWipe) cb_.onWipe();
+}
+
+bool HostSession::useStimpak(PlayerId target) { return decideStimpak(kHostPlayer, target); }
+
+bool HostSession::decideStimpak(PlayerId by, PlayerId target) {
+    const bool known = target == kHostPlayer || peerByPlayer(target) != nullptr;
+    if (by == target || !known || down_.count(by)) {
+        log(LogLevel::Debug, std::format("host: player {} can't use a stimpak on player {} ({})", static_cast<int>(by),
+                                         static_cast<int>(target),
+                                         by == target ? "that is the same player" : !known ? "no such player" : "the giver is down"));
+        return false;
+    }
+    const bool revived = down_.erase(target) != 0;
+    if (revived) wipeAsked_ = false;
+    const StimpakUsed used{target, by, revived};
+    log(LogLevel::Info, std::format("host: player {} used a stimpak on player {}: {}", static_cast<int>(by),
+                                    static_cast<int>(target), revived ? "revived" : "healed"));
+    broadcast(used);
+    if (cb_.onStimpak) cb_.onStimpak(used);
+    return true;
+}
+
+PartyRespawn HostSession::respawn(PlayerId player, std::uint32_t place) {
+    const PartyRespawn m{player, place, ++respawns_};
+    if (player == kNoPlayer) down_.clear();
+    else down_.erase(player);
+    wipeAsked_ = false;
+    log(LogLevel::Info, std::format("host: respawn {}: {} to place {:08X}", m.number,
+                                    player == kNoPlayer ? std::string("the whole party goes")
+                                                        : std::format("player {} goes", static_cast<int>(player)),
+                                    place));
+    broadcast(m);
+    return m;
 }
 
 void HostSession::sendWorld(const WorldState& world) {

@@ -858,3 +858,213 @@ TEST_CASE("shots: numbered per shooter, sent twice, delivered once, only for one
     CHECK(bGot.shots.size() == 3 + kMaxBatchShots + 5);
     CHECK(bGot.shots.back().seq == 2 + kMaxBatchShots + 5);
 }
+
+namespace {
+
+// A host with its own callbacks and up to three guests, for the dying rules.
+struct LifeWorld {
+    std::shared_ptr<LoopbackHub> hub = makeLoopbackHub();
+    std::unique_ptr<ITransport>  hostNet = makeLoopbackTransport(hub);
+    int                          wipes = 0;
+    std::vector<PlayerId>        gaveUp;
+    std::vector<PlayerLife>      hostLife;
+    std::vector<StimpakUsed>     hostStims;
+    std::unique_ptr<HostSession> host;
+    std::vector<std::unique_ptr<ITransport>>    nets;
+    std::vector<std::unique_ptr<ClientSession>> guests;
+    // What each guest heard.
+    struct Heard {
+        std::vector<PlayerLife>   life;
+        std::vector<StimpakUsed>  stims;
+        std::vector<PartyRespawn> respawns;
+    };
+    std::vector<std::unique_ptr<Heard>> heard;
+    Tick now = 0;
+
+    LifeWorld() {
+        SessionCallbacks cb;
+        cb.onWipe = [this] { ++wipes; };
+        cb.onGiveUp = [this](PlayerId p) { gaveUp.push_back(p); };
+        cb.onLife = [this](const PlayerLife& l) { hostLife.push_back(l); };
+        cb.onStimpak = [this](const StimpakUsed& u) { hostStims.push_back(u); };
+        host = std::make_unique<HostSession>(*hostNet, cfg("Host"), cb);
+        REQUIRE(host->start(27015));
+    }
+    ClientSession& addGuest(const std::string& name) {
+        heard.push_back(std::make_unique<Heard>());
+        auto* h = heard.back().get();
+        SessionCallbacks cb;
+        cb.onLife = [h](const PlayerLife& l) { h->life.push_back(l); };
+        cb.onStimpak = [h](const StimpakUsed& u) { h->stims.push_back(u); };
+        cb.onRespawn = [h](const PartyRespawn& r) { h->respawns.push_back(r); };
+        nets.push_back(makeLoopbackTransport(hub));
+        guests.push_back(std::make_unique<ClientSession>(*nets.back(), cfg(name, 7), std::move(cb)));
+        guests.back()->join("host");
+        pump();
+        return *guests.back();
+    }
+    void pump(int ticks = 3) {
+        for (int i = 0; i < ticks; ++i) {
+            ++now;
+            host->update(now);
+            for (auto& g : guests) g->update(now);
+        }
+    }
+};
+
+}  // namespace
+
+TEST_CASE("dying: a downed player is known to everyone and a partner's stimpak gets them up") {
+    LifeWorld w;
+    auto& a = w.addGuest("A");
+    auto& b = w.addGuest("B");
+    const PlayerId ia = a.playerId(), ib = b.playerId();
+
+    a.setLife(true);
+    w.pump();
+    CHECK(w.host->isDown(ia));
+    REQUIRE(w.hostLife.size() == 1);
+    CHECK(w.hostLife[0] == PlayerLife{ia, true});
+    CHECK(w.heard[0]->life.empty());   // A knows about itself
+    REQUIRE(w.heard[1]->life.size() == 1);
+    CHECK(w.heard[1]->life[0] == PlayerLife{ia, true});
+    CHECK(w.wipes == 0);
+
+    // A can't help anyone while down, nobody can use a stimpak on themselves, and a
+    // player who isn't there can't be helped.
+    a.useStimpak(ib);
+    b.useStimpak(ib);
+    b.useStimpak(9);
+    w.pump();
+    CHECK(w.hostStims.empty());
+    CHECK(w.host->isDown(ia));
+
+    b.useStimpak(ia);
+    w.pump();
+    CHECK(!w.host->isDown(ia));
+    REQUIRE(w.hostStims.size() == 1);
+    CHECK(w.hostStims[0] == StimpakUsed{ia, ib, true});
+    // The one who pays and the one who gets up both hear it.
+    REQUIRE(w.heard[0]->stims.size() == 1);
+    REQUIRE(w.heard[1]->stims.size() == 1);
+    CHECK(w.heard[0]->stims[0] == StimpakUsed{ia, ib, true});
+
+    // On a player who is up, a stimpak only heals. The host can give one too.
+    CHECK(w.host->useStimpak(ib));
+    w.pump();
+    REQUIRE(w.heard[1]->stims.size() == 2);
+    CHECK(w.heard[1]->stims[1] == StimpakUsed{ib, kHostPlayer, false});
+    CHECK(!w.host->useStimpak(kHostPlayer));
+}
+
+TEST_CASE("dying: the host can go down too, and a late joiner is told who is down") {
+    LifeWorld w;
+    auto& a = w.addGuest("A");
+    w.host->setLife(true);
+    w.host->setLife(true);   // said twice: told once
+    w.pump();
+    REQUIRE(w.heard[0]->life.size() == 1);
+    CHECK(w.heard[0]->life[0] == PlayerLife{kHostPlayer, true});
+    CHECK(w.wipes == 0);
+
+    w.addGuest("B");
+    REQUIRE(w.heard[1]->life.size() == 1);
+    CHECK(w.heard[1]->life[0] == PlayerLife{kHostPlayer, true});
+
+    a.useStimpak(kHostPlayer);
+    w.pump();
+    CHECK(!w.host->isDown(kHostPlayer));
+    REQUIRE(w.hostStims.size() == 1);
+    CHECK(w.hostStims[0].revived);
+
+    // Up again by itself (a save was loaded): told as well.
+    w.host->setLife(true);
+    w.host->setLife(false);
+    w.pump();
+    CHECK(w.heard[0]->life.back() == PlayerLife{kHostPlayer, false});
+}
+
+TEST_CASE("dying: when every player is down the party respawns together, once") {
+    LifeWorld w;
+    auto& a = w.addGuest("A");
+    auto& b = w.addGuest("B");
+    w.host->setLife(true);
+    a.setLife(true);
+    w.pump();
+    CHECK(w.wipes == 0);   // B still stands
+    b.setLife(true);
+    w.pump();
+    CHECK(w.wipes == 1);
+    w.pump(10);
+    CHECK(w.wipes == 1);   // asked once
+
+    const auto sent = w.host->respawn(kNoPlayer, 0x000250FEu);
+    CHECK(sent.number == 1);
+    w.pump();
+    REQUIRE(w.heard[0]->respawns.size() == 1);
+    REQUIRE(w.heard[1]->respawns.size() == 1);
+    CHECK(w.heard[0]->respawns[0] == PartyRespawn{kNoPlayer, 0x000250FEu, 1});
+    CHECK(!w.host->isDown(kHostPlayer));
+    CHECK(!w.host->isDown(a.playerId()));
+    CHECK(!w.host->isDown(b.playerId()));
+
+    // A second wipe is asked for again.
+    w.host->setLife(true);
+    a.setLife(true);
+    b.setLife(true);
+    w.pump();
+    CHECK(w.wipes == 2);
+}
+
+TEST_CASE("dying: the last one standing leaving is a wipe, and a downed player can give up alone") {
+    LifeWorld w;
+    auto& a = w.addGuest("A");
+    auto& b = w.addGuest("B");
+    const PlayerId ia = a.playerId();
+
+    // Giving up only counts for a player who is down.
+    a.giveUp();
+    w.pump();
+    CHECK(w.gaveUp.empty());
+    a.setLife(true);
+    a.giveUp();
+    w.pump();
+    REQUIRE(w.gaveUp.size() == 1);
+    CHECK(w.gaveUp[0] == ia);
+    const auto sent = w.host->respawn(ia, 0x0006F5C5u);
+    w.pump();
+    CHECK(!w.host->isDown(ia));
+    REQUIRE(w.heard[1]->respawns.size() == 1);
+    CHECK(w.heard[1]->respawns[0] == sent);   // B hears that A went, and that A is up
+    CHECK(sent.player == ia);
+
+    w.host->setLife(true);
+    a.setLife(true);
+    w.pump();
+    CHECK(w.wipes == 0);
+    b.leave();
+    w.pump();
+    CHECK(w.wipes == 1);
+}
+
+TEST_CASE("dying: the messages round-trip and must arrive") {
+    const auto life = decode(encode(PlayerLife{2, true}));
+    REQUIRE(life);
+    CHECK(std::get<PlayerLife>(*life) == PlayerLife{2, true});
+    const auto req = decode(encode(StimpakRequest{3}));
+    REQUIRE(req);
+    CHECK(std::get<StimpakRequest>(*req).target == 3);
+    const auto used = decode(encode(StimpakUsed{1, 0, true}));
+    REQUIRE(used);
+    CHECK(std::get<StimpakUsed>(*used) == StimpakUsed{1, 0, true});
+    REQUIRE(decode(encode(RespawnRequest{})));
+    CHECK(std::holds_alternative<RespawnRequest>(*decode(encode(RespawnRequest{}))));
+    const auto re = decode(encode(PartyRespawn{kNoPlayer, 0x000250FEu, 7}));
+    REQUIRE(re);
+    CHECK(std::get<PartyRespawn>(*re) == PartyRespawn{kNoPlayer, 0x000250FEu, 7});
+    CHECK(isReliable(PlayerLife{}));
+    CHECK(isReliable(StimpakRequest{}));
+    CHECK(isReliable(StimpakUsed{}));
+    CHECK(isReliable(RespawnRequest{}));
+    CHECK(isReliable(PartyRespawn{}));
+}

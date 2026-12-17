@@ -244,6 +244,28 @@ struct Encoder {
         w.writeFloat(m.gameHour);
         w.writeFloat(m.timeScale);
     }
+    void operator()(const PlayerLife& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::PlayerLife));
+        w.writeU8(m.player);
+        w.writeU8(m.down ? 1 : 0);
+    }
+    void operator()(const StimpakRequest& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::StimpakRequest));
+        w.writeU8(m.target);
+    }
+    void operator()(const StimpakUsed& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::StimpakUsed));
+        w.writeU8(m.target);
+        w.writeU8(m.by);
+        w.writeU8(m.revived ? 1 : 0);
+    }
+    void operator()(const RespawnRequest&) { w.writeU8(static_cast<std::uint8_t>(MsgType::RespawnRequest)); }
+    void operator()(const PartyRespawn& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::PartyRespawn));
+        w.writeU8(m.player);
+        w.writeU32(m.place);
+        w.writeU16(m.number);
+    }
     void operator()(const Shots& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::Shots));
         const auto shots = std::min(m.shots.size(), kMaxBatchShots);
@@ -504,6 +526,39 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.weather = r.readU32();
             m.gameHour = r.readFloat();
             m.timeScale = r.readFloat();
+            out = m;
+            break;
+        }
+        case MsgType::PlayerLife: {
+            PlayerLife m;
+            m.player = r.readU8();
+            m.down = r.readU8() != 0;
+            out = m;
+            break;
+        }
+        case MsgType::StimpakRequest: {
+            StimpakRequest m;
+            m.target = r.readU8();
+            out = m;
+            break;
+        }
+        case MsgType::StimpakUsed: {
+            StimpakUsed m;
+            m.target = r.readU8();
+            m.by = r.readU8();
+            m.revived = r.readU8() != 0;
+            out = m;
+            break;
+        }
+        case MsgType::RespawnRequest: {
+            out = RespawnRequest{};
+            break;
+        }
+        case MsgType::PartyRespawn: {
+            PartyRespawn m;
+            m.player = r.readU8();
+            m.place = r.readU32();
+            m.number = r.readU16();
             out = m;
             break;
         }

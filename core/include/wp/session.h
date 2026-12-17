@@ -66,6 +66,18 @@ struct SessionCallbacks {
     // landed; each one is delivered once.
     std::function<void(const std::vector<Shot>&, const std::vector<ShotImpact>&)> onShots;
     std::function<void(const WorldState&)>               onWorld;      // guest only: the host's sky and clock
+    // Dying in co-op (see PlayerLife in messages.h). Another player went down, or is up
+    // again without a stimpak.
+    std::function<void(const PlayerLife&)>               onLife;
+    // A stimpak was used on a player. Everyone hears it: `by` pays, `target` is healed
+    // or gets up.
+    std::function<void(const StimpakUsed&)>              onStimpak;
+    // Host: every player is down (called once per wipe). Answer with respawn(kNoPlayer, place).
+    std::function<void()>                                onWipe;
+    // Host: a guest who is down gives up waiting. Answer with respawn(player, place).
+    std::function<void(PlayerId)>                        onGiveUp;
+    // Guest: the host sends one player or everyone to a place.
+    std::function<void(const PartyRespawn&)>             onRespawn;
     std::function<void(const Reject&)>                   onRejected;   // guest only
     // Diagnostics: what the session decides and why, and every packet (for tracing).
     std::function<void(LogLevel, const std::string&)>    onLog;
@@ -144,6 +156,15 @@ public:
     std::size_t sendShots(std::vector<Shot>& shots, const std::vector<ShotImpact>& impacts);
     // The host's sky and clock, for every guest now and every guest who joins later.
     void sendWorld(const WorldState& world);
+    // Dying in co-op. Our own character went down, or is up again by itself.
+    void setLife(bool down);
+    // We use one of our stimpaks on `target`. False when it can't be (we are down, no such
+    // player); otherwise everyone, we too (onStimpak), hears StimpakUsed.
+    bool useStimpak(PlayerId target);
+    // Sends `player` (kNoPlayer = everyone) to `place`; they count as up from now on.
+    // Returns what was sent, for the host's own game to follow.
+    PartyRespawn respawn(PlayerId player, std::uint32_t place);
+    bool isDown(PlayerId id) const { return down_.count(id) != 0; }
     NetId spawnNpc(std::uint32_t formId);
     // An actor of the host's world that guests should mirror: registers it (once per
     // reference) and tells every guest, and every guest who joins later. Publish its
@@ -212,6 +233,9 @@ private:
     void broadcast(const Message& msg, PlayerId except = kNoPlayer);
     Peer* peerByPlayer(PlayerId id);
     InteractResult decide(const InteractRequest& req, PlayerId by);
+    void setLifeOf(PlayerId id, bool down);
+    bool decideStimpak(PlayerId by, PlayerId target);
+    void checkWipe();
 
     ITransport&       transport_;
     SessionConfig     cfg_;
@@ -221,6 +245,9 @@ private:
     Tick              now_ = 0;
     Tick              lastHeartbeat_ = 0;
     std::unordered_map<ConnId, Peer> peers_;
+    std::unordered_set<PlayerId> down_;   // players whose character is down
+    bool              wipeAsked_ = false; // onWipe was called and not answered yet
+    std::uint16_t     respawns_ = 0;
     std::unordered_set<std::uint32_t> openDoors_;
     std::unordered_set<std::uint32_t> takenItems_;
     std::size_t       droppedSnapshots_ = 0;
@@ -257,6 +284,12 @@ public:
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
     // names a shooter we don't simulate is left out.
     std::size_t sendShots(std::vector<Shot>& shots, const std::vector<ShotImpact>& impacts);
+    // Dying in co-op: our character went down / is up again by itself; we use one of our
+    // stimpaks on `target` (the host answers everyone with StimpakUsed); we are down and
+    // give up waiting (the host answers with PartyRespawn for us).
+    void setLife(bool down);
+    void useStimpak(PlayerId target);
+    void giveUp();
     std::uint16_t requestInteract(InteractRequest req);
     void sendHit(const HitEvent& hit);
     void sendChat(const std::string& text);

@@ -235,6 +235,12 @@ bool resetAnimArchetype(RE::Actor* actor);
 // killer). False when the call could not be sent; an essential actor only goes down.
 bool scriptKill(RE::Actor* actor);
 
+// Dying in co-op (party_life.h). Actor.SetNoBleedoutRecovery(on): an essential actor that
+// ran out of health stays down (on) or gets up once it has health again (off).
+// Actor.ResetHealthAndLimbs(): full health, no crippled limbs.
+bool scriptNoBleedoutRecovery(RE::Actor* actor, bool on);
+bool scriptResetHealthAndLimbs(RE::Actor* actor);
+
 // More of the game's own script calls, for the modules that run the host's NPCs. Game
 // thread. Each returns whether the call could be sent, not whether it did anything.
 // Places a new actor of record `baseForm` at our own character (ObjectReference.

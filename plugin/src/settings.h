@@ -139,6 +139,13 @@ struct Settings {
     bool                     standinTeammate = true;    // stand-ins count as the players' teammates (allies leave them alone)
     bool                     friendlyFire = false;      // a player's own attacks hurt other players
     bool                     playerEssential = true;    // in a session our character goes down and gets up instead of dying
+    // Dying in co-op (party_life.h).
+    bool                     downed = true;             // at no health a player goes down and waits for a stimpak
+    int                      reviveKey = 0x48;          // virtual-key code; 0x48 = H
+    float                    reviveHealth = 30.f;       // % of full health after a revive; also what a partner's stimpak heals
+    float                    reviveRange = 3.f;         // m to the partner for the key
+    float                    wipeCaps = 10.f;           // % of our caps left where we fell when we respawn
+    float                    giveUpSeconds = 3.f;       // s the key is held, while down, to give up and respawn alone
     bool                     syncWeather = true;        // guests show the host's weather
     bool                     syncTime = true;           // guests run on the host's clock
     bool                     syncWeapons = true;  // weapons too (armor and clothes only when off)
