@@ -266,12 +266,25 @@ namespace WastelandParty.Launcher
 
         static bool GameRunning => Process.GetProcessesByName("Fallout4").Length > 0;
 
-        /// <summary>Installs the copy of WastelandParty inside the launcher when it differs from the game's.</summary>
+        /// <summary>
+        /// Installs the copy of WastelandParty inside the launcher when it is newer than the
+        /// game's. REINSTALL (force) asks before putting an older build over a newer one.
+        /// </summary>
         void InstallMod(bool force)
         {
             if (game == null || !Payload.Present) return;
             string have = game.ModVersion, ship = Payload.Version;
-            if (!force && game.HasMod && string.Equals(have, ship, StringComparison.OrdinalIgnoreCase)) return;
+            bool newer = Payload.IsNewerThan(game, out string why);
+            if (!newer && !force)
+            {
+                if (why != "same build") Log.Write("Kept the installed WastelandParty: " + why + ".");
+                return;
+            }
+            if (!newer && why != "same build" && MessageBox.Show(this,
+                    "The installed WastelandParty build is newer than the one in this launcher:\r\n" + why +
+                    ".\r\n\r\nPut the launcher's older build in anyway? Players on different builds can't join each other.",
+                    Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                return;
             if (GameRunning)
             {
                 Log.Write("Fallout 4 is running, so WastelandParty " + ship + " will be installed next time.");
@@ -291,11 +304,11 @@ namespace WastelandParty.Launcher
         {
             try
             {
-                var upd = await ModUpdate.Check(settings, game.ModVersion);
+                var upd = await ModUpdate.Check(settings, game.ModVersion, game.ModBuilt);
                 if (upd == null || GameRunning || !game.CanWrite()) return;
                 Log.Write("Downloading WastelandParty " + upd.Version + "...");
                 string zip = await upd.Download();
-                await Task.Run(() => Install.Mod(zip, game, upd.Version));
+                await Task.Run(() => Install.Mod(zip, game, upd.Version, upd.Published));
             }
             catch (Exception e) { Log.Write("Update check failed: " + e.Message); }
         }

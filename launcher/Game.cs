@@ -130,13 +130,44 @@ namespace WastelandParty.Launcher
         /// <summary>Written by the installer and by the launcher's own updates.</summary>
         public string ModVersionFile => Path.Combine(PluginsDir, "WastelandParty.version");
 
+        string[] VersionLines
+        {
+            get
+            {
+                try { return File.Exists(ModVersionFile) ? File.ReadAllLines(ModVersionFile) : new string[0]; }
+                catch { return new string[0]; }
+            }
+        }
+
+        /// <summary>Line 1 of WastelandParty.version, e.g. 0.1.0-52d353f.</summary>
         public string ModVersion
         {
             get
             {
-                try { return File.Exists(ModVersionFile) ? File.ReadAllText(ModVersionFile).Trim() : null; }
-                catch { return null; }
+                var l = VersionLines;
+                return l.Length > 0 && l[0].Trim() != "" ? l[0].Trim() : null;
             }
+        }
+
+        /// <summary>
+        /// When the installed build was made: line 2 of WastelandParty.version (its commit
+        /// time, UTC). Older installs and hand-copied builds have no line 2; then the DLL's
+        /// file time stands in, which is when it was copied, so never earlier than its build.
+        /// </summary>
+        public DateTime? ModBuilt
+        {
+            get
+            {
+                var l = VersionLines;
+                if (l.Length > 1 && Payload.TryParseTime(l[1], out DateTime t)) return t;
+                string dll = Path.Combine(PluginsDir, "WastelandParty.dll");
+                return File.Exists(dll) ? File.GetLastWriteTimeUtc(dll) : (DateTime?)null;
+            }
+        }
+
+        public void WriteModVersion(string version, DateTime? built)
+        {
+            File.WriteAllText(ModVersionFile, (version ?? "") + (built.HasValue ? "\r\n" + built.Value.ToString("yyyy-MM-ddTHH:mm:ssZ") : ""));
         }
 
         public bool CanWrite()

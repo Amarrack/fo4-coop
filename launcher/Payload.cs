@@ -24,16 +24,39 @@ namespace WastelandParty.Launcher
 
         public static bool Present => Names.Any();
 
-        public static string Version
+        static string Resource(string name)
         {
-            get
+            using (var s = Me.GetManifestResourceStream(Prefix + name))
             {
-                using (var s = Me.GetManifestResourceStream(Prefix + "version"))
-                {
-                    if (s == null) return null;
-                    using (var r = new StreamReader(s)) return r.ReadToEnd().Trim();
-                }
+                if (s == null) return null;
+                using (var r = new StreamReader(s)) return r.ReadToEnd().Trim();
             }
+        }
+
+        public static string Version => Resource("version");
+
+        /// <summary>Commit time (UTC) of the build inside the launcher.</summary>
+        public static DateTime? Built => TryParseTime(Resource("build"), out DateTime t) ? t : (DateTime?)null;
+
+        public static bool TryParseTime(string s, out DateTime t) =>
+            DateTime.TryParse((s ?? "").Trim(), System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out t);
+
+        /// <summary>
+        /// Whether the build inside the launcher should go into the game: never over a
+        /// newer build (say a newer main build the player installed some other way).
+        /// </summary>
+        public static bool IsNewerThan(Game game, out string why)
+        {
+            if (!game.HasMod) { why = "not installed"; return true; }
+            if (string.Equals(game.ModVersion, Version, StringComparison.OrdinalIgnoreCase)) { why = "same build"; return false; }
+            DateTime? mine = Built, theirs = game.ModBuilt;
+            if (mine == null) { why = "this launcher's build has no build time"; return false; }
+            if (theirs == null) { why = "installed build time unknown"; return true; }
+            if (mine.Value > theirs.Value) { why = "newer"; return true; }
+            why = "the installed build (" + (game.ModVersion ?? "unknown") + ", " + theirs.Value.ToString("yyyy-MM-dd HH:mm") + " UTC) is newer than this launcher's ("
+                + Version + ", " + mine.Value.ToString("yyyy-MM-dd HH:mm") + " UTC)";
+            return false;
         }
 
         /// <summary>Copies the embedded mod into the game (old WastelandParty.ini kept as .ini.bak).</summary>
@@ -50,7 +73,7 @@ namespace WastelandParty.Launcher
                     using (var dst = File.Create(to)) src.CopyTo(dst);
                 }
             }
-            File.WriteAllText(game.ModVersionFile, Version ?? "");
+            game.WriteModVersion(Version, Built);
             Game.EnablePlugin();
             Log.Write("Installed WastelandParty " + Version + ".");
         }
@@ -61,8 +84,9 @@ namespace WastelandParty.Launcher
     {
         public string Version;
         public string DownloadUrl;
+        public DateTime? Published;
 
-        public static async Task<ModUpdate> Check(Settings s, string installed)
+        public static async Task<ModUpdate> Check(Settings s, string installed, DateTime? installedBuilt)
         {
             if (string.IsNullOrWhiteSpace(s.GitHubRepo)) return null;
             using (var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) })
@@ -81,7 +105,9 @@ namespace WastelandParty.Launcher
                     .FirstOrDefault(a => Convert.ToString(a["name"]).StartsWith("WastelandParty-", StringComparison.OrdinalIgnoreCase)
                                       && Convert.ToString(a["name"]).EndsWith(".zip", StringComparison.OrdinalIgnoreCase));
                 if (asset == null || string.Equals(tag, installed, StringComparison.OrdinalIgnoreCase)) return null;
-                return new ModUpdate { Version = tag, DownloadUrl = Convert.ToString(asset["browser_download_url"]) };
+                DateTime? published = Payload.TryParseTime(Convert.ToString(d["published_at"]), out DateTime p) ? p : (DateTime?)null;
+                if (published.HasValue && installedBuilt.HasValue && published.Value <= installedBuilt.Value) return null; // never go back
+                return new ModUpdate { Version = tag, DownloadUrl = Convert.ToString(asset["browser_download_url"]), Published = published };
             }
         }
 

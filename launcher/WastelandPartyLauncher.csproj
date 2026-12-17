@@ -30,4 +30,7 @@
   <ItemGroup Condition="Exists('..\installer\stage\version.txt')">
     <EmbeddedResource Include="..\installer\stage\version.txt" LogicalName="payload/version" />
   </ItemGroup>
+  <ItemGroup Condition="Exists('..\installer\stage\build.txt')">
+    <EmbeddedResource Include="..\installer\stage\build.txt" LogicalName="payload/build" />
+  </ItemGroup>
 </Project>

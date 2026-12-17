@@ -158,7 +158,7 @@ namespace WastelandParty.Launcher
         /// WastelandParty's mod-manager zip (Data-root layout + fomod\). Keeps the
         /// player's old WastelandParty.ini as .ini.bak, like the installer does.
         /// </summary>
-        public static void Mod(string archive, Game game, string version)
+        public static void Mod(string archive, Game game, string version, DateTime? built)
         {
             string tmp = Extract(archive);
             try
@@ -166,7 +166,7 @@ namespace WastelandParty.Launcher
                 string root = Directory.Exists(Path.Combine(tmp, "Data")) ? Path.Combine(tmp, "Data") : tmp;
                 BackupIni(game);
                 CopyTree(root, game.DataDir, rel => rel.StartsWith("fomod", StringComparison.OrdinalIgnoreCase));
-                File.WriteAllText(game.ModVersionFile, version ?? "");
+                game.WriteModVersion(version, built);
                 Game.EnablePlugin();
                 Log.Write("Installed WastelandParty " + version + ".");
             }

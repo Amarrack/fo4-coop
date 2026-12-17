@@ -70,6 +70,10 @@ jobs:
           $ver = "0.1.0-" + "${{ github.sha }}".Substring(0, 7)
           "WP_VERSION=$ver" | Out-File -Append $env:GITHUB_ENV
           Set-Content -NoNewline installer/stage/version.txt $ver
+          # Commit time (UTC) orders builds: the launcher never replaces a newer build with an older one.
+          $built = (git log -1 --format=%cI HEAD | ForEach-Object { ([DateTimeOffset]::Parse($_)).UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ") })
+          "WP_BUILT=$built" | Out-File -Append $env:GITHUB_ENV
+          Set-Content -NoNewline installer/stage/build.txt $built
           # Mod-manager zip (MO2 / Vortex): Data-root layout plus fomod/info.xml
           $mm = "installer/output/modmanager"
           New-Item -ItemType Directory -Force "$mm/fomod" | Out-Null
@@ -91,7 +95,7 @@ jobs:
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
-          & $iscc "/DAppVersion=$env:WP_VERSION" installer/WastelandParty.iss
+          & $iscc "/DAppVersion=$env:WP_VERSION" "/DBuildTime=$env:WP_BUILT" installer/WastelandParty.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v6
         with:

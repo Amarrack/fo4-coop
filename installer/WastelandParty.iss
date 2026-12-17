@@ -15,6 +15,9 @@
 #ifndef AppVersion
   #define AppVersion "0.1.0"
 #endif
+#ifndef BuildTime
+  #define BuildTime ""
+#endif
 
 [Setup]
 AppId={{7C0B5C3E-4E7A-4E52-9D4E-57A57E1A9C01}
@@ -175,7 +178,8 @@ end;
 { The launcher compares this with the newest release when it checks for updates }
 procedure WriteVersion();
 begin
-  SaveStringToFile(ExpandConstant('{app}\Data\F4SE\Plugins\WastelandParty.version'), '{#AppVersion}', False);
+  { line 1: version, line 2: commit time (UTC), which the launcher uses to order builds }
+  SaveStringToFile(ExpandConstant('{app}\Data\F4SE\Plugins\WastelandParty.version'), '{#AppVersion}' + #13#10 + '{#BuildTime}', False);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
