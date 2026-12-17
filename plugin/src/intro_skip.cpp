@@ -10,6 +10,7 @@
 #include "diag.h"
 #include "main_thread.h"
 #include "puppets.h"
+#include "screen_fx.h"
 #include "settings.h"
 
 namespace wp::plugin::intro_skip {
@@ -29,6 +30,8 @@ std::vector<std::string> g_commands;
 std::mutex g_queueMtx;
 std::deque<std::string> g_queue;
 std::chrono::steady_clock::time_point g_nextAt{};
+std::chrono::steady_clock::time_point g_arrivedAt{};  // when our character was first seen standing in Sanctuary
+const RE::TESObjectCELL* g_startCell = nullptr;       // the pre-war bathroom the skip starts in
 
 std::string trim(std::string s) {
     const auto a = s.find_first_not_of(" \t");
@@ -79,14 +82,50 @@ void startSkip() {
     LOG_I(Core, "intro skip: character created; skipping to Sanctuary ({} commands)", g_commands.size());
     logQuest("before", kMQ101);
     logQuest("before", kMQ102);
+    if (auto* player = RE::PlayerCharacter::GetSingleton()) g_startCell = player->parentCell;
+    g_arrivedAt = {};
     fade(true);
     std::scoped_lock lock(g_queueMtx);
     g_queue.assign(g_commands.begin(), g_commands.end());
     g_nextAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(1200);  // let the fade finish
 }
 
+// The last step, once our character stands in Sanctuary. It used to wait for the loading
+// screen to close, but the wait only began on the first frame after the loading screen,
+// so it ran at the next load or never (first Steam test, Dec 16: the friend's character
+// kept the pre-war walk for the whole session, and nothing cleaned up the screen).
+void finish() {
+    g_step = Step::Done;
+    fade(false);
+    logQuest("in Sanctuary", kMQ101);
+    logQuest("in Sanctuary", kMQ102);
+    // The pre-war part of the intro gives the player a casual walk; the stage that takes
+    // it off again was jumped over with the rest. Now, and once more a few seconds later.
+    const bool reset = resetAnimArchetype(RE::PlayerCharacter::GetSingleton());
+    LOG_I(Core, "intro skip: animation set reset to neutral: {}", reset ? "call sent" : "call REFUSED");
+    Puppets::get().resetPlayerAnimSoon();
+    // The same for what the pre-war part does to the screen (blur, depth of field, weather).
+    screen_fx::clearStuck("the end of the intro skip");
+    LOG_I(Core, "intro skip: done");
+}
+
 // Runs queued commands from the per-frame hook.
 void pump() {
+    if (g_step == Step::WaitLoad) {
+        // Frames only run again once the loading screen is over and the world is there.
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        auto* ui = RE::UI::GetSingleton();
+        if (!player || !player->parentCell || !player->Get3D() || player->parentCell == g_startCell) return;
+        if (ui && ui->GetMenuOpen("LoadingMenu")) return;
+        if (g_arrivedAt == std::chrono::steady_clock::time_point{}) {
+            g_arrivedAt = std::chrono::steady_clock::now();
+            return;
+        }
+        if (std::chrono::steady_clock::now() - g_arrivedAt < std::chrono::seconds(2)) return;
+        g_arrivedAt = {};
+        finish();
+        return;
+    }
     if (g_step != Step::Running) return;
     std::string cmd;
     {
@@ -130,18 +169,6 @@ public:
             }
         } else if (step == Step::WaitSpecial && name == "SPECIALMenu" && !e.opening) {
             main_thread::post([] { startSkip(); });
-        } else if (step == Step::WaitLoad && name == "LoadingMenu" && !e.opening) {
-            g_step = Step::Done;
-            main_thread::post([] {
-                fade(false);
-                logQuest("in Sanctuary", kMQ101);
-                logQuest("in Sanctuary", kMQ102);
-                // The pre-war part of the intro gives the player a casual walk; the stage
-                // that takes it off again was jumped over with the rest.
-                const bool reset = resetAnimArchetype(RE::PlayerCharacter::GetSingleton());
-                LOG_I(Core, "intro skip: animation set reset to neutral: {}", reset ? "call sent" : "call REFUSED");
-                LOG_I(Core, "intro skip: done");
-            });
         }
         return RE::BSEventNotifyControl::kContinue;
     }

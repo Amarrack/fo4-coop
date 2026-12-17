@@ -52,6 +52,11 @@ std::string msgTypeName(std::uint8_t type) {
         case MsgType::AnimEvent: return "AnimEvent";
         case MsgType::NpcSpawn: return "NpcSpawn";
         case MsgType::NpcGone: return "NpcGone";
+        case MsgType::SnapshotBatch: return "SnapshotBatch";
+        case MsgType::ObjectMoves: return "ObjectMoves";
+        case MsgType::ObjectRest: return "ObjectRest";
+        case MsgType::ObjectGone: return "ObjectGone";
+        case MsgType::Shots: return "Shots";
     }
     return "type " + std::to_string(type);
 }

@@ -17,6 +17,7 @@
 #include "npcs.h"
 #include "puppets.h"
 #include "main_thread.h"
+#include "screen_fx.h"
 #include "steam_net.h"
 #include "steam_probe.h"
 #include "ui_theme.h"
@@ -98,6 +99,10 @@ void drawDebugTab(float scale) {
         if (!g_reportText.empty()) ImGui::TextWrapped("%s", g_reportText.c_str());
     }
     ImGui::TextDisabled("SAVE REPORT zips the logs, crash dumps, INI files and load order to send with a bug.");
+
+    theme::section("FIXES");
+    if (theme::button("FIX BLURRY SCREEN", 220 * scale)) screen_fx::requestClear("the FIX BLURRY SCREEN button");
+    ImGui::TextDisabled("Switches off blur, depth of field and a forced weather left over from the skipped intro. Save afterwards.");
 
     theme::section("LOG LEVELS");
     static constexpr const char* kLevels[] = {"trace", "debug", "info", "warn", "error", "off"};

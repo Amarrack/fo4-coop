@@ -30,7 +30,7 @@ using GraphMgr = RE::BSTSmartPointer<RE::BSAnimationGraphManager>;
 constexpr std::size_t kNotify = 0x01;      // NotifyAnimationGraphImpl
 constexpr std::size_t kPreUpdate = 0x16;   // PreUpdateAnimationGraphManager
 constexpr std::size_t kPostUpdate = 0x17;  // PostUpdateAnimationGraphManager
-constexpr std::size_t kSlots = 40;    // stand-ins plus a guest's copies of the host's NPCs
+constexpr std::size_t kSlots = 96;    // stand-ins plus a guest's copies of the host's NPCs
 
 struct Values {
     std::array<float, kMaxAnimFloats> floats{};

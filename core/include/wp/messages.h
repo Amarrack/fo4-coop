@@ -11,7 +11,7 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 8;
+inline constexpr std::uint16_t kProtocolVersion = 9;
 
 enum class MsgType : std::uint8_t {
     Hello = 1,
@@ -33,6 +33,11 @@ enum class MsgType : std::uint8_t {
     AnimEvent,
     NpcSpawn,
     NpcGone,
+    SnapshotBatch,
+    ObjectMoves,
+    ObjectRest,
+    ObjectGone,
+    Shots,
 };
 
 enum class RejectReason : std::uint8_t {
@@ -143,8 +148,16 @@ struct Chat {
 // Reliable and ordered: a lost "attack start" would leave the stand-in out of step.
 inline constexpr std::size_t kMaxAnimEventName = 64;
 struct AnimEvent {
-    NetId       actor = kInvalidNetId;
-    std::string name;
+    NetId         actor = kInvalidNetId;
+    std::string   name;
+    // When it happened, on its owner's clock (the tick its snapshots carry), so a receiver
+    // can play it at the same moment of the movement it shows, not when the packet came.
+    Tick          tick = 0;
+    // Counts up per actor. An event travels reliably and, right away, a few more times
+    // unreliably (`fast`, not sent: it only picks the channel), so a lost packet doesn't
+    // wait for the reliable resend. Receivers drop the copies by this number.
+    std::uint16_t seq = 0;
+    bool          fast = false;
 };
 
 // Host -> all: from now on the host sends snapshots and animation events for this
@@ -159,6 +172,74 @@ struct NpcSpawn {
 // Host -> all: no more snapshots for it (it left the host's loaded area). Guests give
 // their copy back to their own game.
 struct NpcGone { NetId id = kInvalidNetId; };
+
+// Several actors' states in one packet. A sender puts every state of a tick in as few
+// packets as it can, and repeats the states of the last updates in front of the new ones
+// (oldest first), so one lost packet loses nothing: the receiver drops what it has.
+inline constexpr std::size_t kMaxBatchStates = 64;
+struct SnapshotBatch { std::vector<ActorState> states; };
+
+// A loose object of the world (an item lying around, a movable static) that physics is
+// moving on its owner's PC. `owner` is the player whose game moves it; `ref` is the
+// reference id in that player's game and `base` the record it is an instance of, so the
+// others can find their own copy (same id and record) or place one. Angles are the game's
+// own (radians around x, y, z).
+struct ObjectState {
+    PlayerId      owner = kNoPlayer;   // filled in by the host for what guests send
+    std::uint32_t ref = 0;
+    std::uint32_t base = 0;
+    Vec3          pos;
+    Vec3          angle;
+    Vec3          vel;                 // units per second, for the receiver's glide
+    bool operator==(const ObjectState&) const = default;
+};
+inline constexpr std::size_t kMaxBatchObjects = 32;
+// While it moves: unreliable, many times a second.
+struct ObjectMoves { std::vector<ObjectState> objects; };
+// Where it came to rest: reliable, once.
+struct ObjectRest { std::vector<ObjectState> objects; };
+// It is gone from its owner's world (picked up, deleted): the others remove their copy.
+struct ObjectGone {
+    PlayerId      owner = kNoPlayer;
+    std::uint32_t ref = 0;
+};
+
+// One projectile leaving a weapon, as its shooter's own game launched it: the others show
+// theirs from the same point in the same direction. `shooter` is the actor that fired (a
+// player's character, or one of the host's NPCs); `seq` counts up per shooter and is given
+// by the session when the shot is sent. Records are FormIDs (same load order everywhere).
+struct Shot {
+    NetId         shooter = kInvalidNetId;
+    Tick          tick = 0;        // when, on the shooter's clock (as its snapshots)
+    std::uint16_t seq = 0;
+    std::uint32_t weapon = 0;      // WEAP
+    std::uint32_t ammo = 0;        // AMMO
+    std::uint32_t projectile = 0;  // PROJ: what flies
+    Vec3          origin;
+    Vec3          dir;             // unit length
+    float         speed = 0.0f;    // units per second
+    bool operator==(const Shot&) const = default;
+};
+// Where a shot landed in its shooter's game. A shot can land more than once (it went
+// through something): `index` counts its impacts. `target` is the reference that was
+// hit, 0 for the world itself.
+struct ShotImpact {
+    NetId         shooter = kInvalidNetId;
+    std::uint16_t seq = 0;         // the shot's
+    std::uint8_t  index = 0;
+    std::uint32_t target = 0;
+    Vec3          point;
+    Vec3          normal;          // of the surface, unit length
+    bool operator==(const ShotImpact&) const = default;
+};
+inline constexpr std::size_t kMaxBatchShots = 24;
+// Sent reliably and, at once, a second time unreliably (`fast`, not sent: it only picks
+// the channel), so a lost packet doesn't hold a shot back until the resend.
+struct Shots {
+    std::vector<Shot>       shots;
+    std::vector<ShotImpact> impacts;
+    bool                    fast = false;
+};
 
 // A player's look from character creation, applied to their stand-in on other PCs.
 // Forms are FormIDs, valid because the handshake requires matching load orders.
@@ -207,7 +288,8 @@ struct Equipment {
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat,
                              ActorSnapshot, OwnershipChange, InteractRequest, InteractResult,
                              HitEvent, Chat, Appearance, Equipment, Ping, Pong, AnimEvent,
-                             NpcSpawn, NpcGone>;
+                             NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves, ObjectRest, ObjectGone,
+                             Shots>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

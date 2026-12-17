@@ -242,6 +242,15 @@ bool scriptDelete(RE::TESObjectREFR* ref);
 bool scriptRestrain(RE::Actor* actor, bool on);
 // Actor.StartCombat(target, abPreferredTarget = true): the enemy turns on this target.
 bool scriptStartCombat(RE::Actor* enemy, RE::Actor* target);
+// Loose objects (objects.h). Angles are degrees, as the game's scripts take them.
+// ObjectReference.PlaceAtMe(base): a new instance of record `baseForm` at our character;
+// `done` runs on the game thread with the new reference's id, 0 = failed.
+bool placeObject(std::uint32_t baseForm, std::function<void(std::uint32_t)> done);
+// ObjectReference.TranslateTo: the game glides it there at `speed` units a second.
+bool scriptTranslateTo(RE::TESObjectREFR* ref, float x, float y, float z, float ax, float ay, float az, float speed);
+bool scriptStopTranslation(RE::TESObjectREFR* ref);
+bool scriptSetPosition(RE::TESObjectREFR* ref, float x, float y, float z);
+bool scriptSetAngle(RE::TESObjectREFR* ref, float ax, float ay, float az);
 // Actor.HasDetectionLOS(target): does `viewer` see `target`? `done` runs on the game
 // thread; `answered` is false when the call gave no yes/no (refused, cancelled).
 bool scriptHasSight(RE::Actor* viewer, RE::Actor* target, std::function<void(bool answered, bool sees)> done);

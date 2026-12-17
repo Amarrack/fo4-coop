@@ -476,3 +476,363 @@ TEST_CASE("the host's NPCs: announced to guests, also to late joiners, and taken
     REQUIRE(cSpawned.size() == 1);
     CHECK(cSpawned[0].id == codsworth);
 }
+
+TEST_CASE("many states in few packets, and a lost packet loses nothing") {
+    std::vector<ActorState> seen;
+    SessionCallbacks cb;
+    cb.onActorState = [&](const ActorState& s) { seen.push_back(s); };
+    World w;
+    auto& a = w.addGuest("A", 7, cb);
+    std::vector<NetId> ids;
+    for (std::uint32_t i = 0; i < 50; ++i) ids.push_back(w.host.trackNpc(0x1000u + i, 0));
+    w.pump();
+    seen.clear();
+
+    const auto states = [&](Tick tick) {
+        std::vector<ActorState> out;
+        for (const NetId id : ids) {
+            ActorState s;
+            s.id = id;
+            s.tick = tick;
+            s.pos = {static_cast<float>(tick), 0, 0};
+            out.push_back(s);
+        }
+        return out;
+    };
+    // 50 actors, 20 states to a packet. The first round has nothing to repeat.
+    CHECK(w.host.publishMany(states(10)) == 3);
+    w.pump(1);
+    CHECK(seen.size() == 50);
+    // Every packet of the next round is lost ...
+    setLoopbackUnreliableDrop(*w.hub, 1);
+    CHECK(w.host.publishMany(states(11)) == 5);  // each state now travels with the one before
+    w.pump(1);
+    CHECK(seen.size() == 50);
+    // ... and the round after brings it along: nothing is missing, nothing comes twice.
+    setLoopbackUnreliableDrop(*w.hub, 0);
+    w.host.publishMany(states(12));
+    w.pump(1);
+    CHECK(seen.size() == 150);
+    int t11 = 0, t12 = 0;
+    for (const auto& s : seen) {
+        t11 += s.tick == 11;
+        t12 += s.tick == 12;
+    }
+    CHECK(t11 == 50);
+    CHECK(t12 == 50);
+    CHECK(a.sampleRemote(ids[7], 11.0)->pos.x == doctest::Approx(11));
+
+    // A guest's own states take the same road, through the host to the other guest.
+    std::vector<ActorState> bSeen;
+    SessionCallbacks bCb;
+    bCb.onActorState = [&](const ActorState& s) { bSeen.push_back(s); };
+    w.addGuest("B", 7, bCb);
+    bSeen.clear();
+    ActorState mine;
+    mine.id = a.avatar();
+    mine.tick = 20;
+    setLoopbackUnreliableDrop(*w.hub, 1);
+    CHECK(a.publishMany({mine}) == 1);
+    w.pump(1);
+    setLoopbackUnreliableDrop(*w.hub, 0);
+    mine.tick = 21;
+    a.publishMany({mine});
+    w.pump(2);
+    int fromA = 0;
+    for (const auto& s : bSeen) fromA += s.id == a.avatar();
+    CHECK(fromA == 2);
+    // States of an actor we don't own are left out.
+    ActorState theirs;
+    theirs.id = ids[0];
+    CHECK(a.publishMany({theirs}) == 0);
+}
+
+TEST_CASE("animation events: stamped, repeated at once, and played once") {
+    std::vector<AnimEvent> hostSaw, bSaw;
+    SessionCallbacks hostCb, bCb;
+    bCb.onAnimEvent = [&](const AnimEvent& e) { bSaw.push_back(e); };
+    std::shared_ptr<LoopbackHub> hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    hostCb.onAnimEvent = [&](const AnimEvent& e) { hostSaw.push_back(e); };
+    HostSession host{*hostNet, cfg("Host"), hostCb};
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub);
+    auto bNet = makeLoopbackTransport(hub);
+    ClientSession a{*aNet, cfg("A")};
+    ClientSession b{*bNet, cfg("B"), bCb};
+    Tick now = 0;
+    const auto pump = [&](int n = 3) {
+        for (int i = 0; i < n; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+        }
+    };
+    a.join("host");
+    pump();
+    b.join("host");
+    pump();
+    REQUIRE(a.state() == ClientSession::State::InSession);
+
+    CHECK(a.sendAnimEvent(a.avatar(), "attackStart", 77));
+    CHECK(a.sendAnimEvent(a.avatar(), "attackRelease"));
+    pump(5);
+    // The reliable one and its unreliable copies all arrive; each event is acted on once.
+    REQUIRE(hostSaw.size() == 2);
+    REQUIRE(bSaw.size() == 2);
+    CHECK(bSaw[0].name == "attackStart");
+    CHECK(bSaw[0].tick == 77);
+    CHECK(bSaw[1].name == "attackRelease");
+    CHECK(bSaw[1].tick > 0);           // stamped with the sender's clock
+    CHECK(bSaw[0].seq != bSaw[1].seq);
+
+    // The host's own events too.
+    std::vector<AnimEvent> aSaw;
+    CHECK(host.sendAnimEvent(host.avatar(), "JumpUp"));
+    pump(5);
+    CHECK(bSaw.size() == 3);
+    CHECK(bSaw[2].name == "JumpUp");
+
+    // The copy travels unreliably, the original reliably; the stamp survives the wire.
+    AnimEvent e{5, "x", 123, 9};
+    CHECK(isReliable(e));
+    e.fast = true;
+    CHECK_FALSE(isReliable(e));
+    const auto back = decode(encode(e));
+    REQUIRE(back);
+    CHECK(std::get<AnimEvent>(*back).tick == 123);
+    CHECK(std::get<AnimEvent>(*back).seq == 9);
+}
+
+TEST_CASE("an event is due when the movement shown reaches its moment") {
+    World w;
+    auto& a = w.addGuest("A");
+    ActorState s;
+    s.id = w.host.avatar();
+    CHECK_FALSE(a.playbackTick(s.id, 5.0));  // nothing known yet
+    for (Tick t = 1; t <= 30; ++t) {
+        s.tick = t;
+        w.host.publishMany({s});
+        w.pump(1);
+    }
+    const auto shown = a.playbackTick(s.id, static_cast<double>(w.now));
+    REQUIRE(shown);
+    // Two ticks behind what arrived (the playback delay on a steady link), give or take.
+    CHECK(*shown < 30.0);
+    CHECK(*shown > 24.0);
+    // A smaller delay shows it closer to now.
+    SnapshotBuffer::setDelay(1.0, 2.0, 20.0);
+    const auto closer = a.playbackTick(s.id, static_cast<double>(w.now));
+    CHECK(*closer == doctest::Approx(*shown + 1.0));
+    SnapshotBuffer::setDelay(2.0, 2.0, 20.0);
+}
+
+TEST_CASE("loose objects: moves, rest and gone reach everyone, owned by whoever sent them") {
+    struct Got {
+        std::vector<ObjectState> moves, rest;
+        std::vector<ObjectGone>  gone;
+    };
+    Got hostGot, aGot, bGot;
+    const auto wire = [](Got& g) {
+        SessionCallbacks cb;
+        cb.onObjects = [&g](const std::vector<ObjectState>& o, bool rest) {
+            auto& into = rest ? g.rest : g.moves;
+            into.insert(into.end(), o.begin(), o.end());
+        };
+        cb.onObjectGone = [&g](const ObjectGone& o) { g.gone.push_back(o); };
+        return cb;
+    };
+    std::shared_ptr<LoopbackHub> hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    HostSession host{*hostNet, cfg("Host"), wire(hostGot)};
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub);
+    auto bNet = makeLoopbackTransport(hub);
+    ClientSession a{*aNet, cfg("A"), wire(aGot)};
+    ClientSession b{*bNet, cfg("B"), wire(bGot)};
+    Tick now = 0;
+    const auto pump = [&](int n = 3) {
+        for (int i = 0; i < n; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+        }
+    };
+    a.join("host");
+    pump();
+    b.join("host");
+    pump();
+
+    ObjectState can;
+    can.ref = 0x000A1234u;
+    can.base = 0x0001F8C5u;
+    can.pos = {100, -200, 30.5f};
+    can.angle = {0.5f, -0.25f, 3.0f};
+    can.vel = {120, 0, -300};
+    host.sendObjects({can}, false);
+    pump();
+    REQUIRE(aGot.moves.size() == 1);
+    REQUIRE(bGot.moves.size() == 1);
+    CHECK(aGot.moves[0].owner == kHostPlayer);
+    CHECK(aGot.moves[0].ref == can.ref);
+    CHECK(aGot.moves[0].base == can.base);
+    CHECK(aGot.moves[0].pos.z == doctest::Approx(30.5f));
+    CHECK(aGot.moves[0].angle.x == doctest::Approx(0.5f).epsilon(0.01));
+    CHECK(aGot.moves[0].angle.y == doctest::Approx(6.2832f - 0.25f).epsilon(0.01));  // wrapped into 0..2pi
+    CHECK(aGot.moves[0].vel.z == doctest::Approx(-300).epsilon(0.01));
+
+    // A guest's object: the host hears it, stamps the owner, and passes it on.
+    can.owner = 3;  // whatever a guest claims
+    a.sendObjects({can}, true);
+    pump();
+    REQUIRE(hostGot.rest.size() == 1);
+    CHECK(hostGot.rest[0].owner == a.playerId());
+    REQUIRE(bGot.rest.size() == 1);
+    CHECK(bGot.rest[0].owner == a.playerId());
+    CHECK(aGot.rest.empty());
+
+    a.sendObjectGone(can.ref);
+    b.sendObjectGone(0x77u, kHostPlayer);  // B picked up its copy of one of the host's
+    pump();
+    REQUIRE(hostGot.gone.size() == 2);
+    CHECK(hostGot.gone[0].owner == a.playerId());
+    CHECK(hostGot.gone[1].owner == kHostPlayer);
+    CHECK(hostGot.gone[1].ref == 0x77u);
+    CHECK(bGot.gone.size() == 1);
+    CHECK(aGot.gone.size() == 1);
+
+    // More objects than fit one packet are split, none lost.
+    std::vector<ObjectState> many(70, can);
+    for (std::size_t i = 0; i < many.size(); ++i) many[i].ref = static_cast<std::uint32_t>(i + 1);
+    aGot.rest.clear();
+    host.sendObjects(many, true);
+    pump();
+    CHECK(aGot.rest.size() == 70);
+    CHECK(isReliable(ObjectRest{}));
+    CHECK_FALSE(isReliable(ObjectMoves{}));
+    CHECK_FALSE(isReliable(SnapshotBatch{}));
+}
+
+TEST_CASE("shots: numbered per shooter, sent twice, delivered once, only for one's own actors") {
+    struct Got {
+        std::vector<Shot>       shots;
+        std::vector<ShotImpact> impacts;
+    };
+    Got hostGot, aGot, bGot;
+    const auto wire = [](Got& g) {
+        SessionCallbacks cb;
+        cb.onShots = [&g](const std::vector<Shot>& s, const std::vector<ShotImpact>& h) {
+            g.shots.insert(g.shots.end(), s.begin(), s.end());
+            g.impacts.insert(g.impacts.end(), h.begin(), h.end());
+        };
+        return cb;
+    };
+    std::shared_ptr<LoopbackHub> hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    HostSession host{*hostNet, cfg("Host"), wire(hostGot)};
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub);
+    auto bNet = makeLoopbackTransport(hub);
+    ClientSession a{*aNet, cfg("A"), wire(aGot)};
+    ClientSession b{*bNet, cfg("B"), wire(bGot)};
+    Tick now = 0;
+    const auto pump = [&](int n = 3) {
+        for (int i = 0; i < n; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+        }
+    };
+    a.join("host");
+    pump();
+    b.join("host");
+    pump();
+
+    // A fires twice; the second shot lands on something.
+    Shot one;
+    one.shooter = a.avatar();
+    one.weapon = 0x00024F55u;
+    one.ammo = 0x0001F66Bu;
+    one.projectile = 0x0001F66Cu;
+    one.origin = {1200.5f, -340.25f, 96.0f};
+    one.dir = {0.6f, -0.8f, 0.0f};
+    one.speed = 12000.0f;
+    Shot two = one;
+    two.dir = {0.0f, 0.0f, 1.0f};
+    std::vector<Shot> fired{one, two};
+    CHECK(a.sendShots(fired, {}) == 2);
+    CHECK(fired[0].seq == 1);
+    CHECK(fired[1].seq == 2);
+    CHECK(fired[0].tick != 0);
+    ShotImpact hit;
+    hit.shooter = a.avatar();
+    hit.seq = fired[1].seq;
+    hit.target = 0x000A77F0u;
+    hit.point = {1200.5f, -340.25f, 4000.0f};
+    hit.normal = {0.0f, 0.0f, -1.0f};
+    std::vector<Shot> none;
+    CHECK(a.sendShots(none, {hit}) == 1);
+    pump();
+
+    // Everyone else has each of them once, although each travelled twice.
+    for (const Got* g : {&hostGot, &bGot}) {
+        REQUIRE(g->shots.size() == 2);
+        CHECK(g->shots[0].seq == 1);
+        CHECK(g->shots[0].weapon == one.weapon);
+        CHECK(g->shots[0].ammo == one.ammo);
+        CHECK(g->shots[0].projectile == one.projectile);
+        CHECK(g->shots[0].origin == one.origin);
+        CHECK(g->shots[0].speed == one.speed);
+        CHECK(g->shots[0].dir.x == doctest::Approx(0.6f).epsilon(0.001));
+        CHECK(g->shots[0].dir.y == doctest::Approx(-0.8f).epsilon(0.001));
+        CHECK(g->shots[1].dir.z == doctest::Approx(1.0f).epsilon(0.001));
+        REQUIRE(g->impacts.size() == 1);
+        CHECK(g->impacts[0].seq == 2);
+        CHECK(g->impacts[0].target == hit.target);
+        CHECK(g->impacts[0].point == hit.point);
+        CHECK(g->impacts[0].normal.z == doctest::Approx(-1.0f).epsilon(0.01));
+    }
+    CHECK(aGot.shots.empty());  // not back to the shooter
+
+    // Nobody shoots as someone else.
+    std::vector<Shot> forged{one};
+    forged[0].shooter = b.avatar();
+    CHECK(a.sendShots(forged, {}) == 0);
+    CHECK(host.sendShots(forged, {}) == 0);
+    auto raw = makeLoopbackTransport(hub);
+    const auto c = raw->connect("host");
+    raw->send(c, encode(Shots{{forged[0]}, {}}), Channel::Reliable);
+    pump();
+    CHECK(bGot.shots.size() == 2);
+    CHECK(hostGot.shots.size() == 2);
+
+    // The host's own character and its NPCs shoot too; their numbers are their own.
+    Shot hostShot = one;
+    hostShot.shooter = host.avatar();
+    std::vector<Shot> hostFired{hostShot};
+    CHECK(host.sendShots(hostFired, {}) == 1);
+    CHECK(hostFired[0].seq == 1);
+    pump();
+    REQUIRE(aGot.shots.size() == 1);
+    CHECK(aGot.shots[0].shooter == host.avatar());
+    CHECK(bGot.shots.size() == 3);
+
+    // On the wire: the first copy must arrive, the second may be lost.
+    CHECK(isReliable(Shots{{one}, {}}));
+    CHECK_FALSE(isReliable(Shots{{one}, {}, true}));
+    Shots many;
+    many.shots.assign(kMaxBatchShots + 5, one);
+    const auto back = decode(encode(many));
+    REQUIRE(back);
+    CHECK(std::get<Shots>(*back).shots.size() == kMaxBatchShots);
+
+    // More than fits one packet is split, nothing is dropped.
+    std::vector<Shot> burst(kMaxBatchShots + 5, one);
+    CHECK(a.sendShots(burst, {}) == kMaxBatchShots + 5);
+    pump();
+    CHECK(bGot.shots.size() == 3 + kMaxBatchShots + 5);
+    CHECK(bGot.shots.back().seq == 2 + kMaxBatchShots + 5);
+}

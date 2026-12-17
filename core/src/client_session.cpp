@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <format>
 
 #include "wp/session.h"
@@ -33,6 +34,8 @@ void ClientSession::leave() {
 
 void ClientSession::update(Tick now) {
     now_ = now;
+    if (state_ == State::InSession)
+        for (const auto& copy : events_.due()) send(copy);
     TransportEvent ev;
     while (transport_.poll(ev)) {
         if (ev.conn != conn_) continue;
@@ -127,8 +130,19 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
     } else if (auto* s = std::get_if<ActorSnapshot>(&*msg)) {
         if (registry_.isOwner(s->state.id, id_)) return;  // we are the authority; ignore echoes
         if (!registry_.find(s->state.id)) registry_.insert({s->state.id, EntityKind::Npc, kHostPlayer, 0});
-        remote_[s->state.id].push(s->state, now_);
-        if (cb_.onActorState) cb_.onActorState(s->state);
+        if (remote_[s->state.id].push(s->state, now_) && cb_.onActorState) cb_.onActorState(s->state);
+    } else if (auto* batch = std::get_if<SnapshotBatch>(&*msg)) {
+        for (const auto& st : batch->states) {
+            if (registry_.isOwner(st.id, id_)) continue;  // we are the authority; ignore echoes
+            if (!registry_.find(st.id)) registry_.insert({st.id, EntityKind::Npc, kHostPlayer, 0});
+            if (remote_[st.id].push(st, now_) && cb_.onActorState) cb_.onActorState(st);
+        }
+    } else if (auto* moves = std::get_if<ObjectMoves>(&*msg)) {
+        if (cb_.onObjects) cb_.onObjects(moves->objects, false);
+    } else if (auto* rest = std::get_if<ObjectRest>(&*msg)) {
+        if (cb_.onObjects) cb_.onObjects(rest->objects, true);
+    } else if (auto* gone = std::get_if<ObjectGone>(&*msg)) {
+        if (cb_.onObjectGone) cb_.onObjectGone(*gone);
     } else if (auto* o = std::get_if<OwnershipChange>(&*msg)) {
         if (!registry_.find(o->id)) registry_.insert({o->id, EntityKind::Npc, o->owner, 0});
         else registry_.setOwner(o->id, o->owner);
@@ -154,8 +168,12 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         log(LogLevel::Debug, std::format("guest: hit {} -> {} ({:.1f} damage) for us to apply", hit->attacker,
                                          hit->target, hit->damage));
         if (cb_.onHit) cb_.onHit(*hit);
+    } else if (auto* sh = std::get_if<Shots>(&*msg)) {
+        const Shots fresh = shotLedger_.fresh(*sh, [&](NetId id) { return !registry_.isOwner(id, id_); });
+        if ((!fresh.shots.empty() || !fresh.impacts.empty()) && cb_.onShots) cb_.onShots(fresh.shots, fresh.impacts);
     } else if (auto* ev = std::get_if<AnimEvent>(&*msg)) {
         if (registry_.isOwner(ev->actor, id_)) return;  // ours: we already played it
+        if (!events_.firstTime(*ev)) return;             // a copy of one we have
         if (cb_.onAnimEvent) cb_.onAnimEvent(*ev);
     } else if (auto* c = std::get_if<Chat>(&*msg)) {
         if (cb_.onChat) cb_.onChat(*c);
@@ -188,10 +206,60 @@ std::uint16_t ClientSession::requestInteract(InteractRequest req) {
 void ClientSession::sendHit(const HitEvent& hit) { send(hit); }
 void ClientSession::sendChat(const std::string& text) { send(Chat{id_, text}); }
 
-bool ClientSession::sendAnimEvent(NetId actor, const std::string& name) {
+bool ClientSession::sendAnimEvent(NetId actor, const std::string& name, Tick tick) {
     if (state_ != State::InSession || name.empty() || !registry_.isOwner(actor, id_)) return false;
-    send(AnimEvent{actor, name});
+    const int copies = std::clamp(cfg_.eventRepeat, 0, 3);
+    AnimEvent ev = events_.stamp(AnimEvent{actor, name, tick ? tick : now_}, now_, copies - 1);
+    send(ev);
+    if (copies > 0) {
+        ev.fast = true;
+        send(ev);
+    }
     return true;
+}
+
+std::size_t ClientSession::publishMany(const std::vector<ActorState>& states) {
+    if (state_ != State::InSession) return 0;
+    std::vector<ActorState> own;
+    for (const auto& s : states)
+        if (registry_.isOwner(s.id, id_)) own.push_back(s);
+    const auto batches = batchWithRepeats(own, sentPast_, cfg_.snapshotRepeat);
+    for (const auto& b : batches) send(b);
+    return batches.size();
+}
+
+void ClientSession::sendObjects(std::vector<ObjectState> objects, bool rest) {
+    if (state_ != State::InSession) return;
+    for (auto& o : objects) o.owner = id_;
+    for (std::size_t i = 0; i < objects.size(); i += kMaxBatchObjects) {
+        std::vector<ObjectState> part(objects.begin() + static_cast<std::ptrdiff_t>(i),
+                                      objects.begin() + static_cast<std::ptrdiff_t>(std::min(objects.size(), i + kMaxBatchObjects)));
+        if (rest) send(ObjectRest{std::move(part)});
+        else send(ObjectMoves{std::move(part)});
+    }
+}
+
+void ClientSession::sendObjectGone(std::uint32_t ref, PlayerId owner) {
+    if (state_ == State::InSession) send(ObjectGone{owner == kNoPlayer ? id_ : owner, ref});
+}
+
+std::size_t ClientSession::sendShots(std::vector<Shot>& shots, const std::vector<ShotImpact>& impacts) {
+    if (state_ != State::InSession) return 0;
+    std::size_t count = 0;
+    auto packets = shotLedger_.outgoing(shots, impacts, [&](NetId id) { return registry_.isOwner(id, id_); }, now_, count);
+    for (auto& p : packets) {
+        send(p);
+        if (cfg_.eventRepeat > 0) {
+            p.fast = true;
+            send(p);
+        }
+    }
+    return count;
+}
+
+std::optional<double> ClientSession::playbackTick(NetId id, double nowTick) const {
+    const auto it = remote_.find(id);
+    return it == remote_.end() ? std::nullopt : it->second.playbackTick(nowTick);
 }
 
 bool ClientSession::publishAppearance(Appearance a) {

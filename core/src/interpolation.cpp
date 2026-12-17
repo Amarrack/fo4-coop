@@ -1,6 +1,7 @@
 #include "wp/interpolation.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <numbers>
 
@@ -23,14 +24,23 @@ float dist(Vec3 a, Vec3 b) {
     return std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
 }
 
+std::atomic<double> gDelayMin{2.0}, gDelayPerJitter{2.0}, gDelayMax{20.0};
+
 bool isJump(const ActorState& a, const ActorState& b) {
     return (b.flags & ActorFlags::kTeleported) || dist(a.pos, b.pos) > SnapshotBuffer::kSnapDistance;
 }
 
 }  // namespace
 
-void SnapshotBuffer::push(const ActorState& s, double arrivalTick) {
-    if (!buf_.empty() && s.tick <= buf_.back().tick) return;
+void SnapshotBuffer::setDelay(double minTicks, double perJitter, double maxTicks) {
+    minTicks = std::clamp(minTicks, 0.0, 60.0);
+    gDelayMin = minTicks;
+    gDelayPerJitter = std::clamp(perJitter, 0.0, 10.0);
+    gDelayMax = std::clamp(maxTicks, minTicks, 120.0);
+}
+
+bool SnapshotBuffer::push(const ActorState& s, double arrivalTick) {
+    if (!buf_.empty() && s.tick <= buf_.back().tick) return false;
     if (arrivalTick >= 0) {
         const double sample = arrivalTick - static_cast<double>(s.tick);
         if (!haveOffset_) {
@@ -46,14 +56,24 @@ void SnapshotBuffer::push(const ActorState& s, double arrivalTick) {
     }
     buf_.push_back(s);
     while (buf_.size() > capacity_) buf_.pop_front();
+    return true;
 }
 
-double SnapshotBuffer::renderDelay() const { return std::clamp(2.0 + 2.0 * jitter_, 2.0, 10.0); }
+double SnapshotBuffer::renderDelay() const {
+    const double lo = gDelayMin.load(), hi = gDelayMax.load();
+    return std::clamp(lo + gDelayPerJitter.load() * jitter_, lo, hi);
+}
 
-std::optional<ActorState> SnapshotBuffer::sampleNow(double nowTick) const {
+std::optional<double> SnapshotBuffer::playbackTick(double nowTick) const {
     if (buf_.empty()) return std::nullopt;
     const double senderNow = haveOffset_ ? nowTick - offset_ : static_cast<double>(buf_.back().tick);
-    return sample(senderNow - renderDelay());
+    return senderNow - renderDelay();
+}
+
+std::optional<ActorState> SnapshotBuffer::sampleNow(double nowTick) const {
+    const auto at = playbackTick(nowTick);
+    if (!at) return std::nullopt;
+    return sample(*at);
 }
 
 std::optional<Tick> SnapshotBuffer::newestTick() const {

@@ -1,5 +1,6 @@
 #include "npcs.h"
 #include "diag.h"
+#include "objects.h"
 
 #include <algorithm>
 #include <atomic>
@@ -45,6 +46,7 @@ std::atomic<bool> g_spawned{true};       // npc_spawned: actors created while pl
 std::atomic<bool> g_suppress{true};      // npc_suppress_local: a guest hides the actors only its own game created
 std::atomic<bool> g_restrain{false};     // npc_restrain: a guest's copies are also restrained by script
 std::atomic<bool> g_cleanup{true};       // npc_cleanup: undo after a load what a save kept from a session
+std::atomic<bool> g_bodies{true};        // npc_bodies: a guest's bodies are moved to where the host's lie
 
 std::mutex       g_hitMtx;
 std::vector<Hit> g_hits;  // under g_hitMtx
@@ -151,9 +153,9 @@ void sampleGraph(RE::Actor* actor, const std::vector<anim_drive::Var>& vars, Act
 
 void configure(const Settings& s) {
     g_on = s.syncNpcs;
-    g_every = std::clamp(s.npcEvery, 1, 15);
+    g_every = std::clamp(s.npcEvery, 1, 30);
     g_range = std::clamp(s.npcRangeMeters, 5.f, 150.f) * kUnitsPerMeter;
-    g_max = static_cast<std::size_t>(std::clamp(s.npcMax, 1, 30));
+    g_max = static_cast<std::size_t>(std::clamp(s.npcMax, 1, 80));
     g_place = s.npcPlace;
     g_hold = s.npcHold != "none";
     g_events = s.npcEvents;
@@ -166,6 +168,7 @@ void configure(const Settings& s) {
     g_suppress = s.npcSuppressLocal;
     g_restrain = s.npcRestrain;
     g_cleanup = s.npcCleanup;
+    g_bodies = s.npcBodies;
     g_stateEvery = (std::max)(1, s.standinStateEvery);
     {
         std::vector<anim_drive::Var> vars;
@@ -196,6 +199,11 @@ std::vector<Sample> sampleHost(Tick tick) {
     std::vector<Sample> out;
     auto* player = RE::PlayerCharacter::GetSingleton();
     if (!enabled() || !player || !player->parentCell) return out;
+    // Asked 60 times a second, but the game only moves when a frame runs: a second read
+    // in the same frame has nothing new to say.
+    static unsigned long long lastFrame = 0;
+    if (main_thread::frameNumber() == lastFrame) return out;
+    lastFrame = main_thread::frameNumber();
     const auto here = player->GetPosition();
     const auto now = clock::now();
     std::vector<anim_drive::Var> vars;
@@ -266,14 +274,12 @@ std::vector<Sample> sampleHost(Tick tick) {
             if (moved > SnapshotBuffer::kSnapDistance) {
                 s.flags |= ActorFlags::kTeleported;
                 sent.vel = {};
-            } else if (dt >= 0.025f && dt < 0.5f) {
-                sent.vel = step * (1.f / dt);
+            } else if (dt >= 0.004f && dt < 0.5f) {
+                // Smoothed a little: one frame's step alone is a noisy speed at 60 reads a second.
+                const Vec3 v = step * (1.f / dt);
+                sent.vel = sent.vel * 0.5f + v * 0.5f;
             } else if (dt >= 0.5f) {
                 sent.vel = {};
-            }
-            if (dt < 0.025f) {  // two reads in one frame: nothing new to say
-                sent.lastSent = now;
-                continue;
             }
         }
         s.vel = sent.vel;
@@ -297,13 +303,14 @@ std::vector<Sample> sampleHost(Tick tick) {
         out.push_back(std::move(smp));
     }
     // An actor whose animation stopped because it died: guests must still hear that it is
-    // dead, so it is sent for two more seconds with the dead flag.
+    // dead, and where its body comes to lie, so it is sent for six more seconds with the
+    // dead flag.
     for (auto& [id, sent] : g_sent) {
         if (ids.count(id)) continue;
         auto* actor = loadedActor(id);
         if (!actor || !isDead(actor)) continue;
         if (sent.deadSince == clock::time_point{}) sent.deadSince = now;
-        if (now - sent.deadSince > std::chrono::seconds(2)) continue;
+        if (now - sent.deadSince > std::chrono::seconds(6)) continue;
         if (!sent.deadLogged) {
             sent.deadLogged = true;
             LOG_I(Sync, "npcs: {:08X} ({}) is dead in our game", id, sent.name);
@@ -823,6 +830,19 @@ void apply(const std::vector<View>& views) {
         }
         auto& m = it->second;
         letGo(m);
+        // A body lies where the host's lies: bodies fall their own way on every PC, so
+        // ours is moved once, when the host has stopped reporting it (npc_bodies).
+        if (g_bodies && m.hostDead && m.haveTarget && m.localRef) {
+            auto* form = RE::TESForm::GetFormByID(m.localRef);
+            auto* body = form ? form->As<RE::Actor>() : nullptr;
+            if (body && isDead(body) && body->Get3D()) {
+                const float off = distance(m.target.pos, body->GetPosition()) / kUnitsPerMeter;
+                const bool move = off > 1.f && off < 60.f;
+                const bool sent = move && scriptSetPosition(body, m.target.pos.x, m.target.pos.y, m.target.pos.z + 20.f);
+                LOG_I(Sync, "npc {:08X} ({}): its body lies {:.1f} m from the host's; {}", m.refForm, m.name, off,
+                      !move ? "left there" : sent ? "moved to the host's spot (call sent)" : "moving it was REFUSED");
+            }
+        }
         if (m.placed) removeCopy(m.placed, "the host stopped sending its actor");
         if (m.met)
             LOG_I(Sync, "npc {:08X} ({}): the host stopped sending it; back to our own game ({} events replayed)",
@@ -973,6 +993,7 @@ std::vector<std::string> debugLines() {
         lines = g_debug;
     }
     for (auto& line : aggro::debugLines()) lines.push_back(std::move(line));
+    for (auto& line : objects::debugLines()) lines.push_back(std::move(line));
     return lines;
 }
 
