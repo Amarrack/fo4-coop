@@ -1,5 +1,5 @@
 #pragma once
-// The host's sky, clock and a stopgap for dying.
+// The host's sky and clock, and "can't die" for players in a session.
 //
 // Weather and time of day (second Steam test, Dec 16: a storm on one screen, sun on the
 // other). The host's game decides both:
@@ -12,9 +12,9 @@
 // INI: sync_weather, sync_time.
 //
 // Dying (player_essential). A player who dies is sent to their last save by the game, and
-// with no save, to the main menu: the session is over for them. Until the downed / revive
-// rules of the design are built, a player in a session can't die: at no health the
-// character goes down and gets up again (the game's own "essential" rule).
+// with no save, to the main menu: the session is over for them. So a player in a session
+// can't die: at no health the character goes down (the game's own "essential" rule).
+// What happens then (stay down, revive, party wipe) is party_life.h.
 //
 // Game thread unless it says otherwise.
 #include <string>

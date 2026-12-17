@@ -20,6 +20,7 @@ struct PartyMember {
     bool        isHost = false;
     bool        isLocal = false;
     bool        sneaking = false;
+    bool        down = false;   // out of health, waiting for a stimpak
 };
 
 struct CoopStatus {

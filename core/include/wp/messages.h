@@ -11,7 +11,7 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 10;
+inline constexpr std::uint16_t kProtocolVersion = 11;
 
 enum class MsgType : std::uint8_t {
     Hello = 1,
@@ -39,6 +39,11 @@ enum class MsgType : std::uint8_t {
     ObjectGone,
     Shots,
     WorldState,
+    PlayerLife,
+    StimpakRequest,
+    StimpakUsed,
+    RespawnRequest,
+    PartyRespawn,
 };
 
 enum class RejectReason : std::uint8_t {
@@ -297,11 +302,49 @@ struct WorldState {
     bool          operator==(const WorldState&) const = default;
 };
 
+// Dying in co-op. A player whose character runs out of health goes down and stays down
+// until a partner uses a stimpak on them. When every player is down at once, the host
+// sends the whole party to a settlement (PartyRespawn). Nothing is reloaded.
+//
+// A player's character went down, or is up again without anyone's help (a save was
+// loaded, the game got it up). A guest reports its own (the host fills in `player`); the
+// host tells everyone, also who joins later.
+struct PlayerLife {
+    PlayerId player = kNoPlayer;
+    bool     down = false;
+    bool     operator==(const PlayerLife&) const = default;
+};
+// To the host: "I use one of my stimpaks on `target`". The host answers everyone with
+// StimpakUsed, or says nothing when it can't be (the asker is down, no such player).
+struct StimpakRequest { PlayerId target = kNoPlayer; };
+// Host -> all: `by` used a stimpak on `target`. `revived`: the target was down and gets
+// up; otherwise the target is only healed. `by` pays the stimpak when this arrives.
+struct StimpakUsed {
+    PlayerId target = kNoPlayer;
+    PlayerId by = kNoPlayer;
+    bool     revived = false;
+    bool     operator==(const StimpakUsed&) const = default;
+};
+// To the host, from a player who is down: "I give up waiting": that player alone is
+// sent to a settlement.
+struct RespawnRequest {};
+// Host -> all: go to `place` (a reference of the world, the same id on every PC: a
+// settlement's workbench; 0 = the receiver's own fallback) and stand up there. `player`
+// = kNoPlayer: everyone (the whole party was down); otherwise only that player (gave
+// up). `number` counts these per session, for the logs.
+struct PartyRespawn {
+    PlayerId      player = kNoPlayer;
+    std::uint32_t place = 0;
+    std::uint16_t number = 0;
+    bool          operator==(const PartyRespawn&) const = default;
+};
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat,
                              ActorSnapshot, OwnershipChange, InteractRequest, InteractResult,
                              HitEvent, Chat, Appearance, Equipment, Ping, Pong, AnimEvent,
                              NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves, ObjectRest, ObjectGone,
-                             Shots, WorldState>;
+                             Shots, WorldState, PlayerLife, StimpakRequest, StimpakUsed, RespawnRequest,
+                             PartyRespawn>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

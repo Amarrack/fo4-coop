@@ -15,6 +15,7 @@
 #include "diag.h"
 #include "frame_pace.h"
 #include "npcs.h"
+#include "party_life.h"
 #include "puppets.h"
 #include "main_thread.h"
 #include "screen_fx.h"
@@ -84,6 +85,11 @@ void drawDebugTab(float scale) {
     const auto npcLines = npcs::debugLines();
     if (npcLines.empty()) ImGui::TextDisabled("none sent or followed");
     for (const auto& l : npcLines) ImGui::TextWrapped("%s", l.c_str());
+
+    theme::section("DYING");
+    const auto lifeLines = party_life::debugLines();
+    if (lifeLines.empty()) ImGui::TextDisabled("not in a session");
+    for (const auto& l : lifeLines) ImGui::TextWrapped("%s", l.c_str());
 
     theme::section("REPORT");
     if (theme::button("SAVE REPORT", 160 * scale)) startReport();
@@ -339,14 +345,38 @@ void drawPartyFrames(const CoopStatus& st, float scale) {
                        ImGuiWindowFlags_NoSavedSettings;
     if (ImGui::Begin("##partyframes", nullptr, flags)) {
         for (const auto* m : others) {
-            const auto label = std::format("{}{}{}", m->isHost ? "* " : "", m->name.empty() ? "(unnamed)" : m->name,
-                                           m->sneaking ? "  [HIDDEN]" : "");
+            const auto label = std::format("{}{}{}{}", m->isHost ? "* " : "", m->name.empty() ? "(unnamed)" : m->name,
+                                           m->down ? "  [DOWN]" : "", m->sneaking && !m->down ? "  [HIDDEN]" : "");
             ImGui::TextUnformatted(label.c_str());
             healthBar(m->health, 200.f * scale, 14.f * scale);
             ImGui::Spacing();
         }
     }
     ImGui::End();
+}
+
+// Dying in co-op: "you are down", "revive X", "regrouping" (see party_life.h), low in the
+// middle of the screen.
+void drawLifeBanner(float scale) {
+    const auto b = party_life::banner();
+    if (b.title.empty() && b.line.empty()) return;
+    const auto& io = ImGui::GetIO();
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.70f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowBgAlpha(0.55f);
+    const auto flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                       ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
+                       ImGuiWindowFlags_NoSavedSettings;
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.f * scale, 12.f * scale));
+    if (ImGui::Begin("##lifebanner", nullptr, flags)) {
+        if (!b.title.empty()) {
+            ImGui::SetWindowFontScale(1.5f);
+            ImGui::TextUnformatted(b.title.c_str());
+            ImGui::SetWindowFontScale(1.0f);
+        }
+        if (!b.line.empty()) ImGui::TextUnformatted(b.line.c_str());
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
 }
 
 }  // namespace
@@ -359,6 +389,7 @@ void draw(bool menuOpen, float scale) {
     if (CoopService::get().settings().partyFrames &&
         (st.mode == CoopStatus::Mode::Hosting || st.mode == CoopStatus::Mode::InSession))
         drawPartyFrames(st, scale);
+    drawLifeBanner(scale);
     if (menuOpen) drawCoopWindow(st, scale);
 }
 

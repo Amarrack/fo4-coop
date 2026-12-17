@@ -177,6 +177,19 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (cb_.onAnimEvent) cb_.onAnimEvent(*ev);
     } else if (auto* world = std::get_if<WorldState>(&*msg)) {
         if (cb_.onWorld) cb_.onWorld(*world);
+    } else if (auto* life = std::get_if<PlayerLife>(&*msg)) {
+        log(LogLevel::Info, std::format("guest: player {} is {}", static_cast<int>(life->player), life->down ? "DOWN" : "up again"));
+        if (cb_.onLife) cb_.onLife(*life);
+    } else if (auto* used = std::get_if<StimpakUsed>(&*msg)) {
+        log(LogLevel::Info, std::format("guest: player {} used a stimpak on player {}: {}", static_cast<int>(used->by),
+                                        static_cast<int>(used->target), used->revived ? "revived" : "healed"));
+        if (cb_.onStimpak) cb_.onStimpak(*used);
+    } else if (auto* re = std::get_if<PartyRespawn>(&*msg)) {
+        log(LogLevel::Info, std::format("guest: respawn {}: {} to place {:08X}", re->number,
+                                        re->player == kNoPlayer ? std::string("the whole party goes")
+                                                                : std::format("player {} goes", static_cast<int>(re->player)),
+                                        re->place));
+        if (cb_.onRespawn) cb_.onRespawn(*re);
     } else if (auto* c = std::get_if<Chat>(&*msg)) {
         if (cb_.onChat) cb_.onChat(*c);
     } else if (auto* look = std::get_if<Appearance>(&*msg)) {
@@ -207,6 +220,16 @@ std::uint16_t ClientSession::requestInteract(InteractRequest req) {
 
 void ClientSession::sendHit(const HitEvent& hit) { send(hit); }
 void ClientSession::sendChat(const std::string& text) { send(Chat{id_, text}); }
+
+void ClientSession::setLife(bool down) {
+    if (state_ == State::InSession) send(PlayerLife{id_, down});
+}
+void ClientSession::useStimpak(PlayerId target) {
+    if (state_ == State::InSession) send(StimpakRequest{target});
+}
+void ClientSession::giveUp() {
+    if (state_ == State::InSession) send(RespawnRequest{});
+}
 
 bool ClientSession::sendAnimEvent(NetId actor, const std::string& name, Tick tick) {
     if (state_ != State::InSession || name.empty() || !registry_.isOwner(actor, id_)) return false;

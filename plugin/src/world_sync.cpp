@@ -118,8 +118,8 @@ void sessionStarted(bool host) {
     if (g_essential) {
         intro_skip::runConsole("setessential 7 1");
         g_madeEssential = true;
-        LOG_I(Sync, "world: our character can't die while in this session (player_essential = 1): at no health it goes down "
-                    "and gets up again. A stopgap until downed and revive are built");
+        LOG_I(Sync, "world: our character can't die while in this session (player_essential = 1): at no health it goes "
+                    "down (see the \"life:\" lines for what happens then)");
     }
     LOG_I(Sync, "world: session started for us as {}", host ? "the host: our sky and clock are everyone's" : "a guest: we follow the host's sky and clock");
 }

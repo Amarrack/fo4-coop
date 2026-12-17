@@ -23,6 +23,7 @@
 #include "main_thread.h"
 #include "npcs.h"
 #include "objects.h"
+#include "party_life.h"
 #include "puppets.h"
 #include "steam_net.h"
 #include "world_sync.h"
@@ -111,6 +112,7 @@ void CoopService::configure(const Settings& s) {
     aggro::configure(s);
     objects::configure(s);
     world_sync::configure(s);
+    party_life::configure(s);
 }
 
 void CoopService::start(const Settings& s) {
@@ -133,6 +135,7 @@ void CoopService::start(const Settings& s) {
     aggro::configure(s);
     objects::configure(s);
     world_sync::configure(s);
+    party_life::configure(s);
     {
         std::scoped_lock l2(shared_);
         status_ = {};
@@ -423,6 +426,7 @@ void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
 
         if (player->IsSneaking()) s.flags |= ActorFlags::kSneaking;
         if (player->GetWeaponMagicDrawn()) s.flags |= ActorFlags::kWeaponDrawn;
+        if (party_life::isDown()) s.flags |= ActorFlags::kDowned;   // out of health, waiting for a stimpak
 
         if (settings.animSync) sampleAnimation(player, s);
 
@@ -594,6 +598,12 @@ void CoopService::Impl::run(std::stop_token stop) {
     };
     // Guest: the host's sky and clock (see world_sync.h).
     cb.onWorld = [](const WorldState& w) { main_thread::post([w] { world_sync::apply(w); }); };
+    // Dying in co-op: who is down, stimpaks, respawns (see party_life.h).
+    cb.onLife = [](const PlayerLife& l) { main_thread::post([l] { party_life::onLife(l); }); };
+    cb.onStimpak = [](const StimpakUsed& u) { main_thread::post([u] { party_life::onStimpak(u); }); };
+    cb.onRespawn = [](const PartyRespawn& r) { main_thread::post([r] { party_life::onRespawn(r); }); };
+    cb.onWipe = [] { main_thread::post([] { party_life::onWipe(); }); };
+    cb.onGiveUp = [](PlayerId p) { main_thread::post([p] { party_life::onGiveUp(p); }); };
     // Guest: the actors of the host's world it is sending us (see npcs.h).
     std::unordered_set<NetId> hostNpcs;
     cb.onNpcSpawn = [&hostNpcs](const NpcSpawn& n) {
@@ -685,7 +695,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         bool       fresh = false;
     };
     const auto worldBox = std::make_shared<WorldBox>();
-    Tick nextWorldRead = 0;
+    Tick nextWorldRead = 0, nextLifeLook = 0;
     bool worldSessionTold = false;
     bool npcSending = false, npcViewsPosted = false;
     std::uint64_t npcEventsSent = 0, npcSnapshotsSent = 0, npcPacketsSent = 0;
@@ -807,6 +817,42 @@ void CoopService::Impl::run(std::stop_token stop) {
                 worldBox->fresh = false;
             }
             if (world) host->sendWorld(*world);
+        }
+        // Dying in co-op: our own character is watched on the game thread; what it decides
+        // (we went down, a stimpak for a partner, giving up, the host's respawn place) goes
+        // out from here. It keeps running while something is in progress, also when the
+        // last guest just left.
+        if (party_life::enabled() && ownPlayer != kNoPlayer && (inSession || party_life::busy())) {
+            if (tick >= nextLifeLook) {
+                nextLifeLook = tick + static_cast<Tick>(kTickRate / 20);
+                std::vector<party_life::Partner> partners;
+                const auto& lifeReg = host ? host->registry() : guest->registry();
+                for (NetId id : host ? host->remoteAvatars() : guest->remoteAvatars()) {
+                    const auto* e = lifeReg.find(id);
+                    if (!e) continue;
+                    party_life::Partner p{e->owner, id, {}};
+                    if (auto n = names.find(e->owner); n != names.end()) p.name = n->second;
+                    partners.push_back(std::move(p));
+                }
+                main_thread::post([we = ownPlayer, isHost = host.has_value(), partners = std::move(partners)] {
+                    party_life::update(we, isHost, partners);
+                });
+            }
+            const auto life = party_life::take();
+            if (life.life) {
+                if (host) host->setLife(*life.life);
+                else guest->setLife(*life.life);
+            }
+            for (const PlayerId target : life.stimpaks) {
+                if (host) host->useStimpak(target);
+                else guest->useStimpak(target);
+            }
+            if (life.giveUp && guest) guest->giveUp();
+            if (host)
+                for (const auto& [player, place] : life.respawns) {
+                    const PartyRespawn sent = host->respawn(player, place);
+                    main_thread::post([sent] { party_life::onRespawn(sent); });
+                }
         }
         if (objects::enabled() && inSession && ownPlayer != kNoPlayer) {
             if (tick >= nextObjectRead) {
@@ -1032,9 +1078,11 @@ void CoopService::Impl::run(std::stop_token stop) {
         const PlayerId me = host ? kHostPlayer : guest->playerId();
         if (st.mode == CoopStatus::Mode::Hosting || st.mode == CoopStatus::Mode::InSession) {
             st.party.push_back({me, settings.name, localHealth, me == kHostPlayer, true, localSneak});
+            st.party.back().down = party_life::isDown();
             for (const auto& [id, n] : names) {
                 if (id == me) continue;
                 PartyMember m{id, n, 1.0f, id == kHostPlayer, false, false};
+                m.down = party_life::isDown(id);
                 if (auto it = byOwner.find(id); it != byOwner.end()) {
                     m.health = it->second.health;
                     m.sneaking = (it->second.flags & ActorFlags::kSneaking) != 0;
@@ -1059,6 +1107,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         aggro::clear();
         objects::clear();
         world_sync::sessionEnded();
+        party_life::sessionEnded();
     });
 }
 

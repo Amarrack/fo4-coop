@@ -1703,6 +1703,9 @@ bool scriptStartCombat(RE::Actor* enemy, RE::Actor* target) {
     return enemy && target && fire(enemy, "StartCombat", target, true);
 }
 
+bool scriptNoBleedoutRecovery(RE::Actor* actor, bool on) { return actor && fire(actor, "SetNoBleedoutRecovery", on); }
+bool scriptResetHealthAndLimbs(RE::Actor* actor) { return actor && fire(actor, "ResetHealthAndLimbs"); }
+
 bool scriptKill(RE::Actor* actor) {
     if (!actor) return false;
     return fire(actor, "Kill", static_cast<RE::Actor*>(nullptr));

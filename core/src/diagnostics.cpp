@@ -58,6 +58,11 @@ std::string msgTypeName(std::uint8_t type) {
         case MsgType::ObjectGone: return "ObjectGone";
         case MsgType::Shots: return "Shots";
         case MsgType::WorldState: return "WorldState";
+        case MsgType::PlayerLife: return "PlayerLife";
+        case MsgType::StimpakRequest: return "StimpakRequest";
+        case MsgType::StimpakUsed: return "StimpakUsed";
+        case MsgType::RespawnRequest: return "RespawnRequest";
+        case MsgType::PartyRespawn: return "PartyRespawn";
     }
     return "type " + std::to_string(type);
 }

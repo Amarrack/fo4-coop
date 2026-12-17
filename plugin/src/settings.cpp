@@ -156,6 +156,12 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "standin_teammate") s.standinTeammate = toBool(val);
         else if (key == "friendly_fire") s.friendlyFire = toBool(val);
         else if (key == "player_essential") s.playerEssential = toBool(val);
+        else if (key == "downed") s.downed = toBool(val);
+        else if (key == "revive_key") s.reviveKey = static_cast<int>(std::stoul(val, nullptr, 16));
+        else if (key == "revive_health") s.reviveHealth = std::stof(val);
+        else if (key == "revive_range") s.reviveRange = std::stof(val);
+        else if (key == "wipe_caps") s.wipeCaps = std::stof(val);
+        else if (key == "give_up_seconds") s.giveUpSeconds = std::stof(val);
         else if (key == "sync_weather") s.syncWeather = toBool(val);
         else if (key == "sync_time") s.syncTime = toBool(val);
         else if (key == "player_damage") s.playerDamage = toBool(val);
