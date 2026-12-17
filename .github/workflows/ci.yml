@@ -48,6 +48,19 @@ jobs:
           xmake build -y WastelandParty
       - name: Generate stand-in plugin (WastelandParty.esl)
         run: python tools/esl/make_standins.py dist/WastelandParty.esl
+      - name: Stamp the build (version and commit time)
+        shell: pwsh
+        run: |
+          $ver = "0.1.0-" + "${{ github.sha }}".Substring(0, 7)
+          "WP_VERSION=$ver" | Out-File -Append $env:GITHUB_ENV
+          # Commit time (UTC) orders builds: the launcher never replaces a newer build with an older one.
+          $ct = [long]((git show -s "--format=%ct" HEAD) | Select-Object -First 1)
+          if (-not $ct) { throw "could not read the commit time" }
+          $built = [DateTimeOffset]::FromUnixTimeSeconds($ct).UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ")
+          "WP_BUILT=$built" | Out-File -Append $env:GITHUB_ENV
+          # Ships next to the DLL by every route (artifact, zip, installer, launcher), so the
+          # launcher can always tell which build is installed.
+          Set-Content -NoNewline -Path dist/WastelandParty.version -Value ($ver + "`r`n" + $built)
       - uses: actions/upload-artifact@v6
         with:
           name: WastelandParty-plugin
@@ -56,6 +69,7 @@ jobs:
             build/windows/**/WastelandParty.pdb
             dist/WastelandParty.ini
             dist/WastelandParty.esl
+            dist/WastelandParty.version
       - name: Stage files for the installer and the mod-manager zip
         shell: pwsh
         run: |
@@ -67,15 +81,10 @@ jobs:
           if ($pdb) { Copy-Item $pdb.FullName $plugins }
           Copy-Item dist/WastelandParty.ini $plugins
           Copy-Item dist/WastelandParty.esl installer/stage/Data/
-          $ver = "0.1.0-" + "${{ github.sha }}".Substring(0, 7)
-          "WP_VERSION=$ver" | Out-File -Append $env:GITHUB_ENV
+          $ver = $env:WP_VERSION
           Set-Content -NoNewline installer/stage/version.txt $ver
-          # Commit time (UTC) orders builds: the launcher never replaces a newer build with an older one.
-          $ct = [long]((git show -s "--format=%ct" HEAD) | Select-Object -First 1)
-          if (-not $ct) { throw "could not read the commit time" }
-          $built = [DateTimeOffset]::FromUnixTimeSeconds($ct).UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ")
-          "WP_BUILT=$built" | Out-File -Append $env:GITHUB_ENV
-          Set-Content -NoNewline -Path installer/stage/build.txt -Value $built
+          Set-Content -NoNewline -Path installer/stage/build.txt -Value $env:WP_BUILT
+          Copy-Item dist/WastelandParty.version $plugins
           # Mod-manager zip (MO2 / Vortex): Data-root layout plus fomod/info.xml
           $mm = "installer/output/modmanager"
           New-Item -ItemType Directory -Force "$mm/fomod" | Out-Null

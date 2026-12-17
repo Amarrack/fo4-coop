@@ -70,7 +70,7 @@ namespace WastelandParty.Launcher
             }
 
             AddSpanning(grid, new Rule("CO-OP MOD"));
-            modRow.Action = Theme.Button("REINSTALL");
+            modRow.Action = Theme.Button("> UPDATE");
             modRow.Action.Click += (s, e) => InstallMod(force: true);
             AddRow(grid, "WASTELANDPARTY", modRow);
 
@@ -153,8 +153,18 @@ namespace WastelandParty.Launcher
 
         enum St { Ok, Missing, Update, None }
 
-        static void Set(Row row, St st, string detail)
+        static readonly ToolTip Tips = new ToolTip();
+
+        static void Set(Row row, St st, string detail, string badge = null)
         {
+            if (badge != null)
+            {
+                row.Badge.Set(badge, st == St.Update ? Theme.Amber : st == St.Missing ? Theme.Red : Theme.Green);
+                SetText(row.Detail, detail, st == St.Ok ? Theme.Dim : st == St.Update ? Theme.Amber : Theme.Red);
+                Tips.SetToolTip(row.Detail, detail);
+                return;
+            }
+            Tips.SetToolTip(row.Detail, detail);
             switch (st)
             {
                 case St.Ok: row.Badge.Set("OK", Theme.Green); break;
@@ -233,8 +243,7 @@ namespace WastelandParty.Launcher
                 SetVisible(reqRows[r].Action, !ok);
                 SetText(reqRows[r].Action, missing ? "> GET IT" : "> UPDATE", Theme.Green);
             }
-            Set(modRow, game.HasMod ? St.Ok : St.Missing, game.HasMod ? "Build " + (game.ModVersion ?? "unknown") : "Not installed");
-            SetVisible(modRow.Action, Payload.Present);
+            ShowModStatus();
 
             var missingReqs = Missing;
             bool ready = missingReqs.Count == 0 && game.HasMod;
@@ -242,7 +251,7 @@ namespace WastelandParty.Launcher
                 ? "> ALL SYSTEMS GO. Press PLAY._"
                 : missingReqs.Count > 0
                     ? "> " + missingReqs.Count + " requirement" + (missingReqs.Count == 1 ? "" : "s") + " still needed. Click GET IT next to each._"
-                    : "> The co-op mod is not installed. Click REINSTALL._",
+                    : "> The co-op mod is not installed. Click INSTALL._",
                 ready ? Theme.Green : Theme.Amber);
         }
 
@@ -270,9 +279,62 @@ namespace WastelandParty.Launcher
         /// Installs the copy of WastelandParty inside the launcher when it is newer than the
         /// game's. REINSTALL (force) asks before putting an older build over a newer one.
         /// </summary>
+        string justInstalled;
+
+        /// <summary>
+        /// The mod row: which build the game has, which the launcher carries, and whether
+        /// that means up to date, an update, or that the game already has a newer one.
+        /// </summary>
+        void ShowModStatus()
+        {
+            string have = game.ModVersion;
+            string haveText = Payload.Describe(have, game.ModBuiltKnown ? game.ModBuilt : null);
+            string shipText = Payload.Describe(Payload.Version, Payload.Built);
+            if (!game.HasMod)
+            {
+                Set(modRow, St.Missing, Payload.Present ? "Launcher has " + shipText : "Run WastelandParty-Setup.exe");
+                SetText(modRow.Action, "> INSTALL", Theme.Green);
+                SetVisible(modRow.Action, Payload.Present);
+                return;
+            }
+            if (!Payload.Present)
+            {
+                Set(modRow, St.Ok, haveText, "INSTALLED");
+                SetVisible(modRow.Action, false);
+                return;
+            }
+            bool newer = Payload.IsNewerThan(game, out string why);
+            if (why == "same build")
+            {
+                Set(modRow, St.Ok, shipText, justInstalled != null ? "UPDATED" : "UP TO DATE");
+                SetVisible(modRow.Action, false);
+            }
+            else if (newer)
+            {
+                Set(modRow, St.Update, haveText + "  ->  " + shipText, "UPDATE");
+                SetText(modRow.Action, "> UPDATE", Theme.Green);
+                SetVisible(modRow.Action, true);
+            }
+            else if (have == null)
+            {
+                // Copied in without its version file, and probably newer than ours (by file time).
+                Set(modRow, St.Update, "Installed copy has no version info", "UNKNOWN");
+                SetText(modRow.Action, "> USE " + Payload.Describe(Payload.Version, null), Theme.Green);
+                SetVisible(modRow.Action, true);
+            }
+            else
+            {
+                Set(modRow, St.Ok, haveText + "; launcher has older " + Payload.Describe(Payload.Version, null), "NEWER");
+                SetVisible(modRow.Action, false);
+            }
+        }
+
         void InstallMod(bool force)
         {
             if (game == null || !Payload.Present) return;
+            // A build copied in without its version file but identical to ours: record it.
+            if (game.HasMod && !game.ModBuiltKnown && Payload.SameDll(game))
+                try { game.WriteModVersion(Payload.Version, Payload.Built); } catch { }
             string have = game.ModVersion, ship = Payload.Version;
             bool newer = Payload.IsNewerThan(game, out string why);
             if (!newer && !force)
@@ -295,6 +357,7 @@ namespace WastelandParty.Launcher
             {
                 Log.Write(game.HasMod ? "Updating WastelandParty " + (have ?? "(unknown)") + " to " + ship + "." : "Installing WastelandParty " + ship + ".");
                 Payload.InstallInto(game);
+                justInstalled = ship;
             }
             catch (Exception e) { Log.Write("Could not install WastelandParty: " + e.Message); }
             UpdateStatus();

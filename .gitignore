@@ -7,3 +7,4 @@ installer/stage/
 installer/output/
 launcher/bin/
 launcher/obj/
+dist/WastelandParty.version
