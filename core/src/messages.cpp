@@ -273,6 +273,7 @@ struct Encoder {
     }
     void operator()(const ContainerContents& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::ContainerContents));
+        w.writeU8(m.from);
         w.writeU32(m.container);
         const auto n = (std::min)(m.items.size(), kMaxContainerItems);
         w.writeU16(static_cast<std::uint16_t>(n));
@@ -593,6 +594,7 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
         }
         case MsgType::ContainerContents: {
             ContainerContents m;
+            m.from = r.readU8();
             m.container = r.readU32();
             const auto n = r.readU16();
             if (n > kMaxContainerItems) return std::nullopt;

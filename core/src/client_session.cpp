@@ -295,6 +295,12 @@ void ClientSession::sendObjectGone(std::uint32_t ref, PlayerId owner) {
     if (state_ == State::InSession) send(ObjectGone{owner == kNoPlayer ? id_ : owner, ref});
 }
 
+void ClientSession::sendContents(ContainerContents contents) {
+    if (state_ != State::InSession || !contents.container) return;
+    contents.from = id_;
+    send(contents);
+}
+
 void ClientSession::sendContainer(std::uint32_t container, std::uint32_t item, std::int32_t count) {
     if (state_ == State::InSession && container && item && count) send(ContainerChange{id_, container, item, count});
 }

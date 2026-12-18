@@ -1270,7 +1270,25 @@ TEST_CASE("containers: the host's contents of a container reach every guest") {
     host.sendContents(ContainerContents{});                  // no container: not sent
     pump();
     REQUIRE(aHolds.size() == 2);
-    CHECK((aHolds[0] == holds));
+    CHECK(aHolds[0].container == holds.container);
+    CHECK((aHolds[0].items == holds.items));
+    CHECK(aHolds[0].from == kHostPlayer);
     CHECK(aHolds[1].items.empty());
     CHECK(bHolds.size() == 2);
+
+    // A guest far from the host says what a box holds in its game: the host hears it with
+    // the guest's id on it, and so does the other guest, not the one who said it.
+    a.sendContents(ContainerContents{0x0002AAAAu, {{0x0000000Fu, 12}}, 3 /* whatever A claims */});
+    pump();
+    CHECK(aHolds.size() == 2);
+    REQUIRE(bHolds.size() == 3);
+    CHECK(bHolds[2].container == 0x0002AAAAu);
+    CHECK(bHolds[2].from == a.playerId());
+    REQUIRE(bHolds[2].items.size() == 1);
+    CHECK(bHolds[2].items[0].count == 12);
+    // The host passing a guest's word on to someone keeps whose word it was.
+    host.sendContents(bHolds[2]);
+    pump();
+    REQUIRE(aHolds.size() == 3);
+    CHECK(aHolds[2].from == a.playerId());
 }

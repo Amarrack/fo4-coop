@@ -175,6 +175,11 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         // About its own object, or about a copy it has of someone else's (it picked it up).
         if (cb_.onObjectGone) cb_.onObjectGone(*gone);
         broadcast(*gone, peer.id);
+    } else if (auto* holds = std::get_if<ContainerContents>(&*msg)) {
+        if (!holds->container) return;
+        holds->from = peer.id;            // a player speaks for its own game only
+        if (cb_.onContents) cb_.onContents(*holds);
+        broadcast(*holds, peer.id);
     } else if (auto* box = std::get_if<ContainerChange>(&*msg)) {
         if (!box->container || !box->item || !box->count) return;
         box->player = peer.id;            // a player speaks for itself only
@@ -572,8 +577,10 @@ void HostSession::sendObjectGone(std::uint32_t ref, PlayerId owner) {
     broadcast(ObjectGone{owner == kNoPlayer ? kHostPlayer : owner, ref});
 }
 
-void HostSession::sendContents(const ContainerContents& contents) {
-    if (contents.container) broadcast(contents);
+void HostSession::sendContents(ContainerContents contents) {
+    if (!contents.container) return;
+    if (contents.from == kNoPlayer) contents.from = kHostPlayer;
+    broadcast(contents);
 }
 
 void HostSession::noteContainer(const ContainerChange& c) {

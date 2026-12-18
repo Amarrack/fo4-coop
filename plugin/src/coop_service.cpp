@@ -933,9 +933,12 @@ void CoopService::Impl::run(std::stop_token stop) {
                 if (host) host->sendContainer(c.container, c.item, c.count);
                 else guest->sendContainer(c.container, c.item, c.count);
             }
-            // The host's containers are the truth for everyone.
-            if (host)
-                for (const auto& c : containers::takeContents()) host->sendContents(c);
+            // The host's containers are the truth for everyone; a guest says what its own
+            // hold where the host's game has nothing loaded.
+            for (auto& c : containers::takeContents()) {
+                if (host) host->sendContents(std::move(c));
+                else guest->sendContents(std::move(c));
+            }
         }
         if (objects::enabled() && inSession && ownPlayer != kNoPlayer) {
             if (tick >= nextObjectRead) {

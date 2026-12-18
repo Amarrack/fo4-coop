@@ -15,6 +15,12 @@
 // changes), and a guest makes its own container hold exactly that: what is missing is
 // added, what is too much is taken away. INI container_truth.
 //
+// A player who runs off to where the host's game has nothing loaded is out of the host's
+// reach: there the guest tells what its own containers hold, the host keeps that word
+// (and what is taken from it afterwards), passes it on to the other guests, and makes
+// its own container hold the same when it gets there. Whoever is at a box first decides
+// what was in it; from the moment the host's game has it loaded, the host's counts again.
+//
 // Not yet: bodies of enemies the host's game created, and a weapon's own mods when it
 // has to be added on another PC (the others get the plain item). INI sync_containers.
 #include <vector>
@@ -30,11 +36,11 @@ void install();                      // once, when the game's data is ready (gam
 std::vector<ContainerChange> take();
 // Game thread: another player's change (or one from before we joined).
 void apply(const ContainerChange& c);
-// Session thread, every tick: are we the host, and (host) what our containers hold that
-// the guests have not been told yet.
+// Session thread, every tick: are we the host, and what our containers hold that the
+// others have not been told yet.
 void setHost(bool host);
 std::vector<ContainerContents> takeContents();
-// Game thread (guest): everything a container holds in the host's game.
+// Game thread: everything a container holds in another player's game.
 void applyContents(const ContainerContents& c);
 // Game thread (host): someone joined, so everything is told again.
 void playerJoined();
