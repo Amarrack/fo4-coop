@@ -37,6 +37,9 @@ bool openInviteDialog();         // the Steam overlay's invite window; false if 
 // Called on the game thread when this player accepted an invite (or Join Game) and
 // entered someone's lobby: connect to that host. `hostAddress` is "steam:<id>".
 void setJoinHandler(std::function<void(const std::string& hostAddress, const std::string& hostName)> handler);
+// Called on the game thread instead when that lobby's host runs another version of the
+// mod (its protocol number differs from ours): no connection is tried.
+void setJoinRefusedHandler(std::function<void(const std::string& hostName, int theirProtocol)> handler);
 
 // "+connect_lobby <id>" on the command line (the game was started from an invite):
 // joins that lobby once the player is in game. Call once at startup.

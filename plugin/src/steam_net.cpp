@@ -1,7 +1,10 @@
 #include "steam_net.h"
 #include "diag.h"
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <format>
@@ -158,6 +161,10 @@ struct TransportState {
     std::unordered_map<ConnId, std::uint64_t> bySteam;
     ConnId next = 1;
     std::deque<TransportEvent> events;
+    // Sessions we are done with, and when Steam is told to close them. Closing at once
+    // throws away what was just sent: a host's "you can't join because ..." never arrived
+    // and the guest sat at "connecting" (fourth Steam test).
+    std::vector<std::pair<std::uint64_t, std::chrono::steady_clock::time_point>> closing;
 
     ConnId add(std::uint64_t id) {
         const ConnId c = next++;
@@ -181,6 +188,7 @@ public:
             g_state = nullptr;
         }
         for (const auto& [id, conn] : state_.byId) g_api.close(g_api.messages, identityOf(id));
+        for (const auto& [id, when] : state_.closing) g_api.close(g_api.messages, identityOf(id));
     }
 
     bool listen(std::uint16_t) override {
@@ -231,12 +239,22 @@ public:
             id = it->second;
             state_.bySteam.erase(it);
             state_.byId.erase(id);
+            // Two seconds for the last messages (a rejection, a goodbye) to get through.
+            state_.closing.emplace_back(id, std::chrono::steady_clock::now() + std::chrono::seconds(2));
         }
-        g_api.close(g_api.messages, identityOf(id));
     }
 
     bool poll(TransportEvent& out) override {
         std::scoped_lock l(state_.m);
+        if (!state_.closing.empty()) {
+            const auto now = std::chrono::steady_clock::now();
+            std::erase_if(state_.closing, [&](const auto& c) {
+                if (now < c.second) return false;
+                // Unless the same player is connected again by now.
+                if (!state_.byId.contains(c.first)) g_api.close(g_api.messages, identityOf(c.first));
+                return true;
+            });
+        }
         if (state_.events.empty()) receive();
         if (state_.events.empty()) return false;
         out = std::move(state_.events.front());
@@ -257,8 +275,12 @@ private:
             std::memcpy(&data, base + kMsgData, sizeof(data));
             std::memcpy(&size, base + kMsgSize, sizeof(size));
             ConnId c = 0;
+            const bool goodbye = std::any_of(state_.closing.begin(), state_.closing.end(),
+                                             [&](const auto& x) { return x.first == from; });
             if (const auto it = state_.byId.find(from); it != state_.byId.end()) c = it->second;
-            else if (state_.listening && from) {
+            else if (goodbye) {
+                // Still talking to a session we are closing: not a new player.
+            } else if (state_.listening && from) {
                 c = state_.add(from);
                 state_.events.push_back({TransportEvent::Type::Connected, c, {}});
                 LOG_I(Steam, "{} connected over Steam", from);
@@ -282,6 +304,7 @@ bool g_creating = false;
 bool g_hosting = false;
 std::uint64_t g_pendingLobby = 0;  // from the command line, joined once in game
 std::function<void(const std::string&, const std::string&)> g_onJoin;
+std::function<void(const std::string&, int)>                g_onJoinRefused;
 std::vector<std::unique_ptr<Callback>> g_callbacks;
 
 void onLobbyEnter(const void* p) {
@@ -309,6 +332,15 @@ void onLobbyEnter(const void* p) {
     LOG_I(Steam, "entered lobby {} of {} ({}), game '{}', protocol '{}'", e.lobby, owner, name ? name : "",
               game ? game : "", proto ? proto : "");
     if (!owner) return;
+    // Another version of the mod can't play with ours: said here, before any connecting.
+    if (const int theirs = proto && *proto ? std::atoi(proto) : 0; theirs != 0 && theirs != static_cast<int>(kProtocolVersion)) {
+        LOG_W(Steam, "not joining {}: their mod speaks protocol {}, ours {}; both players need the same version", owner, theirs,
+              static_cast<int>(kProtocolVersion));
+        const std::string hostName = name ? name : "";
+        leaveLobby();
+        if (g_onJoinRefused) g_onJoinRefused(hostName, theirs);
+        return;
+    }
     if (g_onJoin) g_onJoin(std::format("{}{}", kAddressPrefix, owner), name ? name : "");
 }
 
@@ -446,6 +478,8 @@ bool openInviteDialog() {
 void setJoinHandler(std::function<void(const std::string&, const std::string&)> handler) {
     g_onJoin = std::move(handler);
 }
+
+void setJoinRefusedHandler(std::function<void(const std::string&, int)> handler) { g_onJoinRefused = std::move(handler); }
 
 void checkCommandLine() {
     const std::string cmd = GetCommandLineA();

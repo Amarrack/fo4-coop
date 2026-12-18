@@ -189,6 +189,17 @@ void CoopService::join(const std::string& address, const std::string& name) {
     start(s);
 }
 
+void CoopService::joinProblem(const std::string& text) {
+    LOG_W(Core, "join problem shown to the player: {}", text);
+    addChatLine("* " + text);
+    main_thread::post([text] { RE::SendHUDMessage::ShowHUDMessage(text.c_str(), nullptr, false, true); });
+    if (running()) return;  // a session of our own goes on; the message is in the chat
+    std::scoped_lock lock(shared_);
+    status_ = {};
+    status_.mode = CoopStatus::Mode::Rejected;
+    status_.detail = text;
+}
+
 void CoopService::stop() {
     stopSession();
     main_thread::post([] { steam::leaveLobby(); });
@@ -574,10 +585,39 @@ void CoopService::Impl::run(std::stop_token stop) {
         LOG_I(Net, "player {} left", static_cast<int>(id));
         owner.addChatLine(std::format("* player {} left", static_cast<int>(id)));
     };
+    // Why we could not join, shown in the Co-op window, the chat and as a message on screen:
+    // a failed join must never look like "connecting" (fourth Steam test).
     std::string rejectText;
-    cb.onRejected = [&rejectText](const Reject& r) {
-        rejectText = std::format("{} {}", toString(r.reason), r.detail);
-        LOG_W(Net, "rejected: {}", rejectText);
+    const auto sayOnScreen = [this](const std::string& text) {
+        owner.addChatLine("* " + text);
+        main_thread::post([text] { RE::SendHUDMessage::ShowHUDMessage(text.c_str(), nullptr, false, true); });
+    };
+    cb.onRejected = [&rejectText, sayOnScreen](const Reject& r) {
+        switch (r.reason) {
+            case RejectReason::ProtocolMismatch:
+            case RejectReason::ModVersionMismatch:
+                rejectText = std::format("Could not join: the host runs another version of WastelandParty ({}). Both players "
+                                         "need the same version; update the mod with the launcher.",
+                                         r.detail);
+                break;
+            default:
+                rejectText = std::format("Could not join: {}{}{}.", toString(r.reason), r.detail.empty() ? "" : ": ", r.detail);
+                break;
+        }
+        LOG_W(Net, "rejected: {} {}; shown to the player as: {}", toString(r.reason), r.detail, rejectText);
+        sayOnScreen(rejectText);
+    };
+    // Host: someone was turned away. The host should know, and whom to tell to update.
+    cb.onRefused = [sayOnScreen](const std::string& name, const Reject& r) {
+        const std::string who = name.empty() ? "A player" : name;
+        const bool version = r.reason == RejectReason::ProtocolMismatch || r.reason == RejectReason::ModVersionMismatch;
+        const auto text = version ? std::format("{} could not join: they run another version of WastelandParty ({}). Both "
+                                                "players need the same version.",
+                                                who, r.detail)
+                                  : std::format("{} could not join: {}{}{}.", who, toString(r.reason),
+                                                r.detail.empty() ? "" : ": ", r.detail);
+        LOG_W(Net, "turned away '{}': {} {}; shown to the host as: {}", name, toString(r.reason), r.detail, text);
+        sayOnScreen(text);
     };
     // Host: which reference each net id stands for, for hits that guests report.
     std::unordered_map<NetId, std::uint32_t> npcRefs;
@@ -1096,6 +1136,14 @@ void CoopService::Impl::run(std::stop_token stop) {
                 default: st.mode = CoopStatus::Mode::Connecting; break;
             }
             if (st.mode == CoopStatus::Mode::InSession) st.hostDifficulty = guest->hostDifficulty();
+        }
+        // No answer at all, or the connection closed before one came.
+        if (guest && rejectText.empty() && !guest->failure().empty()) {
+            rejectText = std::format("Could not join: {}. Check that your friend is hosting and that you both have the same "
+                                     "version of the mod.",
+                                     guest->failure());
+            LOG_W(Net, "joining failed: {}; shown to the player as: {}", guest->failure(), rejectText);
+            sayOnScreen(rejectText);
         }
         st.detail = rejectText;
         const PlayerId me = host ? kHostPlayer : guest->playerId();

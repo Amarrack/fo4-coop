@@ -30,6 +30,9 @@ std::atomic<int>   g_every{3};
 std::atomic<float> g_range{40.f * kUnitsPerMeter};
 std::atomic<int>   g_max{600};
 std::atomic<bool>  g_place{true};
+std::atomic<bool>  g_hold{true};
+constexpr int      kMotionDynamic = 1, kMotionKeyframed = 2;
+int                g_holds = 0, g_releases = 0, g_lostCount = 0, g_holdLogs = 0;
 std::atomic<bool>  g_copies{true};
 std::atomic<bool>  g_hostWorld{true};   // object_host_world: the host's world is the one everyone sees
 std::atomic<bool>  g_pickups{true};     // object_pickups: an item taken from the world is gone for everyone
@@ -63,6 +66,15 @@ struct Tracked {
     // Being put somewhere makes an object settle for a moment (it drops a little, rolls):
     // that is not us moving it, and is not reported until this time.
     clock::time_point quietUntil{};
+    // Taken out of our own physics (keyframed) while another player's reports move it:
+    // otherwise gravity pulls it down between two reports and the next one yanks it back
+    // (third Steam test: a carried object "falls to the ground, teleports back up").
+    bool              held = false;
+    // Where it lay before our game began moving it.
+    RE::NiPoint3      startPos, startAngle;
+    // It fell straight down out of the world in our game (no floor under it here): put
+    // back, kept in place, and not reported until someone else speaks about it.
+    bool              lost = false;
 };
 std::unordered_map<std::uint32_t, Tracked> g_objects;  // by our reference id
 clock::time_point g_scanAt{};
@@ -343,6 +355,7 @@ void configure(const Settings& s) {
     g_range = std::clamp(s.objectRangeMeters, 5.f, 150.f) * kUnitsPerMeter;
     g_max = std::clamp(s.objectMax, 10, 2000);
     g_place = s.objectPlace;
+    g_hold = s.objectHold;
     g_copies = s.objectCopies;
     g_hostWorld = s.objectHostWorld;
     g_pickups = s.objectPickups;
@@ -454,9 +467,27 @@ Report sample(PlayerId we) {
         const bool changed = moved > 0.5f || turned > 0.02f || held;
         if (moved > 0.5f && dt > 0.001f && dt < 0.5f) t.vel = {(p.x - t.pos.x) / dt, (p.y - t.pos.y) / dt, (p.z - t.pos.z) / dt};
         else if (moved <= 0.5f) t.vel = {};
+        const auto before = t.pos, beforeAngle = t.angle;
         t.pos = p;
         t.angle = a;
         t.readAt = now;
+        // Held for another player's reports, and none came for a while (they left, or their
+        // "came to rest" is late): back to our own physics, so it can't hang in the air.
+        if (t.held && !t.lost && now - t.drivenAt > std::chrono::milliseconds(1500)) {
+            t.held = false;
+            ++g_releases;
+            scriptSetMotionType(ref, kMotionDynamic);
+            ++g_calls;
+            if (g_holdLogs < 40) {
+                ++g_holdLogs;
+                LOG_D(Sync, "objects: {:08X} ({}) got no more reports from player {} for 1.5 s; back to our own physics", id,
+                      nameOf(t.base), static_cast<int>(t.drivenBy));
+            }
+        }
+        if (t.lost) {
+            t.moving = false;
+            continue;
+        }
         // Moved by someone else's reports: not ours to report.
         const bool driven = (t.drivenAt != clock::time_point{} && now - t.drivenAt < std::chrono::milliseconds(700)) ||
                             now < t.quietUntil;
@@ -527,6 +558,39 @@ Report sample(PlayerId we) {
                       id, nameOf(t.base), p.x, p.y, p.z, a.x, a.y, a.z, ref->data.location.x, ref->data.location.y,
                       ref->data.location.z);
             }
+            if (!t.moving) {
+                t.startPos = before;
+                t.startAngle = beforeAngle;
+            }
+            // Straight down, far, and not in our hands: there is no floor under it in our
+            // game and it is falling out of the world (third Steam test: a guest's cigar
+            // box fell 60 m again and again and dragged the host's down with it). Everyone
+            // gets it back where it lay; here it is kept there.
+            if (t.moving && !held && t.startPos.z - p.z > 700.f && std::fabs(p.x - t.startPos.x) < 70.f &&
+                std::fabs(p.y - t.startPos.y) < 70.f) {
+                t.moving = false;
+                t.lost = true;
+                ++g_lostCount;
+                ObjectState back = stateOf(id, t);
+                back.pos = {t.startPos.x, t.startPos.y, t.startPos.z};
+                back.angle = {t.startAngle.x, t.startAngle.y, t.startAngle.z};
+                back.vel = {};
+                out.rest.push_back(back);
+                if (g_place) {
+                    scriptStopTranslation(ref);
+                    scriptSetMotionType(ref, kMotionKeyframed);
+                    scriptSetPosition(ref, t.startPos.x, t.startPos.y, t.startPos.z);
+                    scriptSetAngle(ref, t.startAngle.x * kDegrees, t.startAngle.y * kDegrees, t.startAngle.z * kDegrees);
+                    g_calls += 4;
+                    t.held = true;
+                }
+                t.quietUntil = now + std::chrono::seconds(3);
+                LOG_W(Sync, "objects: {:08X} ({}) fell {:.0f} m straight down in our game from ({:.0f}, {:.0f}, {:.0f}): no floor "
+                            "under it here. Put back and kept in place; the others are told it lies where it lay (time {})",
+                      id, nameOf(t.base), (t.startPos.z - p.z) / kUnitsPerMeter, t.startPos.x, t.startPos.y, t.startPos.z,
+                      g_lostCount);
+                continue;
+            }
             t.moving = true;
             t.reported = true;
             t.movedAt = now;
@@ -555,10 +619,12 @@ Report sample(PlayerId we) {
         auto line = std::format("objects: watching {} loose objects; {} moving in our game, {} moved by others' reports; sent "
                                 "{} moves, {} rests, {} gone; got {} moves, {} rests; {} copies placed; {} script calls ({} "
                                 "refused); host's world: {} told, {} already matched here, {} put right, {} waiting for "
-                                "their area to load, {} of our own hidden; pickups: {} told, {} heard",
+                                "their area to load, {} of our own hidden; pickups: {} told, {} heard; taken out of our "
+                                "physics for a mover {} times (given back {}); fell out of the world here {}",
                                 g_objects.size(), moving, driven, g_movesSent, g_restsSent, g_goneSent, g_movesGot, g_restsGot,
                                 g_copiesPlaced, g_calls, g_refused, g_baselineSent, g_baselineSame, g_baselineMoved,
-                                g_pendingRest.size(), g_hiddenOwn.size(), g_pickupsSent, g_pickupsGot);
+                                g_pendingRest.size(), g_hiddenOwn.size(), g_pickupsSent, g_pickupsGot, g_holds, g_releases,
+                                g_lostCount);
         LOG_D(Sync, "{}", line);
         std::scoped_lock lock(g_debugMtx);
         g_debug = {std::move(line)};
@@ -616,6 +682,7 @@ void apply(const std::vector<ObjectState>& objects, bool rest, PlayerId we) {
             if (!beingMoved) ++g_baselineMoved;
         }
         t.moving = false;
+        t.lost = false;
         t.drivenAt = now;
         t.drivenBy = o.owner;
         if (g_applyLogs < 60) {
@@ -632,6 +699,13 @@ void apply(const std::vector<ObjectState>& objects, bool rest, PlayerId we) {
             sent = scriptSetPosition(ref, o.pos.x, o.pos.y, o.pos.z) && sent;
             sent = scriptSetAngle(ref, o.angle.x * kDegrees, o.angle.y * kDegrees, o.angle.z * kDegrees) && sent;
             g_calls += 3;
+            // It lies where its mover's game left it; from here our own physics has it again.
+            if (t.held) {
+                t.held = false;
+                ++g_releases;
+                sent = scriptSetMotionType(ref, kMotionDynamic) && sent;
+                ++g_calls;
+            }
         } else {
             // The game glides it. It used to be sent to where the object was when its report
             // left, at a speed that got it there in a tenth of a second: it arrived, stopped,
@@ -643,6 +717,18 @@ void apply(const std::vector<ObjectState>& objects, bool rest, PlayerId we) {
             for (const auto& [otherId, other] : g_objects)
                 steered += other.drivenAt != clock::time_point{} && now - other.drivenAt < std::chrono::milliseconds(700);
             if (now - t.calledAt < std::chrono::milliseconds(steered <= 6 ? 58 : 95)) continue;
+            // Out of our own physics for as long as its mover's reports come.
+            if (g_hold && !t.held) {
+                t.held = true;
+                ++g_holds;
+                const bool ok = scriptSetMotionType(ref, kMotionKeyframed);
+                ++g_calls;
+                if (g_holdLogs < 40) {
+                    ++g_holdLogs;
+                    LOG_D(Sync, "objects: {:08X} ({}) is moved by player {}: taken out of our own physics until it rests ({})", id,
+                          nameOf(t.base), static_cast<int>(o.owner), ok ? "call sent" : "call REFUSED");
+                }
+            }
             constexpr float kLead = 0.2f;  // seconds ahead
             const Vec3 aim{o.pos.x + o.vel.x * kLead, o.pos.y + o.vel.y * kLead, o.pos.z + o.vel.z * kLead};
             const auto here = ref->Get3D()->world.translate;
@@ -698,6 +784,11 @@ void gone(const ObjectGone& g, PlayerId we) {
 
 void clear() {
     if (!g_objects.empty()) LOG_I(Sync, "objects: session over; {} objects no longer watched", g_objects.size());
+    // Nothing stays out of the game's physics after the session.
+    int freed = 0;
+    for (auto& [id, t] : g_objects)
+        if (t.held && t.ref && !t.ref->IsDeleted()) freed += scriptSetMotionType(t.ref.get(), kMotionDynamic);
+    if (freed) LOG_I(Sync, "objects: {} objects given back to the game's physics", freed);
     // A guest's own items from before the session come back with its own world.
     int shown = 0;
     for (const auto id : g_hiddenOwn) {

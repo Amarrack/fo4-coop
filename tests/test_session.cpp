@@ -1118,3 +1118,50 @@ TEST_CASE("areas: everyone knows which part of the world each player is in, also
     CHECK(std::get<PlayerArea>(*msg) == PlayerArea{2, 0x000A36EAu});
     CHECK(isReliable(PlayerArea{}));
 }
+
+TEST_CASE("joining: a host that never answers ends the wait with a reason") {
+    auto hub = makeLoopbackHub();
+    auto net = makeLoopbackTransport(hub);
+    // Nobody listens on the other side: the Hello goes nowhere.
+    auto quiet = makeLoopbackTransport(hub);
+    REQUIRE(quiet->listen(27015));
+    ClientSession guest(*net, cfg("Ann"));
+    REQUIRE(guest.join("host"));
+    Tick now = 0;
+    for (int i = 0; i < kTickRate * 19; ++i) guest.update(++now);
+    CHECK(guest.state() == ClientSession::State::Connecting);
+    CHECK(guest.failure().empty());
+    for (int i = 0; i < kTickRate * 2; ++i) guest.update(++now);
+    CHECK(guest.state() == ClientSession::State::Disconnected);
+    CHECK(guest.failure() == "the host did not answer");
+}
+
+TEST_CASE("joining: the host hears who was turned away and why") {
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    std::string who;
+    std::optional<Reject> why;
+    SessionCallbacks cb;
+    cb.onRefused = [&](const std::string& name, const Reject& r) {
+        who = name;
+        why = r;
+    };
+    HostSession host(*hostNet, cfg("Host"), cb);
+    REQUIRE(host.start(27015));
+    auto net = makeLoopbackTransport(hub);
+    std::optional<Reject> heard;
+    SessionCallbacks gcb;
+    gcb.onRejected = [&](const Reject& r) { heard = r; };
+    ClientSession guest(*net, cfg("Ann", 99), gcb);   // another load order
+    REQUIRE(guest.join("host"));
+    for (Tick now = 1; now <= 5; ++now) {
+        host.update(now);
+        guest.update(now);
+    }
+    CHECK(who == "Ann");
+    REQUIRE(why);
+    CHECK((why->reason == RejectReason::LoadOrderMismatch));
+    REQUIRE(heard);
+    CHECK(guest.state() == ClientSession::State::Rejected);
+    CHECK(guest.failure().empty());
+}

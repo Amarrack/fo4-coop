@@ -51,6 +51,9 @@ public:
     void join(const std::string& address, const std::string& name);
     void stop();
     bool running() const;
+    // A join that could not even start (the host's lobby runs another version of the mod):
+    // shown in the Co-op window, the chat and as a message on screen. Any thread.
+    void joinProblem(const std::string& text);
 
     void sendChat(const std::string& text);
     CoopStatus status() const;

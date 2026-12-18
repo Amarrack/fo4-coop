@@ -29,6 +29,9 @@ struct SessionConfig {
     std::uint8_t  difficulty = kDifficultyNormal;
     Tick          heartbeatEvery = kTickRate;        // 1 s
     Tick          timeoutAfter = kTickRate * 10;     // 10 s of silence drops a player
+    // Guest: how long the host may take to answer our Hello (a Steam relay link can need
+    // several seconds to open) before connecting counts as failed.
+    Tick          connectTimeout = kTickRate * 20;
     // Round-trip and loss measurement: a Ping to every link this often.
     std::uint32_t pingEveryMs = 1000;
     // publishMany: how many of an actor's earlier states travel again with each new one
@@ -81,6 +84,8 @@ struct SessionCallbacks {
     // Guest: the host sends one player or everyone to a place.
     std::function<void(const PartyRespawn&)>             onRespawn;
     std::function<void(const Reject&)>                   onRejected;   // guest only
+    // Host: someone asked to join and was turned away (`name` is what they call themselves).
+    std::function<void(const std::string& name, const Reject&)> onRefused;
     // Diagnostics: what the session decides and why, and every packet (for tracing).
     std::function<void(LogLevel, const std::string&)>    onLog;
     std::function<void(const PacketTrace&)>              onPacket;
@@ -318,6 +323,9 @@ public:
     std::optional<double> playbackTick(NetId id, double nowTick) const;
 
     State state() const { return state_; }
+    // Why connecting ended without a session and without the host's own answer (it never
+    // answered, or the connection closed first). Empty otherwise.
+    const std::string& failure() const { return failure_; }
     // The host's difficulty, known once welcomed. The plugin applies it and keeps it locked.
     std::uint8_t hostDifficulty() const { return hostDifficulty_; }
     PlayerId playerId() const { return id_; }
@@ -342,6 +350,9 @@ private:
     SessionConfig    cfg_;
     SessionCallbacks cb_;
     State            state_ = State::Idle;
+    std::string      failure_;
+    bool             connectAsked_ = false;
+    Tick             connectAt_ = 0;
     ConnId           conn_ = 0;
     PlayerId         id_ = kNoPlayer;
     NetId            avatar_ = kInvalidNetId;

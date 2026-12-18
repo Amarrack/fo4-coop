@@ -274,8 +274,10 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
                                     "load order {:016X}",
                                     peer.conn, hello.name, hello.protocol, hello.gameVersion, hello.modVersion,
                                     hello.loadOrderHash));
+    peer.name = hello.name;   // also for the ones turned away below
     if (hello.protocol != kProtocolVersion)
-        return reject(peer, RejectReason::ProtocolMismatch, "host protocol " + std::to_string(kProtocolVersion));
+        return reject(peer, RejectReason::ProtocolMismatch,
+                      std::format("host protocol {}, guest protocol {}", kProtocolVersion, hello.protocol));
     if (hello.gameVersion != cfg_.gameVersion)
         return reject(peer, RejectReason::GameVersionMismatch, "host runs " + cfg_.gameVersion);
     if (hello.modVersion != cfg_.modVersion)
@@ -379,7 +381,9 @@ void HostSession::onLeave(ConnId conn) {
 void HostSession::reject(Peer& peer, RejectReason reason, std::string detail) {
     log(LogLevel::Warn, std::format("host: rejecting connection {} ('{}'): {}{}{}", peer.conn, peer.name,
                                     toString(reason), detail.empty() ? "" : ": ", detail));
-    sendTo(peer, Reject{reason, std::move(detail)});
+    const Reject r{reason, std::move(detail)};
+    sendTo(peer, r);
+    if (cb_.onRefused) cb_.onRefused(peer.name, r);
     transport_.disconnect(peer.conn);
 }
 

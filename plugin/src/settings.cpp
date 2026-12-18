@@ -137,6 +137,7 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "object_every") s.objectEvery = std::stoi(val);
         else if (key == "object_max") s.objectMax = std::stoi(val);
         else if (key == "object_place") s.objectPlace = toBool(val);
+        else if (key == "object_hold") s.objectHold = toBool(val);
         else if (key == "object_copies") s.objectCopies = toBool(val);
         else if (key == "object_host_world") s.objectHostWorld = toBool(val);
         else if (key == "object_pickups") s.objectPickups = toBool(val);
