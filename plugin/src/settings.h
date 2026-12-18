@@ -84,7 +84,7 @@ struct Settings {
     // sex, race, headparts, colors, body, morphs, bones (or all).
     std::vector<std::string> lookParts = {"all"};
     bool                     syncGear = true;     // equipped armor, clothes and weapons
-    bool                     syncMods = false;    // and the mods attached to weapons (off: retest 12, see the INI)
+    bool                     syncMods = true;     // and the parts attached to weapons, the engine's way (on since the fifth Steam test)
     bool                     standinCleanup = true;  // remove stand-ins a save kept from an earlier session
     std::string              physicsStep = "auto";   // auto | off: physics step follows the frame time above 60 FPS
     bool                     requireHighFpsFix = true;  // no hosting or joining without High FPS Physics Fix
@@ -127,6 +127,7 @@ struct Settings {
     bool                     standinSilent = true;   // stand-ins never speak: unaggressive, helping nobody, voice lines cut off
     bool                     reviveInstant = true;   // a healed player's "down" timer is cut short instead of waited out
     bool                     syncContainers = true;  // what a player takes from or puts into a world container is done on every PC
+    bool                     containerTruth = true;  // ... and a guest's containers are made to hold what the host's hold
     bool                     npcCleanup = true;      // after a load: undo what a save kept from a session (copies, hidden actors)
     // Who enemies attack (host): see wp/threat.h. Percentages and seconds as in the INI.
     bool                     aggroRules = true;      // the host works out each enemy's target by the threat rules

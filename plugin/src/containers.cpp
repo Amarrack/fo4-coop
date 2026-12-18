@@ -5,13 +5,16 @@
 #include <atomic>
 #include <chrono>
 #include <format>
+#include <map>
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "crash_log.h"
 #include "intro_skip.h"
+#include "objects.h"
 #include "rtti_peek.h"
 
 namespace wp::plugin::containers {
@@ -20,9 +23,11 @@ namespace {
 using clock = std::chrono::steady_clock;
 constexpr std::uint32_t kPlayerRef = 0x00000014;
 
-std::atomic<bool> g_on{true}, g_active{false}, g_installed{false};
-std::mutex                   g_mtx;      // g_out
-std::vector<ContainerChange> g_out;
+std::atomic<bool> g_on{true}, g_active{false}, g_installed{false}, g_truthOn{true}, g_host{false};
+std::mutex                     g_mtx;      // g_out, g_outHolds, g_touched
+std::vector<ContainerChange>   g_out;
+std::vector<ContainerContents> g_outHolds;
+std::vector<std::uint32_t>     g_touched;  // containers our own character just took from or put into
 std::atomic<std::uint64_t>   g_seen{0}, g_sent{0}, g_skippedTemp{0};
 
 // Game thread only.
@@ -31,6 +36,18 @@ std::size_t       g_waitingCount = 0;
 clock::time_point g_lookAt{}, g_summaryAt{};
 std::uint64_t     g_applied = 0, g_late = 0, g_got = 0;
 int               g_logs = 0;
+// The host's contents are the truth.
+std::unordered_map<std::uint32_t, std::uint64_t>     g_told;      // host: what we last told of each container (a hash)
+std::unordered_map<std::uint32_t, ContainerContents> g_truth;     // guest: the host's word, not done here yet
+std::unordered_map<std::uint32_t, clock::time_point> g_touchedAt; // when we last changed a container ourselves
+std::unordered_map<std::uint32_t, int>               g_noList;    // guest: looks at a loaded container with no item list
+clock::time_point g_scanAt{};
+std::unordered_set<std::uint32_t>                    g_everTouched; // containers a player took from or put into this session
+std::unordered_set<std::uint32_t>                    g_heardHost;   // guest: containers the host's own game has spoken for
+std::unordered_map<std::uint32_t, clock::time_point> g_firstSeen;   // guest: when a container first came near us
+std::uint64_t     g_wordKept = 0, g_wordIgnored = 0;
+std::uint64_t     g_toldCount = 0, g_truthGot = 0, g_truthSame = 0, g_truthFixed = 0, g_unread = 0, g_emptyUntold = 0;
+int               g_truthLogs = 0;
 
 std::string nameOf(std::uint32_t formId) {
     auto* form = RE::TESForm::GetFormByID(formId);
@@ -42,6 +59,12 @@ std::string nameOf(std::uint32_t formId) {
 std::string nameOfRef(RE::TESObjectREFR* ref) {
     auto* base = ref ? ref->GetObjectReference() : nullptr;
     return base ? nameOf(base->GetFormID()) : std::string("unknown");
+}
+
+// The console wants an id that starts with a letter in quotes.
+std::string consoleId(std::uint32_t id) {
+    const auto text = std::format("{:08X}", id);
+    return text[0] >= 'A' ? std::format("\"{}\"", text) : text;
 }
 
 // The game tells every sink about every move of items from one inventory to another.
@@ -66,6 +89,7 @@ public:
         }
         std::scoped_lock lock(g_mtx);
         if (g_out.size() < 512) g_out.push_back({kNoPlayer, other, e.baseObjectFormID, took ? -e.itemCount : e.itemCount});
+        if (g_touched.size() < 512) g_touched.push_back(other);
         return RE::BSEventNotifyControl::kContinue;
     }
 };
@@ -76,9 +100,7 @@ bool doNow(const ContainerChange& c, bool late) {
     auto* form = RE::TESForm::GetFormByID(c.container);
     auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
     if (!ref || ref->IsDeleted()) return false;
-    // The console wants an id that starts with a letter in quotes.
-    const auto id = std::format("{:08X}", c.container);
-    const auto target = (id[0] >= 'A') ? std::format("\"{}\"", id) : id;
+    const auto target = consoleId(c.container);
     const int count = c.count < 0 ? -c.count : c.count;
     intro_skip::runConsole(std::format("{}.{} {:08X} {}", target, c.count < 0 ? "removeitem" : "additem", c.item, count));
     ++g_applied;
@@ -94,9 +116,191 @@ bool doNow(const ContainerChange& c, bool late) {
     return true;
 }
 
+// Everything a container holds, summed per item record and sorted by it. False when the
+// game has built no item list for it (yet).
+bool readContents(RE::TESObjectREFR* ref, std::vector<ContainerItem>& out, bool* unrolled = nullptr) {
+    auto* inv = ref ? ref->inventoryList : nullptr;
+    if (!inv) return false;
+    if (unrolled) *unrolled = false;
+    std::map<std::uint32_t, std::int32_t> sums;
+    {
+        RE::BSAutoReadLock lock(inv->rwLock);
+        for (auto& item : inv->data) {
+            if (!item.object) continue;
+            // A list of "one of these at random" still in the box: the game has not rolled it yet.
+            if (unrolled && item.object->Is(RE::ENUM_FORM_ID::kLVLI)) *unrolled = true;
+            const auto id = item.object->GetFormID();
+            if (id >= 0xFF000000u) continue;  // made while playing: another id in every game
+            std::int32_t n = 0;
+            int stacks = 0;
+            for (auto* st = item.stackData.get(); st && stacks < 4096; st = st->nextStack.get(), ++stacks)
+                n += static_cast<std::int32_t>(st->count);
+            if (n > 0) sums[id] += n;
+        }
+    }
+    out.clear();
+    for (const auto& [item, n] : sums) {
+        if (out.size() >= kMaxContainerItems) break;
+        out.push_back({item, n});
+    }
+    return true;
+}
+
+std::uint64_t hashOf(const std::vector<ContainerItem>& items) {
+    std::uint64_t h = 1469598103934665603ull;
+    const auto mix = [&h](std::uint32_t v) {
+        for (int i = 0; i < 4; ++i) {
+            h ^= (v >> (i * 8)) & 0xFFu;
+            h *= 1099511628211ull;
+        }
+    };
+    for (const auto& it : items) {
+        mix(it.item);
+        mix(static_cast<std::uint32_t>(it.count));
+    }
+    return h;
+}
+
+// Our own changes of the last moments, by container (game thread).
+void noteTouched(clock::time_point now) {
+    std::vector<std::uint32_t> touched;
+    {
+        std::scoped_lock lock(g_mtx);
+        touched.swap(g_touched);
+    }
+    for (const auto id : touched) {
+        g_touchedAt[id] = now;
+        g_everTouched.insert(id);
+    }
+}
+
+// What the containers around the players hold, told once and whenever it changes. The host
+// tells all of them. A guest tells only those the host's own game has not spoken for after
+// a few seconds: it has run off to where the host's game has nothing loaded, and until
+// the host gets there, what the guest's game holds is all there is to go by.
+void tellContents(clock::time_point now) {
+    noteTouched(now);
+    const bool host = g_host;
+    int sent = 0, unread = 0;
+    for (const auto& r : objects::nearbyContainers(60.f)) {
+        const auto id = r->GetFormID();
+        if (g_truth.count(id)) continue;  // another game's word about it is still to be done here first
+        if (!host) {
+            if (g_heardHost.count(id)) continue;
+            const auto seen = g_firstSeen.try_emplace(id, now).first;
+            if (now - seen->second < std::chrono::seconds(8)) continue;  // the host's word may be on its way
+        }
+        std::vector<ContainerItem> items;
+        bool unrolled = false;
+        if (!readContents(r.get(), items, &unrolled) || unrolled) {
+            ++unread;
+            continue;
+        }
+        // Empty, although its record lists things, and nobody touched it this session: the
+        // game may simply not have filled it yet. Saying "empty" would empty the guests'
+        // boxes, so nothing is said until it holds something or someone used it.
+        if (items.empty() && !g_everTouched.count(id)) {
+            auto* base = r->GetObjectReference();
+            const auto* box = base ? base->As<RE::TESObjectCONT>() : nullptr;
+            if (box && box->numContainerObjects > 0) {
+                if (g_told.emplace(id, 0).second) ++g_emptyUntold;  // counted once; 0 is never a real hash
+                continue;
+            }
+        }
+        const auto h = hashOf(items);
+        const auto told = g_told.find(id);
+        if (told != g_told.end() && told->second == h) continue;
+        if (sent >= 16) continue;  // the others in the next second
+        ++sent;
+        ++g_toldCount;
+        const bool again = told != g_told.end();
+        g_told[id] = h;
+        if (g_truthLogs < 400) {
+            ++g_truthLogs;
+            std::int32_t total = 0;
+            for (const auto& it : items) total += it.count;
+            LOG_I(Sync, "containers: {:08X} ({}) holds {} kinds of items, {} in all{}; telling the others{}", id,
+                  nameOfRef(r.get()), items.size(), total, again ? " (it changed)" : "",
+                  host ? "" : " (the host's game has not spoken for it; it counts where the host has nothing loaded)");
+        }
+        std::scoped_lock lock(g_mtx);
+        if (g_outHolds.size() < 256) g_outHolds.push_back({id, std::move(items), kNoPlayer});
+    }
+    g_unread += static_cast<std::uint64_t>(unread);
+}
+
+// Makes our own container hold what another game's holds: on a guest the host's, or
+// another guest's where the host has nothing loaded; on the host a guest's, for a
+// container the host's game has only now loaded. False when that has to wait (not loaded
+// here, we just changed it ourselves, or more to do than fits one go).
+bool makeEqual(const ContainerContents& c, clock::time_point now) {
+    if (const auto t = g_touchedAt.find(c.container); t != g_touchedAt.end() && now - t->second < std::chrono::seconds(3))
+        return false;  // our own take is on its way to the host; its answer comes as a newer word
+    auto* form = RE::TESForm::GetFormByID(c.container);
+    auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
+    if (!ref || ref->IsDeleted() || !ref->Get3D()) return false;
+    const auto target = consoleId(c.container);
+    std::vector<ContainerItem> ours;
+    if (!readContents(ref, ours)) {
+        // The game has built no item list for it. A few looks later it is emptied and
+        // filled by hand (the console calls make the list).
+        if (++g_noList[c.container] < 3) return false;
+        g_noList.erase(c.container);
+        intro_skip::runConsole(std::format("{}.removeallitems", target));
+        int kinds = 0;
+        for (const auto& it : c.items) {
+            if (it.count <= 0 || kinds >= 80) continue;
+            intro_skip::runConsole(std::format("{}.additem {:08X} {}", target, it.item, it.count));
+            ++kinds;
+        }
+        ++g_truthFixed;
+        LOG_I(Sync, "containers: {:08X} ({}) had no item list in our game; emptied and filled with player {}'s {} kinds of items",
+              c.container, nameOfRef(ref), static_cast<int>(c.from), c.items.size());
+        g_told[c.container] = hashOf(c.items);
+        return true;
+    }
+    std::map<std::uint32_t, std::int32_t> diff;
+    for (const auto& it : c.items) diff[it.item] += it.count;
+    for (const auto& it : ours) diff[it.item] -= it.count;
+    int calls = 0, added = 0, removed = 0;
+    bool more = false;
+    std::string what;
+    for (const auto& [item, d] : diff) {
+        if (d == 0) continue;
+        // A "one of these at random" list our game has not rolled yet is left alone.
+        if (const auto* f = RE::TESForm::GetFormByID(item); !f || f->Is(RE::ENUM_FORM_ID::kLVLI)) continue;
+        if (calls >= 80) {
+            more = true;  // the rest at the next look
+            break;
+        }
+        ++calls;
+        intro_skip::runConsole(std::format("{}.{} {:08X} {}", target, d > 0 ? "additem" : "removeitem", item, d > 0 ? d : -d));
+        (d > 0 ? added : removed) += d > 0 ? d : -d;
+        if (calls <= 8) what += std::format("{}{}{} {}", what.empty() ? "" : ", ", d > 0 ? "+" : "-", d > 0 ? d : -d, nameOf(item));
+    }
+    // What we hold now is what they said: nothing to say back about it (a guest), and
+    // for the host the next look tells everyone, as its own word.
+    if (!more && !g_host) g_told[c.container] = hashOf(c.items);
+    if (calls == 0) {
+        ++g_truthSame;
+        return true;
+    }
+    ++g_truthFixed;
+    if (g_truthLogs < 400) {
+        ++g_truthLogs;
+        LOG_I(Sync, "containers: {:08X} ({}) now holds what {} holds: {} items added, {} taken away ({}{}){}", c.container,
+              nameOfRef(ref), c.from == kHostPlayer ? std::string("the host's") : std::format("player {}'s", static_cast<int>(c.from)),
+              added, removed, what, calls > 8 ? ", ..." : "", more ? "; more at the next look" : "");
+    }
+    return !more;
+}
+
 }  // namespace
 
-void configure(const Settings& s) { g_on = s.syncContainers; }
+void configure(const Settings& s) {
+    g_on = s.syncContainers;
+    g_truthOn = s.containerTruth;
+}
 
 void install() {
     if (g_installed.exchange(true)) return;
@@ -132,7 +336,17 @@ std::vector<ContainerChange> take() {
 void apply(const ContainerChange& c) {
     if (!g_on || !c.container || !c.item || !c.count) return;
     ++g_got;
+    g_everTouched.insert(c.container);
     if (doNow(c, false)) return;
+    // Not loaded here. If another game's word about it is kept, that word changes with it.
+    if (const auto kept = g_truth.find(c.container); kept != g_truth.end()) {
+        auto& items = kept->second.items;
+        auto it = std::find_if(items.begin(), items.end(), [&](const ContainerItem& i) { return i.item == c.item; });
+        if (it != items.end()) it->count = (std::max)(0, it->count + c.count);
+        else if (c.count > 0) items.push_back({c.item, c.count});
+        std::erase_if(items, [](const ContainerItem& i) { return i.count <= 0; });
+        std::sort(items.begin(), items.end(), [](const ContainerItem& a, const ContainerItem& b) { return a.item < b.item; });
+    }
     if (g_waitingCount >= 8000) return;
     g_waiting[c.container].push_back(c);
     ++g_waitingCount;
@@ -143,11 +357,71 @@ void apply(const ContainerChange& c) {
     }
 }
 
+void setHost(bool host) { g_host = host; }
+
+std::vector<ContainerContents> takeContents() {
+    std::vector<ContainerContents> out;
+    std::scoped_lock lock(g_mtx);
+    out.swap(g_outHolds);
+    return out;
+}
+
+void applyContents(const ContainerContents& c) {
+    if (!g_on || !g_truthOn || !c.container) return;
+    ++g_truthGot;
+    g_everTouched.insert(c.container);  // someone has been at it: an empty reading is real from now on
+    const auto now = clock::now();
+    noteTouched(now);
+    if (g_host) {
+        // A guest's word. Where our own game has the container loaded, ours counts and the
+        // guest hears it from us. Where it hasn't (the guest ran off), theirs is kept: we
+        // make our container hold it when we get there, and pass it on to who joins.
+        auto* form = RE::TESForm::GetFormByID(c.container);
+        auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
+        if (ref && ref->Get3D() && !ref->IsDeleted()) {
+            ++g_wordIgnored;
+            return;
+        }
+        const bool first = !g_truth.count(c.container);
+        if (!first || g_truth.size() < 8000) g_truth[c.container] = c;
+        ++g_wordKept;
+        if (first && g_truthLogs < 400) {
+            ++g_truthLogs;
+            LOG_I(Sync, "containers: player {} is at {:08X}, which our game has not loaded; what it holds there ({} kinds of "
+                        "items) is kept, and ours will hold the same when we get there",
+                  static_cast<int>(c.from), c.container, c.items.size());
+        }
+        return;
+    }
+    if (c.from == kHostPlayer) g_heardHost.insert(c.container);
+    else if (g_heardHost.count(c.container)) return;  // the host's own game has it: another guest's word doesn't count
+    if (makeEqual(c, now)) g_truth.erase(c.container);
+    else if (g_truth.size() < 8000 || g_truth.count(c.container)) g_truth[c.container] = c;
+}
+
+void playerJoined() {
+    if (!g_told.empty() || !g_truth.empty())
+        LOG_I(Sync, "containers: a player joined; what the {} containers around us hold is told again, and what guests said about "
+                    "{} we have not loaded is passed on",
+              g_told.size(), g_truth.size());
+    g_told.clear();
+    if (!g_host) return;
+    std::scoped_lock lock(g_mtx);
+    for (const auto& [id, c] : g_truth)
+        if (g_outHolds.size() < 2000) g_outHolds.push_back(c);  // keeps whose word it was
+}
+
 void onFrame() {
     if (!g_on || !g_active) return;
     const auto now = clock::now();
+    // Once a second, what the containers around the players hold.
+    if (g_truthOn && now - g_scanAt > std::chrono::seconds(1)) {
+        g_scanAt = now;
+        tellContents(now);
+    }
     if (now - g_lookAt < std::chrono::seconds(2)) return;
     g_lookAt = now;
+    noteTouched(now);
     for (auto it = g_waiting.begin(); it != g_waiting.end();) {
         auto* form = RE::TESForm::GetFormByID(it->first);
         if (!form || !form->As<RE::TESObjectREFR>()) {
@@ -158,19 +432,48 @@ void onFrame() {
         g_waitingCount -= (std::min)(g_waitingCount, it->second.size());
         it = g_waiting.erase(it);
     }
+    // Another game's word about containers that were not loaded here, or were busy.
+    {
+        int done = 0;
+        for (auto it = g_truth.begin(); it != g_truth.end() && done < 6;) {
+            auto* form = RE::TESForm::GetFormByID(it->first);
+            auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
+            if (!ref || !ref->Get3D()) {  // not loaded here: stays kept
+                ++it;
+                continue;
+            }
+            ++done;
+            it = makeEqual(it->second, now) ? g_truth.erase(it) : std::next(it);
+        }
+    }
     if (now - g_summaryAt > std::chrono::seconds(30)) {
         g_summaryAt = now;
         LOG_D(Sync, "containers: so far {} moves between us and a container seen ({} sent, {} skipped because the holder was "
                     "created while playing); {} heard from others, {} done here ({} of them after the container loaded), {} "
-                    "waiting for {} containers to load",
-              g_seen.load(), g_sent.load(), g_skippedTemp.load(), g_got, g_applied, g_late, g_waitingCount, g_waiting.size());
+                    "waiting for {} containers to load. The host's word: {} told by us ({} looks found no rolled item list, {} empty untouched ones not told), "
+                    "{} heard, {} already the same, {} made the same, {} waiting; as the host {} guests' words kept, {} not needed",
+              g_seen.load(), g_sent.load(), g_skippedTemp.load(), g_got, g_applied, g_late, g_waitingCount, g_waiting.size(),
+              g_toldCount, g_unread, g_emptyUntold, g_truthGot, g_truthSame, g_truthFixed, g_truth.size(), g_wordKept,
+              g_wordIgnored);
     }
 }
 
-void clear() {
+void clear() {  // game thread (posted by the session when it ends)
     g_active = false;
+    g_host = false;
+    g_waiting.clear();
+    g_waitingCount = 0;
+    g_told.clear();
+    g_truth.clear();
+    g_touchedAt.clear();
+    g_noList.clear();
+    g_everTouched.clear();
+    g_heardHost.clear();
+    g_firstSeen.clear();
     std::scoped_lock lock(g_mtx);
     g_out.clear();
+    g_outHolds.clear();
+    g_touched.clear();
 }
 
 }  // namespace wp::plugin::containers

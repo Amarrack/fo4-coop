@@ -60,6 +60,11 @@ void playerJoined();
 // Session over: nothing is driven anymore.
 void clear();
 
+// The containers of the world (boxes, safes, lockers, workbenches) that are loaded within
+// `meters` of our own character or of another player's stand-in. Game thread. Works with
+// object sync switched off too. (For containers.h.)
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyContainers(float meters);
+
 // Lines for the F6 Debug tab and the debug summary. Any thread.
 std::vector<std::string> debugLines();
 

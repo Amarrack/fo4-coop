@@ -271,6 +271,17 @@ struct Encoder {
         w.writeU8(m.player);
         w.writeU32(m.area);
     }
+    void operator()(const ContainerContents& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::ContainerContents));
+        w.writeU8(m.from);
+        w.writeU32(m.container);
+        const auto n = (std::min)(m.items.size(), kMaxContainerItems);
+        w.writeU16(static_cast<std::uint16_t>(n));
+        for (std::size_t i = 0; i < n; ++i) {
+            w.writeU32(m.items[i].item);
+            w.writeU32(static_cast<std::uint32_t>(m.items[i].count));
+        }
+    }
     void operator()(const ContainerChange& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::ContainerChange));
         w.writeU8(m.player);
@@ -579,6 +590,21 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.player = r.readU8();
             m.area = r.readU32();
             out = m;
+            break;
+        }
+        case MsgType::ContainerContents: {
+            ContainerContents m;
+            m.from = r.readU8();
+            m.container = r.readU32();
+            const auto n = r.readU16();
+            if (n > kMaxContainerItems) return std::nullopt;
+            for (std::uint16_t i = 0; i < n && !r.overflowed(); ++i) {
+                ContainerItem it;
+                it.item = r.readU32();
+                it.count = static_cast<std::int32_t>(r.readU32());
+                m.items.push_back(it);
+            }
+            out = std::move(m);
             break;
         }
         case MsgType::ContainerChange: {

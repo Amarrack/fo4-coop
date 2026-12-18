@@ -9,10 +9,20 @@
 // container another game hasn't loaded yet gets it when it loads there. The host also
 // remembers the sum for whoever joins later.
 //
-// Not yet: containers whose contents each game rolls at random can start out different
-// on two PCs (then only the items both have are taken away), bodies of enemies the host's
-// game created, and a weapon's own mods (the others get the plain item). INI
-// sync_containers.
+// Step two: the host's game is the truth. A box the game fills at random holds something
+// else on every PC, so two players could each loot "their" stimpak. The host therefore
+// tells what every container near any player holds (once, and again whenever that
+// changes), and a guest makes its own container hold exactly that: what is missing is
+// added, what is too much is taken away. INI container_truth.
+//
+// A player who runs off to where the host's game has nothing loaded is out of the host's
+// reach: there the guest tells what its own containers hold, the host keeps that word
+// (and what is taken from it afterwards), passes it on to the other guests, and makes
+// its own container hold the same when it gets there. Whoever is at a box first decides
+// what was in it; from the moment the host's game has it loaded, the host's counts again.
+//
+// Not yet: bodies of enemies the host's game created, and a weapon's own mods when it
+// has to be added on another PC (the others get the plain item). INI sync_containers.
 #include <vector>
 
 #include "settings.h"
@@ -26,9 +36,18 @@ void install();                      // once, when the game's data is ready (gam
 std::vector<ContainerChange> take();
 // Game thread: another player's change (or one from before we joined).
 void apply(const ContainerChange& c);
-// Game thread, every frame: changes waiting for their container to load here.
+// Session thread, every tick: are we the host, and what our containers hold that the
+// others have not been told yet.
+void setHost(bool host);
+std::vector<ContainerContents> takeContents();
+// Game thread: everything a container holds in another player's game.
+void applyContents(const ContainerContents& c);
+// Game thread (host): someone joined, so everything is told again.
+void playerJoined();
+// Game thread, every frame: changes waiting for their container to load here, and the
+// host's look at the containers around the players.
 void onFrame();
-// The session is over (any thread).
+// The session is over (game thread).
 void clear();
 
 }  // namespace wp::plugin::containers

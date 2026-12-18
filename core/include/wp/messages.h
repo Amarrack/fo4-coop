@@ -11,7 +11,7 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 13;
+inline constexpr std::uint16_t kProtocolVersion = 15;
 
 enum class MsgType : std::uint8_t {
     Hello = 1,
@@ -46,6 +46,7 @@ enum class MsgType : std::uint8_t {
     PartyRespawn,
     PlayerArea,
     ContainerChange,
+    ContainerContents,
 };
 
 enum class RejectReason : std::uint8_t {
@@ -365,12 +366,33 @@ struct ContainerChange {
     bool          operator==(const ContainerChange&) const = default;
 };
 
+// Everything a container of the world holds in one game. The host's game is the one that
+// counts: a guest makes its own container hold exactly this, so two players can't both
+// loot the same things from "their" copy of a box. Told when a player comes near the
+// container and again whenever what it holds changes.
+// Where the host's game has not loaded the container (a guest ran off), the guest tells
+// what its own holds instead: the host keeps that, passes it on, and makes its own
+// container hold it when it gets there. `from` says whose game it was read in (the host
+// fills it in for guests).
+struct ContainerItem {
+    std::uint32_t item = 0;    // the item's record
+    std::int32_t  count = 0;
+    bool          operator==(const ContainerItem&) const = default;
+};
+inline constexpr std::size_t kMaxContainerItems = 600;
+struct ContainerContents {
+    std::uint32_t              container = 0;   // the container's reference
+    std::vector<ContainerItem> items;
+    PlayerId                   from = kNoPlayer;
+    bool                       operator==(const ContainerContents&) const = default;
+};
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat,
                              ActorSnapshot, OwnershipChange, InteractRequest, InteractResult,
                              HitEvent, Chat, Appearance, Equipment, Ping, Pong, AnimEvent,
                              NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves, ObjectRest, ObjectGone,
                              Shots, WorldState, PlayerLife, StimpakRequest, StimpakUsed, RespawnRequest,
-                             PartyRespawn, PlayerArea, ContainerChange>;
+                             PartyRespawn, PlayerArea, ContainerChange, ContainerContents>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

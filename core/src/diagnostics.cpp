@@ -65,6 +65,7 @@ std::string msgTypeName(std::uint8_t type) {
         case MsgType::PartyRespawn: return "PartyRespawn";
         case MsgType::PlayerArea: return "PlayerArea";
         case MsgType::ContainerChange: return "ContainerChange";
+        case MsgType::ContainerContents: return "ContainerContents";
     }
     return "type " + std::to_string(type);
 }
