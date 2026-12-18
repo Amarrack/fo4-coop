@@ -11,6 +11,7 @@
 #include "screen_fx.h"
 #include "party_life.h"
 #include "world_sync.h"
+#include "wp/messages.h"
 #include "main_thread.h"
 #include "npcs.h"
 #include "overlay.h"
@@ -76,6 +77,17 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
                     LOG_I(Core, "joining {} ({}) from a Steam invite", hostName, address);
                     coop.addChatLine(std::format("* joining {} through Steam", hostName.empty() ? "your friend" : hostName));
                     coop.join(address, coop.settings().name);
+                });
+                wp::plugin::steam::setJoinRefusedHandler([](const std::string& hostName, int theirs) {
+                    const int ours = static_cast<int>(wp::kProtocolVersion);
+                    const std::string who = hostName.empty() ? "your friend" : hostName;
+                    wp::plugin::CoopService::get().joinProblem(
+                        theirs > ours ? std::format("Can't join {}: their WastelandParty is newer than yours (version {}, yours "
+                                                    "{}). Update the mod with the launcher, then join again.",
+                                                    who, theirs, ours)
+                                      : std::format("Can't join {}: their WastelandParty is older than yours (version {}, yours "
+                                                    "{}). They need to update the mod with the launcher.",
+                                                    who, theirs, ours));
                 });
                 wp::plugin::main_thread::everyFrame([] { wp::plugin::steam::pump(); });
             }

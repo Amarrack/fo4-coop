@@ -167,7 +167,7 @@ const char* modeText(CoopStatus::Mode m) {
         case CoopStatus::Mode::Hosting: return "Hosting";
         case CoopStatus::Mode::Connecting: return "Connecting...";
         case CoopStatus::Mode::InSession: return "Connected";
-        case CoopStatus::Mode::Rejected: return "The host turned you away";
+        case CoopStatus::Mode::Rejected: return "Could not join";
         case CoopStatus::Mode::Disconnected: return "Disconnected";
         case CoopStatus::Mode::Blocked: return "Can't start co-op yet";
     }

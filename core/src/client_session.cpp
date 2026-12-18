@@ -15,6 +15,8 @@ bool ClientSession::join(const std::string& address) {
         return false;
     }
     state_ = State::Connecting;
+    failure_.clear();
+    connectAsked_ = false;
     log(LogLevel::Info, std::format("guest: connecting to '{}' (connection {}) as '{}', protocol {}, game {}, mod {}, "
                                     "load order {:016X}",
                                     address, conn_, cfg_.playerName, kProtocolVersion, cfg_.gameVersion,
@@ -34,6 +36,20 @@ void ClientSession::leave() {
 
 void ClientSession::update(Tick now) {
     now_ = now;
+    // The host has to answer our Hello with a welcome or a rejection. Silence (a host
+    // that is gone, or one whose rejection got lost) must not look like "connecting" forever.
+    if (state_ == State::Connecting) {
+        if (!connectAsked_) {
+            connectAsked_ = true;
+            connectAt_ = now;
+        } else if (now - connectAt_ > cfg_.connectTimeout) {
+            failure_ = "the host did not answer";
+            log(LogLevel::Warn, std::format("guest: no answer from the host {:.0f} s after connecting; giving up",
+                                            static_cast<double>(cfg_.connectTimeout) / kTickRate));
+            if (conn_) transport_.disconnect(conn_);
+            state_ = State::Disconnected;
+        }
+    }
     if (state_ == State::InSession)
         for (const auto& copy : events_.due()) send(copy);
     TransportEvent ev;
@@ -57,6 +73,7 @@ void ClientSession::update(Tick now) {
                                 : state_ == State::Rejected   ? "after a rejection"
                                 : state_ == State::InSession  ? "during the session"
                                                               : "after leaving"));
+                if (state_ == State::Connecting) failure_ = "the host could not be reached, or closed the connection";
                 if (state_ != State::Rejected) state_ = State::Disconnected;
                 break;
             case TransportEvent::Type::Data: onData(ev.data); break;

@@ -99,6 +99,9 @@ struct Settings {
     int                      objectEvery = 3;           // ticks between two looks (3 = 20 a second)
     int                      objectMax = 600;           // objects watched at most, nearest first
     bool                     objectPlace = true;        // 0 = others' reports are only logged, nothing is moved
+    // An object another player is moving or carrying is taken out of our own physics for
+    // that time, so it can't drop between two of their reports.
+    bool                     objectHold = true;
     bool                     objectCopies = true;       // an item someone dropped is placed here too
     bool                     objectHostWorld = true;    // loose objects lie where they lie in the host's world
     bool                     objectPickups = true;      // an item taken from the world is gone for everyone

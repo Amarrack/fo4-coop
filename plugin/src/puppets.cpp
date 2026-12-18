@@ -1821,6 +1821,8 @@ bool scriptTranslateTo(RE::TESObjectREFR* ref, float x, float y, float z, float 
 bool scriptStopTranslation(RE::TESObjectREFR* ref) { return ref && fire(ref, "StopTranslation"); }
 bool scriptSetPosition(RE::TESObjectREFR* ref, float x, float y, float z) { return ref && fire(ref, "SetPosition", x, y, z); }
 bool scriptSetAngle(RE::TESObjectREFR* ref, float ax, float ay, float az) { return ref && fire(ref, "SetAngle", ax, ay, az); }
+// ObjectReference.SetMotionType(aeMotionType, abAllowActivate): 1 = dynamic (physics moves it), 2 = keyframed (only we do).
+bool scriptSetMotionType(RE::TESObjectREFR* ref, int type) { return ref && fire(ref, "SetMotionType", type, true); }
 
 bool scriptEnable(RE::TESObjectREFR* ref, bool on) { return ref && fire(ref, on ? "Enable" : "Disable", false); }
 bool scriptDelete(RE::TESObjectREFR* ref) { return ref && fire(ref, "Delete"); }

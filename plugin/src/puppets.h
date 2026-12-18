@@ -274,6 +274,8 @@ bool scriptTranslateTo(RE::TESObjectREFR* ref, float x, float y, float z, float 
 bool scriptStopTranslation(RE::TESObjectREFR* ref);
 bool scriptSetPosition(RE::TESObjectREFR* ref, float x, float y, float z);
 bool scriptSetAngle(RE::TESObjectREFR* ref, float ax, float ay, float az);
+// 1 = dynamic (the game's physics moves it), 2 = keyframed (gravity and bumps leave it alone).
+bool scriptSetMotionType(RE::TESObjectREFR* ref, int type);
 // Actor.HasDetectionLOS(target): does `viewer` see `target`? `done` runs on the game
 // thread; `answered` is false when the call gave no yes/no (refused, cancelled).
 bool scriptHasSight(RE::Actor* viewer, RE::Actor* target, std::function<void(bool answered, bool sees)> done);
