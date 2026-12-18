@@ -1068,3 +1068,53 @@ TEST_CASE("dying: the messages round-trip and must arrive") {
     CHECK(isReliable(RespawnRequest{}));
     CHECK(isReliable(PartyRespawn{}));
 }
+
+TEST_CASE("areas: everyone knows which part of the world each player is in, also who joins later") {
+    std::vector<PlayerArea> hostHeard, aHeard, bHeard, cHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb, cCb;
+    hostCb.onArea = [&](const PlayerArea& p) { hostHeard.push_back(p); };
+    aCb.onArea = [&](const PlayerArea& p) { aHeard.push_back(p); };
+    bCb.onArea = [&](const PlayerArea& p) { bHeard.push_back(p); };
+    cCb.onArea = [&](const PlayerArea& p) { cHeard.push_back(p); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb), c(*cNet, cfg("C", 7), cCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    host.setArea(0x0000003Cu);          // outdoors, the Commonwealth
+    host.setArea(0x0000003Cu);          // said twice: told once
+    a.setArea(0x000A36EAu);             // a cellar
+    pump();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK(hostHeard[0] == PlayerArea{a.playerId(), 0x000A36EAu});
+    REQUIRE(aHeard.size() == 1);        // A hears the host, not itself
+    CHECK(aHeard[0] == PlayerArea{kHostPlayer, 0x0000003Cu});
+    REQUIRE(bHeard.size() == 2);
+    CHECK(std::count(bHeard.begin(), bHeard.end(), PlayerArea{kHostPlayer, 0x0000003Cu}) == 1);
+    CHECK(std::count(bHeard.begin(), bHeard.end(), PlayerArea{a.playerId(), 0x000A36EAu}) == 1);
+
+    c.join("host");
+    pump();
+    REQUIRE(cHeard.size() == 2);        // the late joiner gets both
+    CHECK(std::count(cHeard.begin(), cHeard.end(), PlayerArea{a.playerId(), 0x000A36EAu}) == 1);
+
+    const auto msg = decode(encode(PlayerArea{2, 0x000A36EAu}));
+    REQUIRE(msg);
+    CHECK(std::get<PlayerArea>(*msg) == PlayerArea{2, 0x000A36EAu});
+    CHECK(isReliable(PlayerArea{}));
+}

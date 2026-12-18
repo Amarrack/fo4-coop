@@ -65,6 +65,7 @@ struct Slot {
     std::atomic<bool>          wantSprint{false};
     std::atomic<int>           wantSneak{-1};    // -1 unknown, 0 standing, 1 sneaking
     std::atomic<bool>          mirror{false};    // a guest's copy of a host NPC: its own game's events are refused
+    std::atomic<bool>          combatSeen{false};  // a stand-in's own AI started a fight (see takeCombat)
     std::atomic<std::uint64_t> blockedDraws{0}, blockedEvents{0};
     std::atomic<std::uint64_t> preUpdates{0};
     std::atomic<float>         wrote{0}, readBack{0};
@@ -130,11 +131,29 @@ void tap(const Holder* self, const RE::BSFixedString& event) {
     g_tappedEvents.emplace_back(id, event.c_str());
 }
 
+// Does `text` contain `part`, whatever the case?
+bool hasPart(const char* text, const char* part) {
+    const std::size_t n = std::strlen(part);
+    for (; *text; ++text)
+        if (_strnicmp(text, part, n) == 0) return true;
+    return false;
+}
+
 // True for an event the game itself sends a stand-in against what its player is doing.
-bool overruled(const Slot& slot, const char* event) {
+bool overruled(Slot& slot, const char* event) {
     if (!event || anim_spy::currentOrigin()) return false;
     if (slot.mirror.load(std::memory_order_relaxed)) return true;
     if (!g_guard.load(std::memory_order_relaxed)) return false;
+    // A stand-in never fights on its own: its player's attacks arrive as our replays. The
+    // game's own "a fight begins" and attack starts for it are its AI's (third Steam test).
+    if (_stricmp(event, "combatStateStart") == 0) {
+        slot.combatSeen.store(true, std::memory_order_relaxed);
+        return true;
+    }
+    if ((hasPart(event, "attack") && hasPart(event, "start")) || hasPart(event, "bash")) {
+        slot.combatSeen.store(true, std::memory_order_relaxed);
+        return true;
+    }
     if (slot.wantDrawn.load(std::memory_order_relaxed) == 1 &&
         (_stricmp(event, "Unequip") == 0 || _stricmp(event, "weapUnequip") == 0 || _stricmp(event, "weaponSheathe") == 0))
         return true;
@@ -873,6 +892,11 @@ void setMirror(RE::Actor* actor, bool on) {
 }
 
 void configureGuard(bool on) { g_guard = on; }
+
+bool takeCombat(RE::Actor* actor) {
+    Slot* slot = actor ? find(static_cast<const Holder*>(actor)) : nullptr;
+    return slot && slot->combatSeen.exchange(false, std::memory_order_relaxed);
+}
 
 void setWants(RE::Actor* actor, bool weaponDrawn, bool sprinting, bool sneaking) {
     if (!actor) return;

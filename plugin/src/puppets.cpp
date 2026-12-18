@@ -16,8 +16,10 @@
 #include "anim_drive.h"
 #include "anim_events.h"
 #include "anim_spy.h"
+#include "crash_log.h"
 #include "looks.h"
 #include "main_thread.h"
+#include "rtti_peek.h"
 
 // CommonLibF4 declares this destructor but does not define it; subclassing the
 // callback functor needs a definition.
@@ -27,6 +29,8 @@ namespace wp::plugin {
 namespace {
 
 using CallbackPtr = RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>;
+
+std::string posture(RE::Actor* actor);  // defined further down, with straighten()
 
 constexpr std::uint32_t kXMarker = 0x0000003B;
 constexpr float kSnapDistance = 600.0f;    // farther than this: jump instead of walking
@@ -336,6 +340,8 @@ void logState(RE::Actor* actor, const ActorState& s, int animWrites, bool follow
           static_cast<int>(actor->knockState), actor->IsSneaking(), (s.flags & ActorFlags::kSneaking) != 0,
           actor->GetWeaponMagicDrawn(), (s.flags & ActorFlags::kWeaponDrawn) != 0, s.health, speed, direction,
           animWrites, actor->Get3D() != nullptr, actor->IsDisabled(), following);
+    // Posture, next to our own character's for comparison (the "leaning forward" reports).
+    LOG_D(Sync, "posture avatar {}: {}; our own character: {}", s.id, posture(actor), posture(RE::PlayerCharacter::GetSingleton()));
     const auto d = anim_drive::stats(actor);
     LOG_D(Anim, "anim drive avatar {}: hooked {}, {} graph updates, {} of its channels go through our hook, {} channel values "
                 "replaced, first value sent {:.1f}, wrote {:.1f}, graph has {:.1f} after its update ({}), player loco {}, "
@@ -624,6 +630,7 @@ void Puppets::frame() {
         const auto& s = p.frameTarget;
         actor->SetPosition(RE::NiPoint3(s.pos.x + s.vel.x * dt, s.pos.y + s.vel.y * dt, s.pos.z + s.vel.z * dt), true);
         actor->SetHeading(s.yaw);
+        straighten(actor, p.tiltLogs);
     }
 }
 
@@ -832,10 +839,58 @@ void Puppets::prepare(RE::Actor* actor, Puppet& p) {
     LOG_D(Spawn, "step: prepare done");
 }
 
+namespace {
+
+// A stand-in is an NPC to the game and must stand as upright as its player's character.
+// Its reference can carry a tilt (it is placed at our own character and takes over its
+// angles, and a player's up/down angle is where the camera looks): taken off here.
+void straighten(RE::Actor* actor, int& logs) {
+    auto& a = actor->data.angle;
+    if (std::fabs(a.x) < 0.001f && std::fabs(a.y) < 0.001f) return;
+    if (logs < 5) {
+        ++logs;
+        LOG_I(Move, "stand-in {:08X} was tilted (reference angles x {:.2f}, y {:.2f} radians); straightened",
+              actor->GetFormID(), a.x, a.y);
+    }
+    a.x = 0.f;
+    a.y = 0.f;
+}
+
+// How a body stands, for the "leaning forward" reports: how far the rendered body's root
+// is tipped from upright, and how far its head is in front of its pelvis.
+std::string posture(RE::Actor* actor) {
+    auto* root = actor ? actor->Get3D() : nullptr;
+    if (!root) return "no 3D";
+    const float up = std::clamp(root->world.rotate[2].z, -1.f, 1.f);
+    std::string out = std::format("reference angles x {:.2f} y {:.2f}, body root tipped {:.0f} degrees", actor->data.angle.x,
+                                  actor->data.angle.y, std::acos(up) * 57.29578f);
+    static const RE::BSFixedString kHead{"HEAD"}, kPelvis{"Pelvis"};
+    auto* head = root->GetObjectByName(kHead);
+    auto* pelvis = root->GetObjectByName(kPelvis);
+    if (head && pelvis) {
+        const float yaw = actor->data.angle.z;
+        const auto d = head->world.translate - pelvis->world.translate;
+        out += std::format(", head {:.0f} units in front of the pelvis and {:.0f} above it", d.x * std::sin(yaw) + d.y * std::cos(yaw), d.z);
+    } else {
+        out += std::format(", bones {}{}not found", head ? "" : "HEAD ", pelvis ? "" : "Pelvis ");
+    }
+    return out;
+}
+
+}  // namespace
+
+std::uint32_t areaOf(const RE::TESObjectREFR* ref) {
+    auto* cell = ref ? ref->parentCell : nullptr;
+    if (!cell) return 0;
+    if (cell->IsInterior()) return cell->GetFormID();
+    return cell->worldSpace ? cell->worldSpace->GetFormID() : 0u;
+}
+
 void Puppets::sync(const std::vector<RemoteView>& remotes) {
     // At the main menu or on a loading screen there is no world to place stand-ins in.
     auto* player = RE::PlayerCharacter::GetSingleton();
     if (!player || !player->parentCell) return;
+    const std::uint32_t ourArea = areaOf(player);
 
     std::unordered_set<NetId> seen;
     for (const auto& view : remotes) {
@@ -843,6 +898,29 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
         seen.insert(s.id);
         auto& p = puppets_[s.id];
         p.name = view.name;
+        // Coordinates only mean something inside one area (a cellar has its own): a player
+        // who is somewhere else has no stand-in here, and gets a new one when we are in
+        // the same area again (third Steam test: in and out of the Sanctuary cellar).
+        if (view.area && ourArea && view.area != ourArea) {
+            if (!p.away) {
+                p.away = true;
+                LOG_I(Spawn, "avatar {} ('{}') is in another area (theirs {:08X}, ours {:08X}): no stand-in here until we are "
+                             "in the same one",
+                      s.id, p.name, view.area, ourArea);
+                remove(p);
+                p.handle = {};
+                p.pending = false;
+                p.attempts = 0;
+                p.cooldown = 0;
+            }
+            continue;
+        }
+        if (p.away) {
+            p.away = false;
+            p.attempts = 0;
+            p.cooldown = 0;
+            LOG_I(Spawn, "avatar {} ('{}') is in our area again ({:08X}): placing its stand-in here", s.id, p.name, ourArea);
+        }
         if (!p.handle && !p.pending && p.attempts == 0) {
             spawn(s.id, view);
             continue;
@@ -853,6 +931,21 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
         if (!actor) {
             if (--p.cooldown <= 0) spawn(s.id, view);
             continue;
+        }
+        // The stand-in itself was left behind in another area (we went through a door
+        // without it): a second of that and it is placed again, here.
+        if (const auto its = areaOf(actor); its && ourArea && its != ourArea) {
+            if (++p.wrongAreaTicks >= kTickRate) {
+                LOG_I(Spawn, "stand-in {:08X} of avatar {} is in area {:08X}, we are in {:08X}: placing it again here",
+                      actor->GetFormID(), s.id, its, ourArea);
+                remove(p);
+                p.handle = {};
+                p.attempts = 0;
+                p.wrongAreaTicks = 0;
+                continue;
+            }
+        } else {
+            p.wrongAreaTicks = 0;
         }
         if (actor->IsDead(false)) {  // killed anyway (e.g. a mod ignored ghost): replace it
             LOG_I(Spawn, "stand-in for avatar {} died, respawning", s.id);
@@ -903,7 +996,9 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
         }
         trackDrift(actor, p, s);
         move(actor, p, s);
+        straighten(actor, p.tiltLogs);
         animate(actor, p, s);
+        keepPeace(actor, p, s.id);
         if (standinVulnerable_ && measureDamage_.load(std::memory_order_relaxed)) trackDamage(actor, p, s.id);
         // Gear goes on only once the body has loaded and settled for two seconds: equipping
         // onto a stand-in whose 3D is still being built is the prime suspect in the gear crash.
@@ -1475,6 +1570,35 @@ void Puppets::onPathDone(NetId id, std::uint32_t generation) {
     it->second.pathRunning = false;
 }
 
+// A stand-in never fights on its own: whatever its player does arrives as that player's
+// actions. Its AI still can pick a fight (third Steam test: the host punched his friend's
+// stand-in, it turned on him and beat him down, and the friend saw none of it). The
+// animation guard refuses the AI's own attack starts (anim_drive); here the fight itself
+// is called off, when the game announces one and for as long as it counts us as an enemy.
+void Puppets::keepPeace(RE::Actor* actor, Puppet& p, NetId id) {
+    bool stop = anim_drive::takeCombat(actor);
+    const char* why = "its AI started a fight";
+    if (!stop && ++p.hostileTicks >= kTickRate / 2) {
+        p.hostileTicks = 0;
+        static const bool known = [] {
+            const auto idh = RE::ID::Actor::GetHostileToActor;
+            return crash_log::knowsId(idh.id()) && rtti::inGameImage(idh.address());
+        }();
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        if (known && player && actor->GetHostileToActor(player)) {
+            stop = true;
+            why = "it counts our character as an enemy";
+        }
+    }
+    if (!stop) return;
+    ++p.combatStops;
+    const bool sent = fire(actor, "StopCombat");
+    fire(actor, "StopCombatAlarm");
+    if (p.combatStops <= 20)
+        LOG_I(Spawn, "stand-in {:08X} of avatar {}: {}; called off ({}, time {})", actor->GetFormID(), id, why,
+              sent ? "call sent" : "call REFUSED", p.combatStops);
+}
+
 void Puppets::remove(Puppet& p) {
     ++p.generation;  // ignore callbacks for the old one
     if (auto ref = p.handle.get()) {
@@ -1705,6 +1829,10 @@ bool scriptStartCombat(RE::Actor* enemy, RE::Actor* target) {
 
 bool scriptNoBleedoutRecovery(RE::Actor* actor, bool on) { return actor && fire(actor, "SetNoBleedoutRecovery", on); }
 bool scriptResetHealthAndLimbs(RE::Actor* actor) { return actor && fire(actor, "ResetHealthAndLimbs"); }
+bool scriptMoveTo(RE::TESObjectREFR* ref, RE::TESObjectREFR* target) {
+    // ObjectReference.MoveTo(akTarget, afXOffset, afYOffset, afZOffset, abMatchRotation); every argument given.
+    return ref && target && fire(ref, "MoveTo", target, 0.f, 0.f, 0.f, true);
+}
 
 bool scriptKill(RE::Actor* actor) {
     if (!actor) return false;

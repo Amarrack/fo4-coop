@@ -26,6 +26,10 @@ LPTOP_LEVEL_EXCEPTION_FILTER g_previous = nullptr;
 std::atomic_flag g_inCrash = ATOMIC_FLAG_INIT;
 bool g_symbols = false;
 std::string g_dumpMode = "small";
+// When the player began closing the game (GetTickCount64), 0 = not closing; and why.
+std::atomic<std::uint64_t> g_closingAt{0};
+std::atomic<const char*>   g_closingWhy{""};
+constexpr std::uint64_t    kClosingWindowMs = 30000;
 
 // Fallout4.exe offsets sorted, with their Address Library ids, built at install time so
 // the crash handler only has to search it.
@@ -116,6 +120,7 @@ const char* codeName(DWORD code) {
 
 // Crash lines are written whatever the log levels say.
 #define CRASH_LINE(...) ::wp::plugin::diag::write(::wp::plugin::diag::Cat::Crash, ::wp::LogLevel::Error, std::format(__VA_ARGS__))
+#define EXIT_LINE(...) ::wp::plugin::diag::write(::wp::plugin::diag::Cat::Crash, ::wp::LogLevel::Info, std::format(__VA_ARGS__))
 
 // A minidump next to the logs, for opening in Visual Studio or WinDbg with the .pdb.
 void writeDump(EXCEPTION_POINTERS* info) {
@@ -143,6 +148,20 @@ void writeDump(EXCEPTION_POINTERS* info) {
 }
 
 LONG WINAPI onCrash(EXCEPTION_POINTERS* info) {
+    // The player is closing the game: the game's own error on the way out is no crash.
+    // One short note, no report and no dump file.
+    if (const auto closing = g_closingAt.load(); closing != 0 && GetTickCount64() - closing < kClosingWindowMs) {
+        if (!g_inCrash.test_and_set()) {
+            const auto* rec = info->ExceptionRecord;
+            EXIT_LINE("EXIT: the game was being closed ({}, {:.1f} s earlier) and threw its usual error on the way out: {} "
+                      "({:08X}) at {}. Not a crash: no report and no dump file",
+                      g_closingWhy.load(), static_cast<double>(GetTickCount64() - closing) / 1000.0,
+                      codeName(rec->ExceptionCode), rec->ExceptionCode,
+                      describe(reinterpret_cast<std::uintptr_t>(rec->ExceptionAddress)));
+            diag::flush();
+        }
+        return g_previous ? g_previous(info) : EXCEPTION_CONTINUE_SEARCH;
+    }
     if (!g_inCrash.test_and_set()) {
         const auto* rec = info->ExceptionRecord;
         const auto* ctx = info->ContextRecord;
@@ -195,6 +214,13 @@ bool knowsId(std::uint64_t id) {
 }
 
 void setDumpMode(const std::string& mode) { g_dumpMode = mode; }
+
+void noteClosing(const char* why) {
+    g_closingWhy = why;
+    g_closingAt = GetTickCount64();
+    LOG_I(Crash, "the game is being closed ({}); an error it throws on its way out in the next {} s is not a crash", why,
+          kClosingWindowMs / 1000);
+}
 
 void install() {
     loadIds();

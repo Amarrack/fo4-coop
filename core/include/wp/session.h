@@ -76,6 +76,8 @@ struct SessionCallbacks {
     std::function<void()>                                onWipe;
     // Host: a guest who is down gives up waiting. Answer with respawn(player, place).
     std::function<void(PlayerId)>                        onGiveUp;
+    // Another player's character is in this area of the world now (see PlayerArea).
+    std::function<void(const PlayerArea&)>               onArea;
     // Guest: the host sends one player or everyone to a place.
     std::function<void(const PartyRespawn&)>             onRespawn;
     std::function<void(const Reject&)>                   onRejected;   // guest only
@@ -156,6 +158,8 @@ public:
     std::size_t sendShots(std::vector<Shot>& shots, const std::vector<ShotImpact>& impacts);
     // The host's sky and clock, for every guest now and every guest who joins later.
     void sendWorld(const WorldState& world);
+    // The area of the world our own character is in (see PlayerArea); told on change.
+    void setArea(std::uint32_t area);
     // Dying in co-op. Our own character went down, or is up again by itself.
     void setLife(bool down);
     // We use one of our stimpaks on `target`. False when it can't be (we are down, no such
@@ -245,6 +249,8 @@ private:
     Tick              now_ = 0;
     Tick              lastHeartbeat_ = 0;
     std::unordered_map<ConnId, Peer> peers_;
+    void setAreaOf(PlayerId id, std::uint32_t area);
+    std::unordered_map<PlayerId, std::uint32_t> area_;   // where each player's character is
     std::unordered_set<PlayerId> down_;   // players whose character is down
     bool              wipeAsked_ = false; // onWipe was called and not answered yet
     std::uint16_t     respawns_ = 0;
@@ -290,6 +296,8 @@ public:
     void setLife(bool down);
     void useStimpak(PlayerId target);
     void giveUp();
+    // The area of the world our own character is in (see PlayerArea).
+    void setArea(std::uint32_t area);
     std::uint16_t requestInteract(InteractRequest req);
     void sendHit(const HitEvent& hit);
     void sendChat(const std::string& text);

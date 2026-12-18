@@ -24,7 +24,13 @@ struct RemoteView {
     PlayerId    owner = kNoPlayer;  // picks this player's stand-in record in WastelandParty.esl
     std::shared_ptr<const Appearance> look;   // null until the player's look arrives
     std::shared_ptr<const Equipment>  gear;   // null until their gear arrives
+    // The area of the world its player is in (interior cell id, or worldspace id outdoors;
+    // 0 = not known). A stand-in only exists while that is our own area too.
+    std::uint32_t area = 0;
 };
+
+// The area of the world a reference is in, as PlayerArea has it; 0 = not known (no cell).
+std::uint32_t areaOf(const RE::TESObjectREFR* ref);
 
 enum class MoveMode : int {
     Path = 0,      // walks after a marker (crashed in testing before its 3D loaded; guarded now)
@@ -153,6 +159,11 @@ private:
         bool  vulnerableSet = false;      // made hittable, with the big health pool
         int   hitLogs = 0;
         float damageTaken = 0.f;          // health points its player was sent so far
+        bool  away = false;               // its player is in another area: no stand-in until that changes
+        int   wrongAreaTicks = 0;         // ticks the stand-in itself has been in another area than we are
+        int   tiltLogs = 0;
+        int   combatStops = 0;            // times its own AI started a fight and we called it off
+        int   hostileTicks = 0;
     };
 
     void spawn(NetId id, const RemoteView& view);
@@ -162,6 +173,7 @@ private:
     void trackDrift(RE::Actor* actor, Puppet& p, const ActorState& s);
     void animate(RE::Actor* actor, Puppet& p, const ActorState& s);
     void trackDamage(RE::Actor* actor, Puppet& p, NetId id);
+    void keepPeace(RE::Actor* actor, Puppet& p, NetId id);
     void applyGait(RE::Actor* actor, Puppet& p, NetId id, int gait);
     void setSprint(RE::Actor* actor, Puppet& p, NetId id, bool on, const char* why);
     void applyGear(Puppet& p, RE::Actor* actor, const Equipment& gear);
@@ -240,6 +252,8 @@ bool scriptKill(RE::Actor* actor);
 // Actor.ResetHealthAndLimbs(): full health, no crippled limbs.
 bool scriptNoBleedoutRecovery(RE::Actor* actor, bool on);
 bool scriptResetHealthAndLimbs(RE::Actor* actor);
+// ObjectReference.MoveTo: puts `ref` at `target`, also into another cell or world.
+bool scriptMoveTo(RE::TESObjectREFR* ref, RE::TESObjectREFR* target);
 
 // More of the game's own script calls, for the modules that run the host's NPCs. Game
 // thread. Each returns whether the call could be sent, not whether it did anything.

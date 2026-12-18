@@ -11,7 +11,7 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 11;
+inline constexpr std::uint16_t kProtocolVersion = 12;
 
 enum class MsgType : std::uint8_t {
     Hello = 1,
@@ -44,6 +44,7 @@ enum class MsgType : std::uint8_t {
     StimpakUsed,
     RespawnRequest,
     PartyRespawn,
+    PlayerArea,
 };
 
 enum class RejectReason : std::uint8_t {
@@ -339,12 +340,23 @@ struct PartyRespawn {
     bool          operator==(const PartyRespawn&) const = default;
 };
 
+// Which part of the world a player's character is in: the id of the interior cell it
+// stands in (a house, a cellar, a vault), or of the worldspace when it is outdoors; 0 =
+// not known. Coordinates only mean something inside one area, so a player's stand-in is
+// shown only on the PCs whose own player is in the same area. A guest reports its own
+// (the host fills in `player`); the host tells everyone, also who joins later.
+struct PlayerArea {
+    PlayerId      player = kNoPlayer;
+    std::uint32_t area = 0;
+    bool          operator==(const PlayerArea&) const = default;
+};
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat,
                              ActorSnapshot, OwnershipChange, InteractRequest, InteractResult,
                              HitEvent, Chat, Appearance, Equipment, Ping, Pong, AnimEvent,
                              NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves, ObjectRest, ObjectGone,
                              Shots, WorldState, PlayerLife, StimpakRequest, StimpakUsed, RespawnRequest,
-                             PartyRespawn>;
+                             PartyRespawn, PlayerArea>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

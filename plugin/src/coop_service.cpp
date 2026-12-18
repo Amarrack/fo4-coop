@@ -46,6 +46,9 @@ struct CoopService::Impl {
     std::atomic<bool> localFresh = false;
     // Read on the game thread with every sample; 255 until the player is loaded.
     std::atomic<std::uint8_t> ownDifficulty = 255;
+    // The area our character is in (interior cell, or worldspace outdoors; 0 until known),
+    // read on the game thread with every sample and told to the others when it changes.
+    std::atomic<std::uint32_t> ownArea = 0;
 
     // Our own look and gear, read on the game thread when they change (guarded by mtx).
     std::optional<Appearance> pendingLook;
@@ -372,6 +375,7 @@ void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
         auto* player = RE::PlayerCharacter::GetSingleton();
         if (!player || !player->parentCell) return;  // main menu or loading
         ownDifficulty = static_cast<std::uint8_t>(player->GetDifficultyLevel());
+        if (const auto area = areaOf(player)) ownArea = area;
         if (settings.animSync && settings.animEvents) anim_events::ensureHooked(player);
         const auto p = player->GetPosition();
 
@@ -564,7 +568,9 @@ void CoopService::Impl::run(std::stop_token stop) {
         owner.addChatLine(std::format("* {} joined", p.name));
         main_thread::post([] { objects::playerJoined(); });
     };
-    cb.onPlayerLeft = [this](PlayerId id) {
+    std::unordered_map<PlayerId, std::uint32_t> areas;  // where each other player's character is
+    cb.onPlayerLeft = [this, &areas](PlayerId id) {
+        areas.erase(id);
         LOG_I(Net, "player {} left", static_cast<int>(id));
         owner.addChatLine(std::format("* player {} left", static_cast<int>(id)));
     };
@@ -604,6 +610,13 @@ void CoopService::Impl::run(std::stop_token stop) {
     cb.onRespawn = [](const PartyRespawn& r) { main_thread::post([r] { party_life::onRespawn(r); }); };
     cb.onWipe = [] { main_thread::post([] { party_life::onWipe(); }); };
     cb.onGiveUp = [](PlayerId p) { main_thread::post([p] { party_life::onGiveUp(p); }); };
+    // Which area of the world each other player is in (a cellar has its own coordinates):
+    // a stand-in only stands here while its player is in our area (see Puppets::sync).
+    std::uint32_t areaSent = 0;
+    cb.onArea = [&areas](const PlayerArea& a) {
+        LOG_I(Net, "player {} is now in area {:08X}", static_cast<int>(a.player), a.area);
+        areas[a.player] = a.area;
+    };
     // Guest: the actors of the host's world it is sending us (see npcs.h).
     std::unordered_set<NetId> hostNpcs;
     cb.onNpcSpawn = [&hostNpcs](const NpcSpawn& n) {
@@ -818,6 +831,15 @@ void CoopService::Impl::run(std::stop_token stop) {
             }
             if (world) host->sendWorld(*world);
         }
+        // Our own area, when it changed. The host notes it also while alone, so that a
+        // guest who joins later is told.
+        if (const auto area = ownArea.load(std::memory_order_relaxed);
+            area && area != areaSent && (host || inSession)) {
+            areaSent = area;
+            LOG_I(Net, "our character is now in area {:08X}; telling the others", area);
+            if (host) host->setArea(area);
+            else guest->setArea(area);
+        }
         // Dying in co-op: our own character is watched on the game thread; what it decides
         // (we went down, a stimpak for a partner, giving up, the host's respawn place) goes
         // out from here. It keeps running while something is in progress, also when the
@@ -1012,6 +1034,7 @@ void CoopService::Impl::run(std::stop_token stop) {
                 ownerId = e->owner;
             }
             RemoteView view{*s, std::move(name), ownerId, nullptr, nullptr};
+            if (const auto a = areas.find(ownerId); a != areas.end()) view.area = a->second;
             if (const auto* a = host ? host->appearanceOf(id) : guest->appearanceOf(id)) {
                 auto& c = lookCache[id];
                 if (!c.second || c.first != a->revision) c = {a->revision, std::make_shared<const Appearance>(*a)};
@@ -1083,6 +1106,8 @@ void CoopService::Impl::run(std::stop_token stop) {
                 if (id == me) continue;
                 PartyMember m{id, n, 1.0f, id == kHostPlayer, false, false};
                 m.down = party_life::isDown(id);
+                if (const auto a = areas.find(id); a != areas.end())
+                    m.elsewhere = a->second != 0 && areaSent != 0 && a->second != areaSent;
                 if (auto it = byOwner.find(id); it != byOwner.end()) {
                     m.health = it->second.health;
                     m.sneaking = (it->second.flags & ActorFlags::kSneaking) != 0;

@@ -50,6 +50,9 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
              msg->type == M::kDeleteGame) && msg->data && msg->dataLen)
             save = std::string(static_cast<const char*>(msg->data), strnlen(static_cast<const char*>(msg->data), msg->dataLen));
         LOG_D(Core, "F4SE message {} ({}){}{}", messageName(msg->type), msg->type, save.empty() ? "" : ": ", save);
+        // The exit save is the game's last act before it closes (quit from the pause menu).
+        if (msg->type == M::kPreSaveGame && save.starts_with("Exitsave"))
+            wp::plugin::crash_log::noteClosing("exit save written");
     }
     switch (msg->type) {
         case F4SE::MessagingInterface::kGameDataReady: {
