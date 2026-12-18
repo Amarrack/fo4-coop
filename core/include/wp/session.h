@@ -68,6 +68,8 @@ struct SessionCallbacks {
     std::function<void(const ObjectGone&)>               onObjectGone;
     // Another player put something into a container of the world or took it out.
     std::function<void(const ContainerChange&)>          onContainer;
+    // Guest: everything a container holds in the host's game.
+    std::function<void(const ContainerContents&)>        onContents;
     // Shots other players' games (and, on a guest, the host's NPCs) fired and where they
     // landed; each one is delivered once.
     std::function<void(const std::vector<Shot>&, const std::vector<ShotImpact>&)> onShots;
@@ -162,6 +164,8 @@ public:
     void sendObjectGone(std::uint32_t ref, PlayerId owner = kNoPlayer);
     // We put `count` of an item into a container of the world (below zero: took it out).
     void sendContainer(std::uint32_t container, std::uint32_t item, std::int32_t count);
+    // Everything a container of our world holds, for every guest (the host's is the truth).
+    void sendContents(const ContainerContents& contents);
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
     // names a shooter we don't simulate is left out.

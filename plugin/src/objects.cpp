@@ -894,6 +894,49 @@ void clear() {
     g_debug.clear();
 }
 
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyContainers(float meters) {
+    std::vector<RE::NiPointer<RE::TESObjectREFR>> out;
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    if (g_cellProblem || !player || !player->parentCell) return out;
+    const float range = meters * kUnitsPerMeter;
+    std::vector<RE::TESObjectCELL*> cells{player->parentCell};
+    const auto addCell = [&](RE::TESObjectCELL* c) {
+        if (c && std::find(cells.begin(), cells.end(), c) == cells.end() && cells.size() < 12) cells.push_back(c);
+    };
+    for (const auto id : anim_drive::liveActors(3000)) {
+        auto* form = RE::TESForm::GetFormByID(id);
+        if (auto* actor = form ? form->As<RE::Actor>() : nullptr) addCell(actor->parentCell);
+    }
+    std::vector<RE::NiPoint3> centres{player->GetPosition()};
+    for (const auto& s : Puppets::get().standIns()) {
+        addCell(s.actor->parentCell);
+        centres.push_back(s.actor->GetPosition());
+    }
+    for (auto* cell : cells) {
+        if (!tryLock(cell->spinLock)) continue;
+        if (cell->references.size() > 200000) {  // not a list: see scan()
+            cell->spinLock.unlock();
+            break;
+        }
+        for (const auto& r : cell->references) {
+            auto* ref = r.get();
+            if (!ref || ref->GetFormID() >= 0xFF000000u || ref->IsDeleted() || ref->IsDisabled() || !ref->Get3D()) continue;
+            auto* base = ref->GetObjectReference();
+            if (!base || !base->Is(RE::ENUM_FORM_ID::kCONT)) continue;
+            const auto p = ref->GetPosition();
+            for (const auto& c : centres) {
+                const float d = std::sqrt((p.x - c.x) * (p.x - c.x) + (p.y - c.y) * (p.y - c.y) + (p.z - c.z) * (p.z - c.z));
+                if (d <= range) {
+                    if (out.size() < 400) out.push_back(r);
+                    break;
+                }
+            }
+        }
+        cell->spinLock.unlock();
+    }
+    return out;
+}
+
 void playerJoined() {
     int n = 0;
     for (auto& [id, t] : g_objects) {

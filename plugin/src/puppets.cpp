@@ -17,6 +17,7 @@
 #include "anim_events.h"
 #include "anim_spy.h"
 #include "crash_log.h"
+#include "intro_skip.h"
 #include "looks.h"
 #include "main_thread.h"
 #include "rtti_peek.h"
@@ -1378,6 +1379,72 @@ bool nativeEquip(RE::Actor* a, std::uint32_t formId, bool equip, bool add = true
     return mgr->EquipObject(a, instance, 0, 1, nullptr, false, true, false, true, false);
 }
 
+// A weapon with its player's own parts (receiver, barrel, grip ...), the engine's way.
+// Without them the stand-in holds the record's default build, which for a pipe gun is not
+// what its player holds: the fifth Steam test's single-shot pipe pistol sounded like burst
+// fire on the other PC. The stand-in's copies of the weapon are taken away, a fresh one
+// is added, each part is attached to it with the game's own "change the parts of this
+// inventory item" step, and it is equipped as that built weapon.
+bool modsKnown() {
+    static const bool known = [] {
+        const auto write = RE::ID::BGSInventoryList::FindAndWriteStackDataForItem;
+        const auto data = RE::ID::BGSInventoryItem::GetInstanceData;
+        const auto table = RE::VTABLE::BGSInventoryItem__ModifyModDataFunctor[0];
+        const bool ok = crash_log::knowsId(write.id()) && rtti::inGameImage(write.address()) && crash_log::knowsId(data.id()) &&
+                        rtti::inGameImage(data.address()) && crash_log::knowsId(table.id()) && rtti::inGameImage(table.address());
+        if (!ok)
+            LOG_W(Gear, "the Address Library lacks what attaching weapon parts needs (ids {}, {}, {}); weapons keep their "
+                        "default parts",
+                  write.id(), data.id(), table.id());
+        return ok;
+    }();
+    return known;
+}
+
+bool nativeEquipModded(RE::Actor* a, std::uint32_t formId, const std::vector<std::uint32_t>& mods) {
+    auto* form = RE::TESForm::GetFormByID(formId);
+    auto* obj = form ? form->As<RE::TESBoundObject>() : nullptr;
+    auto* mgr = RE::ActorEquipManager::GetSingleton();
+    if (!a || !obj || !mgr || !modsKnown()) return false;
+    // Start from none of it, so "the first stack" is the one we add.
+    if (hasItem(a, formId)) intro_skip::runConsole(std::format("\"{:08X}\".removeitem {:08X} 99", a->GetFormID(), formId));
+    a->AddObjectToContainer(obj, RE::BSTSmartPointer<RE::ExtraDataList>{}, 1, nullptr, RE::ITEM_REMOVE_REASON::kNone);
+    if (!a->inventoryList) return false;
+    int attached = 0, refused = 0;
+    std::string names;
+    for (const auto modId : mods) {
+        auto* modForm = RE::TESForm::GetFormByID(modId);
+        auto* mod = modForm ? modForm->As<RE::BGSMod::Attachment::Mod>() : nullptr;
+        if (!mod) {
+            ++refused;
+            continue;
+        }
+        bool ok = false;
+        RE::BGSInventoryItem::CheckStackIDFunctor first(0);
+        RE::BGSInventoryItem::ModifyModDataFunctor write(mod, 0, true, &ok);
+        a->FindAndWriteStackDataForInventoryItem(obj, first, write);
+        (ok ? attached : refused) += 1;
+        const auto name = RE::TESFullName::GetFullName(*modForm);
+        names += std::format("{}{:08X}{}{}", names.empty() ? "" : ", ", modId, name.empty() ? "" : " ", name);
+    }
+    // The built weapon's own data (single shot or automatic, its sounds) goes with the equip.
+    RE::TBO_InstanceData* built = nullptr;
+    {
+        RE::BSAutoReadLock lock(a->inventoryList->rwLock);
+        for (auto& item : a->inventoryList->data)
+            if (item.object == obj && item.stackData.get()) {
+                built = item.GetInstanceData(0);
+                break;
+            }
+    }
+    RE::BGSObjectInstance instance(obj, built);
+    const bool ok = mgr->EquipObject(a, instance, 0, 1, nullptr, false, true, false, true, false);
+    LOG_I(Gear, "weapon {:08X} on stand-in {:08X}: {} of {} parts attached ({} refused): {}; the built weapon's data {}; equip {}",
+          formId, a->GetFormID(), attached, mods.size(), refused, names.empty() ? std::string("none") : names,
+          built ? "found" : "NOT found (it may behave like the default build)", ok ? "done" : "REFUSED");
+    return ok;
+}
+
 // Runs a native job and reports it done the same way a Papyrus call does, so the
 // queue keeps its pacing.
 bool runNative(RE::Actor* a, CallbackPtr cb, std::uint32_t formId, bool equip) {
@@ -1516,10 +1583,25 @@ void Puppets::applyGear(Puppet& p, RE::Actor* actor, const Equipment& gear) {
             // but the gun never reached its hand, and a shot played as a punch. Mods,
             // when asked for, are attached after the weapon is on; the gear check at
             // the end puts the weapon back should that take it off.
+            if (withMods && modsKnown()) {
+                // The weapon with its player's parts, built before it goes into the hand.
+                p.jobs.push_back({std::format("native equip {:08X} with {} parts", form, item.mods.size()),
+                                  [form, mods = item.mods](RE::Actor* a, CallbackPtr cb) {
+                                      bool built = false;
+                                      {
+                                          anim_spy::Origin origin("our gear change");
+                                          built = nativeEquipModded(a, form, mods);
+                                      }
+                                      if (!built) return runNative(a, cb, form, true);
+                                      ++diag::counters().gearApplied;
+                                      if (cb) (*cb)(RE::BSScript::Variable{});
+                                      return true;
+                                  }});
+                continue;
+            }
             p.jobs.push_back({std::format("native equip {:08X}", form), [form](RE::Actor* a, CallbackPtr cb) {
                 return runNative(a, cb, form, true);
             }});
-            if (withMods) queueMods();
             continue;
         }
         // The script route (gear_method = papyrus). EquipItem gives the item to the actor

@@ -572,6 +572,10 @@ void HostSession::sendObjectGone(std::uint32_t ref, PlayerId owner) {
     broadcast(ObjectGone{owner == kNoPlayer ? kHostPlayer : owner, ref});
 }
 
+void HostSession::sendContents(const ContainerContents& contents) {
+    if (contents.container) broadcast(contents);
+}
+
 void HostSession::noteContainer(const ContainerChange& c) {
     if (containers_.size() < 20000 || containers_.count({c.container, c.item})) containers_[{c.container, c.item}] += c.count;
 }

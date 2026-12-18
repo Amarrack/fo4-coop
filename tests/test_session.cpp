@@ -1227,4 +1227,50 @@ TEST_CASE("containers: what one player takes or puts in reaches everyone else, a
     REQUIRE(back.has_value());
     CHECK((std::get<ContainerChange>(*back) == ContainerChange{2, box, stimpak, -37}));
     CHECK(isReliable(ContainerChange{}));
+
+    // What the box holds in the host's game goes to every guest, whole.
+    ContainerContents holds{box, {{water, 2}, {stimpak, 1}}};
+    const auto wire = decode(encode(holds));
+    REQUIRE(wire.has_value());
+    CHECK((std::get<ContainerContents>(*wire) == holds));
+    CHECK(isReliable(holds));
+    ContainerContents big{box, {}};
+    for (std::uint32_t i = 0; i < kMaxContainerItems + 50; ++i) big.items.push_back({0x1000u + i, static_cast<std::int32_t>(i)});
+    const auto cut = decode(encode(big));
+    REQUIRE(cut.has_value());
+    CHECK(std::get<ContainerContents>(*cut).items.size() == kMaxContainerItems);
+}
+
+TEST_CASE("containers: the host's contents of a container reach every guest") {
+    std::vector<ContainerContents> aHolds, bHolds;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb;
+    aCb.onContents = [&](const ContainerContents& c) { aHolds.push_back(c); };
+    bCb.onContents = [&](const ContainerContents& c) { bHolds.push_back(c); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+    const ContainerContents holds{0x0001F2A3u, {{0x00023736u, 1}, {0x000366C0u, 2}}};
+    host.sendContents(holds);
+    host.sendContents(ContainerContents{0x0001F2A4u, {}});   // an empty one is news too
+    host.sendContents(ContainerContents{});                  // no container: not sent
+    pump();
+    REQUIRE(aHolds.size() == 2);
+    CHECK((aHolds[0] == holds));
+    CHECK(aHolds[1].items.empty());
+    CHECK(bHolds.size() == 2);
 }

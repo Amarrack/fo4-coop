@@ -580,7 +580,10 @@ void CoopService::Impl::run(std::stop_token stop) {
     cb.onPlayerJoined = [this](const PlayerInfo& p, NetId av) {
         LOG_I(Net, "{} joined as player {} (avatar {})", p.name, static_cast<int>(p.id), av);
         owner.addChatLine(std::format("* {} joined", p.name));
-        main_thread::post([] { objects::playerJoined(); });
+        main_thread::post([] {
+            objects::playerJoined();
+            containers::playerJoined();
+        });
     };
     std::unordered_map<PlayerId, std::uint32_t> areas;  // where each other player's character is
     cb.onPlayerLeft = [this, &areas](PlayerId id) {
@@ -647,6 +650,7 @@ void CoopService::Impl::run(std::stop_token stop) {
     };
     // What another player took out of or put into a container (see containers.h).
     cb.onContainer = [](const ContainerChange& c) { main_thread::post([c] { containers::apply(c); }); };
+    cb.onContents = [](const ContainerContents& c) { main_thread::post([c] { containers::applyContents(c); }); };
     // Guest: the host's sky and clock (see world_sync.h).
     cb.onWorld = [](const WorldState& w) { main_thread::post([w] { world_sync::apply(w); }); };
     // Dying in co-op: who is down, stimpaks, respawns (see party_life.h).
@@ -924,10 +928,14 @@ void CoopService::Impl::run(std::stop_token stop) {
         // Containers: what our own character took or put in goes to the others. The host
         // also notes it while it is still alone, for whoever joins later.
         if ((host || inSession) && ownPlayer != kNoPlayer) {
+            containers::setHost(host.has_value());
             for (const auto& c : containers::take()) {
                 if (host) host->sendContainer(c.container, c.item, c.count);
                 else guest->sendContainer(c.container, c.item, c.count);
             }
+            // The host's containers are the truth for everyone.
+            if (host)
+                for (const auto& c : containers::takeContents()) host->sendContents(c);
         }
         if (objects::enabled() && inSession && ownPlayer != kNoPlayer) {
             if (tick >= nextObjectRead) {
