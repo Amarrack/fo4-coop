@@ -5,3 +5,6 @@ vsxmake*/
 compile_commands.json
 installer/stage/
 installer/output/
+launcher/bin/
+launcher/obj/
+dist/WastelandParty.version
