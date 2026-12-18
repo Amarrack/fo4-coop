@@ -30,7 +30,9 @@ namespace {
 
 using CallbackPtr = RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>;
 
-std::string posture(RE::Actor* actor);  // defined further down, with straighten()
+// Both defined further down, next to Puppets::sync.
+std::string posture(RE::Actor* actor);
+void straighten(RE::Actor* actor, int& logs);
 
 constexpr std::uint32_t kXMarker = 0x0000003B;
 constexpr float kSnapDistance = 600.0f;    // farther than this: jump instead of walking
