@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Writes WastelandParty.esl: four blank stand-in characters, one per player slot.
+"""Writes WastelandParty.esl: four blank stand-in characters, one per player slot,
+and the silent voice they all use.
 
 The game crashed placing characters that the mod built at runtime, so the stand-ins
 are real records the game loads itself. The plugin only changes their face and body
@@ -21,6 +22,11 @@ COUNT = 4                    # one per player slot
 # (Use Traits). It can't show the player's own face, but it tells us whether the
 # game needs a ready-made face to place the character (standin_traits = 1).
 TRAITS_ID = 0x810
+# A voice of its own that no dialogue line in the game is recorded or written for: a
+# stand-in is another player's character and must never speak like an NPC (fifth Steam
+# test: the friend's stand-in yelled combat lines). Without a voice on the record the
+# game falls back to the race's default voice, which has every generic combat line.
+VOICE_ID = 0x820
 
 
 def sub(sig, data=b""):
@@ -59,6 +65,7 @@ def npc(index, traits=False):
         sub(b"EDID", edid),
         sub(b"OBND", struct.pack("<6h", -22, -14, 0, 22, 14, 128)),
         sub(b"ACBS", acbs(template_flags)),
+        sub(b"VTCK", struct.pack("<I", (1 << 24) | VOICE_ID)),
         sub(b"TPLT", struct.pack("<I", TEMPLATE)),
         sub(b"RNAM", struct.pack("<I", HUMAN_RACE)),
         sub(b"FULL", b"Co-op Player\0"),
@@ -74,9 +81,17 @@ def npc(index, traits=False):
     return record(b"NPC_", local_id, payload)
 
 
+def voice():
+    payload = b"".join([
+        sub(b"EDID", b"WP_SilentVoice\0"),
+        sub(b"DNAM", struct.pack("<B", 0)),   # no flags: not "allow default dialogue", not female
+    ])
+    return record(b"VTYP", (1 << 24) | VOICE_ID, payload)
+
+
 def header():
     payload = b"".join([
-        sub(b"HEDR", struct.pack("<fiI", 1.0, 2 * COUNT, TRAITS_ID + COUNT)),
+        sub(b"HEDR", struct.pack("<fiI", 1.0, 2 * COUNT + 1, VOICE_ID + 1)),
         sub(b"CNAM", b"WastelandParty\0"),
         sub(b"SNAM", b"Stand-in characters for the WastelandParty co-op mod\0"),
         sub(b"MAST", MASTER),
@@ -88,7 +103,7 @@ def header():
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else "WastelandParty.esl"
     records = [npc(i) for i in range(COUNT)] + [npc(i, traits=True) for i in range(COUNT)]
-    data = header() + group(b"NPC_", records)
+    data = header() + group(b"VTYP", [voice()]) + group(b"NPC_", records)
     with open(out, "wb") as f:
         f.write(data)
     print(f"wrote {out}: {len(data)} bytes, {len(records)} stand-ins")

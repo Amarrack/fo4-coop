@@ -79,7 +79,7 @@ struct Settings {
     // What the custom base is copied from: player (your own base: a complete,
     // non-templated human whose face the game builds at runtime) or puppet_base.
     std::string              standinTemplate = "player";
-    bool                     syncLooks = false;   // experimental: face, hair and body (needs custom base)
+    bool                     syncLooks = true;    // experimental: face, hair and body on the ESL stand-ins (on since the fifth Steam test)
     // Which parts of the look to copy, for narrowing down problems:
     // sex, race, headparts, colors, body, morphs, bones (or all).
     std::vector<std::string> lookParts = {"all"};
@@ -123,6 +123,10 @@ struct Settings {
     bool                     npcRestrain = false;    // guest: its copies are also restrained by script (Actor.SetRestrained)
     bool                     npcBodies = true;       // guest: a dead actor's body is moved to where the host's came to lie
     bool                     shotProbe = true;       // log every projectile the game launches and every impact (shots.h)
+    bool                     standinShotsHarmless = true;  // a stand-in's bullets do no damage here (its player's game reports the hits)
+    bool                     standinSilent = true;   // stand-ins never speak: unaggressive, helping nobody, voice lines cut off
+    bool                     reviveInstant = true;   // a healed player's "down" timer is cut short instead of waited out
+    bool                     syncContainers = true;  // what a player takes from or puts into a world container is done on every PC
     bool                     npcCleanup = true;      // after a load: undo what a save kept from a session (copies, hidden actors)
     // Who enemies attack (host): see wp/threat.h. Percentages and seconds as in the INI.
     bool                     aggroRules = true;      // the host works out each enemy's target by the threat rules

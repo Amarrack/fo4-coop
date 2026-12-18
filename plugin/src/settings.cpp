@@ -142,6 +142,10 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "object_host_world") s.objectHostWorld = toBool(val);
         else if (key == "object_pickups") s.objectPickups = toBool(val);
         else if (key == "shot_probe") s.shotProbe = toBool(val);
+        else if (key == "standin_shots_harmless") s.standinShotsHarmless = toBool(val);
+        else if (key == "standin_silent") s.standinSilent = toBool(val);
+        else if (key == "revive_instant") s.reviveInstant = toBool(val);
+        else if (key == "sync_containers") s.syncContainers = toBool(val);
         else if (key == "aggro_rules") s.aggroRules = toBool(val);
         else if (key == "aggro_order") s.aggroOrder = toBool(val);
         else if (key == "aggro_sight") s.aggroSight = toBool(val);

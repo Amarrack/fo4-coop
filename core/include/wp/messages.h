@@ -11,7 +11,7 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 12;
+inline constexpr std::uint16_t kProtocolVersion = 13;
 
 enum class MsgType : std::uint8_t {
     Hello = 1,
@@ -45,6 +45,7 @@ enum class MsgType : std::uint8_t {
     RespawnRequest,
     PartyRespawn,
     PlayerArea,
+    ContainerChange,
 };
 
 enum class RejectReason : std::uint8_t {
@@ -351,12 +352,25 @@ struct PlayerArea {
     bool          operator==(const PlayerArea&) const = default;
 };
 
+// Something went into or came out of a container of the world (a box, a safe, a body)
+// in one player's game: every other game does the same to its own, so everyone finds the
+// same things left in it. `count` above zero: put in; below zero: taken out. `player` is
+// who did it (the host fills it in for guests); kNoPlayer marks what happened earlier in
+// the session, told to someone who joins later.
+struct ContainerChange {
+    PlayerId      player = kNoPlayer;
+    std::uint32_t container = 0;   // the container's reference
+    std::uint32_t item = 0;        // the item's record
+    std::int32_t  count = 0;
+    bool          operator==(const ContainerChange&) const = default;
+};
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat,
                              ActorSnapshot, OwnershipChange, InteractRequest, InteractResult,
                              HitEvent, Chat, Appearance, Equipment, Ping, Pong, AnimEvent,
                              NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves, ObjectRest, ObjectGone,
                              Shots, WorldState, PlayerLife, StimpakRequest, StimpakUsed, RespawnRequest,
-                             PartyRespawn, PlayerArea>;
+                             PartyRespawn, PlayerArea, ContainerChange>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.
