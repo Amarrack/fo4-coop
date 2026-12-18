@@ -21,6 +21,7 @@ struct PartyMember {
     bool        isLocal = false;
     bool        sneaking = false;
     bool        down = false;   // out of health, waiting for a stimpak
+    bool        elsewhere = false;  // in another area than us (indoors while we are outdoors, ...)
 };
 
 struct CoopStatus {

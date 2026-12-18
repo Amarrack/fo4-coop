@@ -1,4 +1,5 @@
 #include "overlay.h"
+#include "crash_log.h"
 #include "diag.h"
 
 #include <algorithm>
@@ -51,6 +52,8 @@ bool isInputMessage(UINT msg) {
 }
 
 LRESULT CALLBACK hookWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    // Alt+F4, the window's close button, "End task": the game is on its way out.
+    if (msg == WM_CLOSE) crash_log::noteClosing("the game window was closed");
     if (g_ready && g_open) {
         ImGui_ImplWin32_WndProcHandler(hwnd, msg, wParam, lParam);
         if (isInputMessage(msg)) return 0;  // typing in the window must not reach the game

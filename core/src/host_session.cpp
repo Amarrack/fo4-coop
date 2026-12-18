@@ -175,6 +175,8 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         // About its own object, or about a copy it has of someone else's (it picked it up).
         if (cb_.onObjectGone) cb_.onObjectGone(*gone);
         broadcast(*gone, peer.id);
+    } else if (auto* area = std::get_if<PlayerArea>(&*msg)) {
+        setAreaOf(peer.id, area->area);   // a player speaks for itself only
     } else if (auto* life = std::get_if<PlayerLife>(&*msg)) {
         setLifeOf(peer.id, life->down);   // a player speaks for itself only
     } else if (auto* stim = std::get_if<StimpakRequest>(&*msg)) {
@@ -336,6 +338,10 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
     // The sky and the clock of the host's world.
     if (world_) sendTo(peer, *world_);
 
+    // Which area of the world everyone is in.
+    for (const auto& [id, area] : area_)
+        if (id != slot) sendTo(peer, PlayerArea{id, area});
+
     // Who is down right now.
     for (PlayerId id : down_) sendTo(peer, PlayerLife{id, true});
 }
@@ -364,6 +370,7 @@ void HostSession::onLeave(ConnId conn) {
     }
     broadcast(PlayerLeft{id});
     if (cb_.onPlayerLeft) cb_.onPlayerLeft(id);
+    area_.erase(id);
     // The one who left may have been the last one standing.
     down_.erase(id);
     checkWipe();
@@ -474,6 +481,16 @@ void HostSession::sendObjects(std::vector<ObjectState> objects, bool rest) {
         if (rest) broadcast(ObjectRest{std::move(part)});
         else broadcast(ObjectMoves{std::move(part)});
     }
+}
+
+void HostSession::setArea(std::uint32_t area) { setAreaOf(kHostPlayer, area); }
+
+void HostSession::setAreaOf(PlayerId id, std::uint32_t area) {
+    if (const auto it = area_.find(id); it != area_.end() && it->second == area) return;
+    area_[id] = area;
+    log(LogLevel::Info, std::format("host: player {} is in area {:08X} now", static_cast<int>(id), area));
+    broadcast(PlayerArea{id, area}, id);
+    if (id != kHostPlayer && cb_.onArea) cb_.onArea(PlayerArea{id, area});
 }
 
 void HostSession::setLife(bool down) { setLifeOf(kHostPlayer, down); }

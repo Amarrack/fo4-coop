@@ -13,6 +13,7 @@
 #include "overlay.h"
 #include "puppets.h"
 #include "rtti_peek.h"
+#include "screen_fx.h"
 
 namespace wp::plugin::party_life {
 namespace {
@@ -50,6 +51,8 @@ clock::time_point    g_phaseAt{}, g_upSince{}, g_keySince{}, g_nextUse{}, g_wipe
 bool                 g_needUpFirst = false;   // after getting up: the game must show us up before "down" counts again
 bool                 g_keyWas = false, g_gaveUp = false, g_wipePending = false;
 int                  g_step = 0, g_downLooks = 0;
+clock::time_point    g_stepAt{};              // when the current respawn step began
+bool                 g_healAgain = false;     // respawn: the heal was sent a second time
 std::uint32_t        g_place = 0;
 int                  g_downs = 0, g_revived = 0, g_respawns = 0, g_holds = 0, g_given = 0;
 // Where our character last stood outdoors: "nearest settlement" is measured from there
@@ -281,8 +284,31 @@ void startRespawn(std::uint32_t place, bool everyone) {
     hud(everyone ? "Everyone went down. The party regroups at a settlement." : "You gave up. Regrouping at a settlement.");
 }
 
+// How far our character is from the respawn place, in metres; negative when it is in
+// another area (another cell indoors, another world) or the place isn't known.
+float metersFromPlace(RE::PlayerCharacter* player) {
+    auto* form = RE::TESForm::GetFormByID(g_place);
+    auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
+    if (!ref) return -1.f;
+    const auto ours = areaOf(player), its = areaOf(ref);
+    if (its && ours != its) return -1.f;
+    const auto a = player->GetPosition(), b = ref->GetPosition();
+    return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z)) / kUnitsPerMeter;
+}
+
+bool arrived(RE::PlayerCharacter* player) {
+    const float m = metersFromPlace(player);
+    return m >= 0.f && m < 40.f;
+}
+
+// A respawn, step by step. The order matters (third Steam test): the game takes about
+// 12 s to stand a healed character up, and a move asked for while it still lies there
+// does nothing. So: caps, heal, wait until the game shows us up, move, check, and move
+// a second way when the first did nothing.
 void runRespawn(RE::PlayerCharacter* player, clock::time_point now) {
     const auto since = now - g_phaseAt;
+    const bool down = gameSaysDown(player);
+    setBanner("REGROUPING", g_step == 2 ? "Getting back up, then going to a settlement." : "Going to a settlement.");
     if (g_step == 0) {
         // Part of our caps stays where we fell.
         g_step = 1;
@@ -295,25 +321,76 @@ void runRespawn(RE::PlayerCharacter* player, clock::time_point now) {
         if (leave > 0) hud(std::format("You dropped {} caps where you fell.", leave));
     } else if (g_step == 1 && since > milliseconds(2000)) {
         g_step = 2;
+        g_upSince = {};
+        g_healAgain = false;
         standUp(player, 100.f, true, "respawn");
         post([](Outbox& o) { o.life = false; });
-    } else if (g_step == 2 && since > milliseconds(2600)) {
-        g_step = 3;
-        auto* form = RE::TESForm::GetFormByID(g_place);
-        if (!form || !form->As<RE::TESObjectREFR>()) {
-            LOG_W(Sync, "life: place {:08X} isn't in our game; going to Sanctuary instead", g_place);
-            g_place = kSanctuaryBench;
+    } else if (g_step == 2) {
+        // Wait for the game to get our character on its feet, and a moment more for the
+        // animation to end.
+        if (!down) {
+            if (g_upSince == clock::time_point{}) g_upSince = now;
+        } else {
+            g_upSince = {};
+            if (!g_healAgain && since > std::chrono::seconds(16)) {
+                g_healAgain = true;
+                LOG_W(Sync, "life: 14 s after the heal the game still has us down (health {:.0f}, life state {}); "
+                            "sending the heal again",
+                      healthOf(player), static_cast<unsigned>(player->lifeState));
+                scriptNoBleedoutRecovery(player, false);
+                scriptResetHealthAndLimbs(player);
+            }
         }
-        intro_skip::runConsole(std::format("player.moveto {:08X}", g_place));
-    } else if (g_step == 3 && since > milliseconds(9000)) {
+        const bool up = g_upSince != clock::time_point{} && now - g_upSince > milliseconds(1500);
+        const bool tooLong = since > std::chrono::seconds(26);
+        if (up || tooLong) {
+            g_step = 3;
+            g_stepAt = now;
+            auto* form = RE::TESForm::GetFormByID(g_place);
+            if (!form || !form->As<RE::TESObjectREFR>()) {
+                LOG_W(Sync, "life: place {:08X} isn't in our game; going to Sanctuary instead", g_place);
+                g_place = kSanctuaryBench;
+            }
+            const auto pos = player->GetPosition();
+            LOG_I(Sync, "life: {} {:.1f} s after the heal (life state {}); moving from ({:.0f}, {:.0f}, {:.0f}) in cell {:08X} to "
+                        "{:08X} (console player.moveto)",
+                  up ? "on our feet" : "STILL DOWN", std::chrono::duration<float>(since).count() - 2.f,
+                  static_cast<unsigned>(player->lifeState), pos.x, pos.y, pos.z,
+                  player->parentCell ? player->parentCell->GetFormID() : 0u, g_place);
+            intro_skip::runConsole(std::format("player.moveto {:08X}", g_place));
+        }
+    } else if (g_step == 3 && now - g_stepAt > milliseconds(3000)) {
+        // Did the move happen? If not, the same through the script call.
+        if (arrived(player)) {
+            g_step = 5;
+            g_stepAt = now;
+        } else {
+            g_step = 4;
+            g_stepAt = now;
+            auto* form = RE::TESForm::GetFormByID(g_place);
+            const bool sent = scriptMoveTo(player, form ? form->As<RE::TESObjectREFR>() : nullptr);
+            LOG_W(Sync, "life: 3 s after player.moveto we are not at {:08X} ({:.0f} m away, cell {:08X}); script MoveTo {}",
+                  g_place, metersFromPlace(player), player->parentCell ? player->parentCell->GetFormID() : 0u,
+                  sent ? "sent" : "REFUSED");
+        }
+    } else if ((g_step == 4 && now - g_stepAt > milliseconds(4000)) || (g_step == 5 && now - g_stepAt > milliseconds(1000))) {
         const auto pos = player->GetPosition();
         float full = 0.f;
         const float hp = healthOf(player, &full);
-        LOG_I(Sync, "life: after the respawn we are at ({:.0f}, {:.0f}, {:.0f}) in cell {:08X}, health {:.0f} of {:.0f}, "
-                    "life state {}{}",
-              pos.x, pos.y, pos.z, player->parentCell ? player->parentCell->GetFormID() : 0u, hp, full,
-              static_cast<unsigned>(player->lifeState), gameSaysDown(player) ? ": STILL DOWN by the game" : "");
+        const bool there = arrived(player);
+        LOG_I(Sync, "life: after the respawn we are at ({:.0f}, {:.0f}, {:.0f}) in cell {:08X}, {} the place {:08X} "
+                    "({:.0f} m), health {:.0f} of {:.0f}, life state {}{}",
+              pos.x, pos.y, pos.z, player->parentCell ? player->parentCell->GetFormID() : 0u, there ? "at" : "NOT AT", g_place,
+              metersFromPlace(player), hp, full, static_cast<unsigned>(player->lifeState),
+              gameSaysDown(player) ? ": STILL DOWN by the game" : "");
+        if (!there) hud("The move to the settlement did not work. This is in the log for the next fix.");
+        // Going down blurs the screen; an effect that stays after getting up is taken off.
+        if (screen_fx::blurStuck()) {
+            LOG_I(Sync, "life: the screen is still blurred after the respawn; stopping the screen effects");
+            screen_fx::stopEffects("after a respawn");
+        }
         setPhase(Phase::Up);
+        setBanner("", "");
     }
 }
 
@@ -538,8 +615,9 @@ void update(PlayerId we, bool host, const std::vector<Partner>& partners) {
             break;
         }
         case Phase::Rising: {
-            setBanner("", "");
-            if (!down || now - g_phaseAt > std::chrono::seconds(12)) {
+            // The game takes its time to stand a healed character up (12 s in the third test).
+            setBanner("REVIVED", "Getting back up ...");
+            if (!down || now - g_phaseAt > std::chrono::seconds(20)) {
                 LOG_I(Sync, "life: {:.1f} s after the stimpak: health {:.0f}, life state {}{}",
                       std::chrono::duration<float>(now - g_phaseAt).count(), healthOf(player), life,
                       down ? ": STILL DOWN by the game" : ": up");
@@ -548,7 +626,6 @@ void update(PlayerId we, bool host, const std::vector<Partner>& partners) {
             break;
         }
         case Phase::Respawning: {
-            setBanner("REGROUPING", "Going to a settlement.");
             runRespawn(player, now);
             break;
         }

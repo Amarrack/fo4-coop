@@ -345,8 +345,9 @@ void drawPartyFrames(const CoopStatus& st, float scale) {
                        ImGuiWindowFlags_NoSavedSettings;
     if (ImGui::Begin("##partyframes", nullptr, flags)) {
         for (const auto* m : others) {
-            const auto label = std::format("{}{}{}{}", m->isHost ? "* " : "", m->name.empty() ? "(unnamed)" : m->name,
-                                           m->down ? "  [DOWN]" : "", m->sneaking && !m->down ? "  [HIDDEN]" : "");
+            const auto label = std::format("{}{}{}{}{}", m->isHost ? "* " : "", m->name.empty() ? "(unnamed)" : m->name,
+                                           m->down ? "  [DOWN]" : "", m->sneaking && !m->down ? "  [HIDDEN]" : "",
+                                           m->elsewhere ? "  [ELSEWHERE]" : "");
             ImGui::TextUnformatted(label.c_str());
             healthBar(m->health, 200.f * scale, 14.f * scale);
             ImGui::Spacing();

@@ -63,6 +63,7 @@ std::string msgTypeName(std::uint8_t type) {
         case MsgType::StimpakUsed: return "StimpakUsed";
         case MsgType::RespawnRequest: return "RespawnRequest";
         case MsgType::PartyRespawn: return "PartyRespawn";
+        case MsgType::PlayerArea: return "PlayerArea";
     }
     return "type " + std::to_string(type);
 }

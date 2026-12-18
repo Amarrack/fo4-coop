@@ -15,5 +15,10 @@ void setDumpMode(const std::string& mode);
 // own lookup does not check, so a game function that was never called before is asked
 // about here first.
 bool knowsId(std::uint64_t id);
+// The player is closing the game (the exit save was written, or the window was closed).
+// The game often throws an error on its own way out; within half a minute of this it is
+// logged as a short "EXIT" note instead of a crash report, and no dump file is written.
+// Any thread.
+void noteClosing(const char* why);
 
 }  // namespace wp::plugin::crash_log

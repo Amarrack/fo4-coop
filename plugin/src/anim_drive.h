@@ -50,6 +50,9 @@ void setLocals(RE::Actor* actor, std::vector<Local> locals);
 // (and its "draw" while it is away), its sprint stop while the player sprints, and its
 // sneak start/stop against the player's.
 void configureGuard(bool on);
+// True once after the game's own AI started a fight or an attack for this stand-in (both
+// are refused by the guard): the caller calls the fight off. Game thread.
+bool takeCombat(RE::Actor* actor);
 void setWants(RE::Actor* actor, bool weaponDrawn, bool sprinting, bool sneaking);
 // Only the weapon part (its player's own draw or put-away event just arrived).
 void setWeaponWant(RE::Actor* actor, bool weaponDrawn);

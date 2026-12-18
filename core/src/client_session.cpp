@@ -177,6 +177,9 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (cb_.onAnimEvent) cb_.onAnimEvent(*ev);
     } else if (auto* world = std::get_if<WorldState>(&*msg)) {
         if (cb_.onWorld) cb_.onWorld(*world);
+    } else if (auto* area = std::get_if<PlayerArea>(&*msg)) {
+        log(LogLevel::Info, std::format("guest: player {} is in area {:08X} now", static_cast<int>(area->player), area->area));
+        if (cb_.onArea) cb_.onArea(*area);
     } else if (auto* life = std::get_if<PlayerLife>(&*msg)) {
         log(LogLevel::Info, std::format("guest: player {} is {}", static_cast<int>(life->player), life->down ? "DOWN" : "up again"));
         if (cb_.onLife) cb_.onLife(*life);
@@ -226,6 +229,9 @@ void ClientSession::setLife(bool down) {
 }
 void ClientSession::useStimpak(PlayerId target) {
     if (state_ == State::InSession) send(StimpakRequest{target});
+}
+void ClientSession::setArea(std::uint32_t area) {
+    if (state_ == State::InSession) send(PlayerArea{id_, area});
 }
 void ClientSession::giveUp() {
     if (state_ == State::InSession) send(RespawnRequest{});
