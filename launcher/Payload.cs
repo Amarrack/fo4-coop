@@ -58,11 +58,12 @@ namespace WastelandParty.Launcher
             return mine != null && theirs != null && mine == theirs;
         }
 
-        /// <summary>"55370a2 (Dec 17, 04:02)": the commit and its time in local time.</summary>
+        /// <summary>"55370a2  built Dec 17 04:02 UTC": the build id (commit) and its time.</summary>
         public static string Describe(string version, DateTime? built)
         {
             string v = string.IsNullOrEmpty(version) ? "unknown build" : version.StartsWith("0.1.0-") ? version.Substring(6) : version;
-            return built.HasValue ? v + " (" + built.Value.ToLocalTime().ToString("MMM d HH:mm") + ")" : v;
+            // UTC, so two players in different time zones see the same text for the same build.
+            return built.HasValue ? v + "  built " + built.Value.ToUniversalTime().ToString("MMM d HH:mm") + " UTC" : v;
         }
 
         /// <summary>Commit time (UTC) of the build inside the launcher.</summary>
