@@ -1165,3 +1165,66 @@ TEST_CASE("joining: the host hears who was turned away and why") {
     CHECK(guest.state() == ClientSession::State::Rejected);
     CHECK(guest.failure().empty());
 }
+
+TEST_CASE("containers: what one player takes or puts in reaches everyone else, also who joins later") {
+    std::vector<ContainerChange> hostHeard, aHeard, bHeard, cHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb, cCb;
+    hostCb.onContainer = [&](const ContainerChange& c) { hostHeard.push_back(c); };
+    aCb.onContainer = [&](const ContainerChange& c) { aHeard.push_back(c); };
+    bCb.onContainer = [&](const ContainerChange& c) { bHeard.push_back(c); };
+    cCb.onContainer = [&](const ContainerChange& c) { cHeard.push_back(c); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb), c(*cNet, cfg("C", 7), cCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    const std::uint32_t box = 0x0001F2A3u, stimpak = 0x00023736u, water = 0x000366C0u;
+    host.sendContainer(box, stimpak, -1);   // the host takes the stimpak
+    pump();
+    CHECK(hostHeard.empty());               // nobody hears their own
+    REQUIRE(aHeard.size() == 1);
+    CHECK((aHeard[0] == ContainerChange{kHostPlayer, box, stimpak, -1}));
+    REQUIRE(bHeard.size() == 1);
+
+    a.sendContainer(box, water, -1);        // a guest takes the water
+    a.sendContainer(box, water, 0);         // nothing: not sent
+    pump();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK((hostHeard[0] == ContainerChange{a.playerId(), box, water, -1}));
+    CHECK(aHeard.size() == 1);              // not back to the one who did it
+    REQUIRE(bHeard.size() == 2);
+    CHECK((bHeard[1] == ContainerChange{a.playerId(), box, water, -1}));
+
+    b.sendContainer(box, water, 1);         // another guest puts a water back: evens out
+    pump();
+    CHECK(hostHeard.size() == 2);
+    CHECK(aHeard.size() == 2);
+
+    // Who joins later hears what is still different from the start: the stimpak only.
+    c.join("host");
+    pump();
+    REQUIRE(cHeard.size() == 1);
+    CHECK((cHeard[0] == ContainerChange{kNoPlayer, box, stimpak, -1}));
+
+    // Round trip through the wire format, negative counts included.
+    const auto bytes = encode(ContainerChange{2, box, stimpak, -37});
+    const auto back = decode(bytes);
+    REQUIRE(back.has_value());
+    CHECK((std::get<ContainerChange>(*back) == ContainerChange{2, box, stimpak, -37}));
+    CHECK(isReliable(ContainerChange{}));
+}

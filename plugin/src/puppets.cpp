@@ -398,6 +398,7 @@ void Puppets::configure(const Settings& s) {
     standinCleanup_ = s.standinCleanup;
     standinVulnerable_ = s.standinVulnerable;
     standinTeammate_ = s.standinTeammate;
+    standinSilent_ = s.standinSilent;
     friendlyFire_ = s.friendlyFire;
     fixSlowRun_ = s.fixSlowRun;
     syncWeapons_ = s.syncWeapons;
@@ -827,6 +828,24 @@ void Puppets::prepare(RE::Actor* actor, Puppet& p) {
     // a guest's stand-in, it turned on the host, Codsworth attacked it, and the guest died.
     if (standinTeammate_) fire(actor, "SetPlayerTeammate", true, false, false);
     fire(actor, "BlockActivation", true, true);  // no talk, trade, recruit or pickpocket prompt
+    // Never an NPC of its own (Nick's rule; fifth Steam test: a stand-in yelled combat lines
+    // while its player was shooting). Unaggressive and helping nobody, so its AI has no
+    // reason to join a fight, and a voice that no line in the game is written for (the
+    // stand-in records carry it since this build; the log says which voice the game uses).
+    if (standinSilent_) {
+        auto* avs = RE::ActorValue::GetSingleton();
+        if (avs && avs->aggression) actor->SetActorValue(*avs->aggression, 0.f);
+        if (avs && avs->assistance) actor->SetActorValue(*avs->assistance, 0.f);
+        const auto* npc = actor->GetNPC();
+        const void* voice = npc ? static_cast<const void*>(npc->voiceType) : nullptr;
+        std::uint32_t voiceId = 0;  // TESForm::formID, read through a guarded copy (the class itself isn't in our headers)
+        if (voice) rtti::copyBytes(static_cast<const unsigned char*>(voice) + 0x14, &voiceId, sizeof(voiceId));
+        const bool ours = voiceId >= 0xFE000000u && (voiceId & 0xFFF) == 0x820;
+        LOG_I(Spawn, "stand-in {:08X}: set unaggressive, helps nobody; its voice is {} ({})", actor->GetFormID(),
+              voice ? std::format("{:08X}", voiceId) : std::string("NONE on the record"),
+              ours ? "the mod's silent voice"
+                   : "NOT the mod's silent voice: WastelandParty.esl is from an older build, so it may speak");
+    }
     // Path mode needs the AI to walk; the stand-in's base has no packages, so it does nothing else.
     // Follow and Path modes need the AI to walk; puppet_ai = 0 only applies to exact placement.
     if (!puppetAi_ && moveMode_ == MoveMode::Teleport) fire(actor, "EnableAI", false, false);
@@ -1803,6 +1822,27 @@ bool scriptHasSight(RE::Actor* viewer, RE::Actor* target, std::function<void(boo
     if (!viewer || !target) return false;
     CallbackPtr cb{new BoolCallback(std::move(done))};
     return callOn(viewer, "HasDetectionLOS", cb, static_cast<RE::TESObjectREFR*>(target));
+}
+
+// A loose object placed straight through the engine, where it should lie. The script call
+// below can't do it: it is refused with "Type mismatch for argument 1" for every record
+// that isn't an actor (91 times in the fifth Steam test's Papyrus log).
+std::uint32_t placeObjectAt(std::uint32_t baseForm, const RE::NiPoint3& pos, const RE::NiPoint3& angle) {
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    auto* dh = RE::TESDataHandler::GetSingleton();
+    auto* cell = player ? player->parentCell : nullptr;
+    auto* form = RE::TESForm::GetFormByID(baseForm);
+    auto* object = form ? form->As<RE::TESBoundObject>() : nullptr;
+    if (!object || !dh || !cell) return 0;
+    RE::NEW_REFR_DATA data;
+    data.location = pos;
+    data.direction = angle;
+    data.object = object;
+    if (cell->IsInterior()) data.interior = cell;
+    else data.world = cell->worldSpace;
+    const auto handle = dh->CreateReferenceAtLocation(data);
+    const auto ref = handle.get();
+    return ref ? ref->GetFormID() : 0u;
 }
 
 bool placeObject(std::uint32_t baseForm, std::function<void(std::uint32_t)> done) {

@@ -3,6 +3,7 @@
 #include <format>
 #include <string>
 
+#include "containers.h"
 #include "coop_service.h"
 #include "diag.h"
 #include "crash_log.h"
@@ -96,7 +97,15 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::main_thread::everyFrame([] { wp::plugin::frame_pace::onFrame(); });
             wp::plugin::screen_fx::install(settings);
             wp::plugin::shots::install(settings);
-            wp::plugin::main_thread::everyFrame([] { wp::plugin::shots::onFrame(); });
+            wp::plugin::containers::configure(settings);
+            wp::plugin::containers::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::containers::onFrame(); });
+            wp::plugin::main_thread::everyFrame([] {
+                std::vector<RE::Actor*> standIns;
+                for (const auto& s : wp::plugin::Puppets::get().standIns()) standIns.push_back(s.actor);
+                wp::plugin::shots::setStandIns(standIns);
+                wp::plugin::shots::onFrame();
+            });
             break;
         }
         case F4SE::MessagingInterface::kPostLoadGame:

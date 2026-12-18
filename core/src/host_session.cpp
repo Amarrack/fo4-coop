@@ -175,6 +175,12 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         // About its own object, or about a copy it has of someone else's (it picked it up).
         if (cb_.onObjectGone) cb_.onObjectGone(*gone);
         broadcast(*gone, peer.id);
+    } else if (auto* box = std::get_if<ContainerChange>(&*msg)) {
+        if (!box->container || !box->item || !box->count) return;
+        box->player = peer.id;            // a player speaks for itself only
+        noteContainer(*box);
+        if (cb_.onContainer) cb_.onContainer(*box);
+        broadcast(*box, peer.id);
     } else if (auto* area = std::get_if<PlayerArea>(&*msg)) {
         setAreaOf(peer.id, area->area);   // a player speaks for itself only
     } else if (auto* life = std::get_if<PlayerLife>(&*msg)) {
@@ -346,6 +352,10 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
 
     // Who is down right now.
     for (PlayerId id : down_) sendTo(peer, PlayerLife{id, true});
+
+    // What was taken out of and put into the world's containers before this player came.
+    for (const auto& [key, count] : containers_)
+        if (count != 0) sendTo(peer, ContainerChange{kNoPlayer, key.first, key.second, count});
 }
 
 void HostSession::onLeave(ConnId conn) {
@@ -560,6 +570,17 @@ void HostSession::sendWorld(const WorldState& world) {
 
 void HostSession::sendObjectGone(std::uint32_t ref, PlayerId owner) {
     broadcast(ObjectGone{owner == kNoPlayer ? kHostPlayer : owner, ref});
+}
+
+void HostSession::noteContainer(const ContainerChange& c) {
+    if (containers_.size() < 20000 || containers_.count({c.container, c.item})) containers_[{c.container, c.item}] += c.count;
+}
+
+void HostSession::sendContainer(std::uint32_t container, std::uint32_t item, std::int32_t count) {
+    if (!container || !item || !count) return;
+    const ContainerChange c{kHostPlayer, container, item, count};
+    noteContainer(c);
+    broadcast(c);
 }
 
 std::size_t HostSession::sendShots(std::vector<Shot>& shots, const std::vector<ShotImpact>& impacts) {

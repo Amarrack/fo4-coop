@@ -3,6 +3,7 @@
 #include "anim_drive.h"
 #include "anim_events.h"
 #include "anim_spy.h"
+#include "containers.h"
 
 #include <algorithm>
 #include <atomic>
@@ -114,6 +115,7 @@ void CoopService::configure(const Settings& s) {
     npcs::configure(s);
     aggro::configure(s);
     objects::configure(s);
+    containers::configure(s);
     world_sync::configure(s);
     party_life::configure(s);
 }
@@ -137,6 +139,7 @@ void CoopService::start(const Settings& s) {
     npcs::configure(s);
     aggro::configure(s);
     objects::configure(s);
+    containers::configure(s);
     world_sync::configure(s);
     party_life::configure(s);
     {
@@ -642,6 +645,8 @@ void CoopService::Impl::run(std::stop_token stop) {
     cb.onObjectGone = [&ownPlayer](const ObjectGone& g) {
         main_thread::post([g, we = ownPlayer] { objects::gone(g, we); });
     };
+    // What another player took out of or put into a container (see containers.h).
+    cb.onContainer = [](const ContainerChange& c) { main_thread::post([c] { containers::apply(c); }); };
     // Guest: the host's sky and clock (see world_sync.h).
     cb.onWorld = [](const WorldState& w) { main_thread::post([w] { world_sync::apply(w); }); };
     // Dying in co-op: who is down, stimpaks, respawns (see party_life.h).
@@ -916,6 +921,14 @@ void CoopService::Impl::run(std::stop_token stop) {
                     main_thread::post([sent] { party_life::onRespawn(sent); });
                 }
         }
+        // Containers: what our own character took or put in goes to the others. The host
+        // also notes it while it is still alone, for whoever joins later.
+        if ((host || inSession) && ownPlayer != kNoPlayer) {
+            for (const auto& c : containers::take()) {
+                if (host) host->sendContainer(c.container, c.item, c.count);
+                else guest->sendContainer(c.container, c.item, c.count);
+            }
+        }
         if (objects::enabled() && inSession && ownPlayer != kNoPlayer) {
             if (tick >= nextObjectRead) {
                 nextObjectRead = tick + static_cast<Tick>(objects::every());
@@ -1179,6 +1192,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         npcs::clear();
         aggro::clear();
         objects::clear();
+        containers::clear();
         world_sync::sessionEnded();
         party_life::sessionEnded();
     });

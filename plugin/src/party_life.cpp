@@ -239,6 +239,141 @@ void goDown(RE::PlayerCharacter* player) {
     hud("You are down. A partner can revive you with a stimpak.");
 }
 
+// Getting up at once. Healed and with the stay-down switch off, the game still leaves our
+// character on the ground for 12 to 14 s (third and fifth Steam test); scripts can't cut
+// that short. The game keeps a "down" timer per actor (and an older bleed-out timer): after
+// a heal both are read twice, a moment apart, and one that is running is run out. What
+// they read, what was written and when the game stood us up are all logged, so the next
+// test shows whether this is the right timer. INI revive_instant.
+struct Hurry {
+    bool              on = false, first = false, wrote = false;
+    clock::time_point healAt{}, firstAt{}, lookAt{};
+    float             down0 = 0.f, bleed0 = 0.f;
+    int               looks = 0, compares = 0;
+    const char*       why = "";
+};
+Hurry g_hurry;
+bool  g_instant = true;
+
+struct Timers {
+    bool   haveDown = false, haveBleed = false;
+    float  down = 0.f, death = 0.f, bleed = 0.f;
+    float* downAt = nullptr;
+    float* bleedAt = nullptr;
+};
+Timers readTimers(RE::PlayerCharacter* player) {
+    Timers t;
+    auto* process = player->currentProcess;
+    if (!process) return t;
+    auto* base = reinterpret_cast<unsigned char*>(process);
+    float pair[2] = {};
+    if (rtti::copyBytes(base + offsetof(RE::AIProcess, essentialDownTimer), pair, sizeof(pair))) {
+        t.haveDown = true;
+        t.down = pair[0];
+        t.death = pair[1];
+        t.downAt = reinterpret_cast<float*>(base + offsetof(RE::AIProcess, essentialDownTimer));
+    }
+    void* middleHigh = nullptr;
+    if (rtti::copyBytes(base + offsetof(RE::AIProcess, middleHigh), &middleHigh, sizeof(middleHigh)) && middleHigh) {
+        auto* at = static_cast<unsigned char*>(middleHigh) + offsetof(RE::MiddleHighProcessData, bleedoutTimer);
+        if (rtti::copyBytes(at, &t.bleed, sizeof(t.bleed))) {
+            t.haveBleed = true;
+            t.bleedAt = reinterpret_cast<float*>(at);
+        }
+    }
+    return t;
+}
+
+// One timer: running down gets what is left taken away, running up gets pushed far past
+// any limit, standing still is left alone.
+std::string runOut(const char* name, bool have, float before, float now, float* at) {
+    if (!have || !at) return std::format("{} unreadable", name);
+    const float change = now - before;
+    if (!std::isfinite(now) || std::abs(now) > 100000.f) return std::format("{} reads {:.2f}: not a timer, left alone", name, now);
+    if (change < -0.05f && now > 0.05f) {
+        *at = 0.02f;
+        return std::format("{} {:.2f} -> {:.2f} (running down): set to 0.02", name, before, now);
+    }
+    if (change > 0.05f) {
+        *at = now + 600.f;
+        return std::format("{} {:.2f} -> {:.2f} (running up): set to {:.0f}", name, before, now, now + 600.f);
+    }
+    return std::format("{} {:.2f} -> {:.2f} (not running): left alone", name, before, now);
+}
+
+void hurryStart(const char* why, clock::time_point now) {
+    g_hurry = {};
+    g_hurry.on = true;
+    g_hurry.healAt = now;
+    g_hurry.why = why;
+}
+
+// Every look while a heal waits for the game to stand us up.
+void hurry(RE::PlayerCharacter* player, clock::time_point now, bool down) {
+    auto& h = g_hurry;
+    if (!h.on) return;
+    const float since = std::chrono::duration<float>(now - h.healAt).count();
+    if (!down) {
+        LOG_I(Sync, "life: on our feet {:.1f} s after the heal ({}; revive_instant = {}, a timer was {})", since, h.why,
+              g_instant ? 1 : 0, h.wrote ? "run out" : "NOT changed");
+        h.on = false;
+        return;
+    }
+    if (since > 30.f) {
+        LOG_W(Sync, "life: 30 s after the heal ({}) the game still has us down; no longer watching the timers", h.why);
+        h.on = false;
+        return;
+    }
+    const Timers t = readTimers(player);
+    if (!h.first) {
+        h.first = true;
+        h.firstAt = h.lookAt = now;
+        h.down0 = t.down;
+        h.bleed0 = t.bleed;
+        LOG_I(Sync, "life: timers right after the heal ({}): down timer {}, death time {:.2f}, bleed-out timer {}; life state {}, "
+                    "health {:.0f}",
+              h.why, t.haveDown ? std::format("{:.2f}", t.down) : std::string("unreadable"), t.death,
+              t.haveBleed ? std::format("{:.2f}", t.bleed) : std::string("unreadable"),
+              static_cast<unsigned>(player->lifeState), healthOf(player));
+        return;
+    }
+    // Every third of a second until a timer is seen running (the stay-down switch is turned
+    // off by a script call, which can land a few frames late): compare with the last look.
+    if (!h.wrote && now - h.lookAt > milliseconds(350)) {
+        const float gap = std::chrono::duration<float>(now - h.lookAt).count();
+        const bool downRuns = t.haveDown && std::abs(t.down - h.down0) > 0.05f;
+        const bool bleedRuns = t.haveBleed && std::abs(t.bleed - h.bleed0) > 0.05f;
+        ++h.compares;
+        if (!g_instant) {
+            if (h.compares <= 3)
+                LOG_I(Sync, "life: {:.2f} s later: down timer {:.2f} -> {:.2f}, bleed-out timer {:.2f} -> {:.2f}; revive_instant 0, "
+                            "nothing changed",
+                      gap, h.down0, t.down, h.bleed0, t.bleed);
+        } else if (downRuns || bleedRuns) {
+            h.wrote = true;
+            const auto a = runOut("down timer", t.haveDown, h.down0, t.down, t.downAt);
+            const auto b = runOut("bleed-out timer", t.haveBleed, h.bleed0, t.bleed, t.bleedAt);
+            LOG_I(Sync, "life: {:.1f} s after the heal: {}; {}", since, a, b);
+        } else if (h.compares <= 3 || h.compares % 6 == 0) {
+            LOG_I(Sync, "life: {:.1f} s after the heal no timer is running yet (down timer {:.2f}, bleed-out timer {:.2f}, life "
+                        "state {}); looking again",
+                  since, t.down, t.bleed, static_cast<unsigned>(player->lifeState));
+        }
+        h.down0 = t.down;
+        h.bleed0 = t.bleed;
+        h.lookAt = now;
+        return;
+    }
+    // Once a second while we still lie there: what the timers do after the write.
+    if (h.wrote && now - h.lookAt > std::chrono::seconds(1) && h.looks < 30) {
+        h.lookAt = now;
+        ++h.looks;
+        LOG_D(Sync, "life: still down {:.1f} s after the heal: down timer {:.2f}, death time {:.2f}, bleed-out timer {:.2f}, "
+                    "life state {}, health {:.0f}",
+              since, t.down, t.death, t.bleed, static_cast<unsigned>(player->lifeState), healthOf(player));
+    }
+}
+
 // Health back and the stay-down switch off: the game stands our character up by itself.
 void standUp(RE::PlayerCharacter* player, float percent, bool limbs, const char* why) {
     auto* avs = RE::ActorValue::GetSingleton();
@@ -249,10 +384,13 @@ void standUp(RE::PlayerCharacter* player, float percent, bool limbs, const char*
     if (limbs) reset = scriptResetHealthAndLimbs(player);
     if (avs && avs->health && full > 0.f && !limbs) {
         const float want = full * std::clamp(percent, 1.f, 100.f) / 100.f;
-        if (want > before) player->RestoreActorValue(*avs->health, want - (std::max)(before, 0.f));
+        // From where the health really is: a downed character can be below zero, and a
+        // heal counted from zero left it there (fifth Steam test: -30 became -2).
+        if (want > before) player->RestoreActorValue(*avs->health, want - before);
     }
     g_ownDown = false;
     g_needUpFirst = true;
+    hurryStart(why, clock::now());
     LOG_I(Sync, "life: getting up ({}): health {:.0f} -> {:.0f} of {:.0f}, stay-down switch off {}{}; life state {}", why,
           before, healthOf(player), full, sent ? "sent" : "REFUSED", limbs ? (reset ? ", full heal sent" : ", full heal REFUSED") : "",
           static_cast<unsigned>(player->lifeState));
@@ -319,7 +457,7 @@ void runRespawn(RE::PlayerCharacter* player, clock::time_point now) {
         LOG_I(Sync, "life: {} of our {} caps left at ({:.0f}, {:.0f}, {:.0f}) (wipe_caps = {:.0f}%)", leave, caps, pos.x, pos.y,
               pos.z, g_wipeCaps);
         if (leave > 0) hud(std::format("You dropped {} caps where you fell.", leave));
-    } else if (g_step == 1 && since > milliseconds(2000)) {
+    } else if (g_step == 1 && since > milliseconds(300)) {
         g_step = 2;
         g_upSince = {};
         g_healAgain = false;
@@ -341,7 +479,7 @@ void runRespawn(RE::PlayerCharacter* player, clock::time_point now) {
                 scriptResetHealthAndLimbs(player);
             }
         }
-        const bool up = g_upSince != clock::time_point{} && now - g_upSince > milliseconds(1500);
+        const bool up = g_upSince != clock::time_point{} && now - g_upSince > milliseconds(800);
         const bool tooLong = since > std::chrono::seconds(26);
         if (up || tooLong) {
             g_step = 3;
@@ -354,7 +492,7 @@ void runRespawn(RE::PlayerCharacter* player, clock::time_point now) {
             const auto pos = player->GetPosition();
             LOG_I(Sync, "life: {} {:.1f} s after the heal (life state {}); moving from ({:.0f}, {:.0f}, {:.0f}) in cell {:08X} to "
                         "{:08X} (console player.moveto)",
-                  up ? "on our feet" : "STILL DOWN", std::chrono::duration<float>(since).count() - 2.f,
+                  up ? "on our feet" : "STILL DOWN", std::chrono::duration<float>(since).count() - 0.3f,
                   static_cast<unsigned>(player->lifeState), pos.x, pos.y, pos.z,
                   player->parentCell ? player->parentCell->GetFormID() : 0u, g_place);
             intro_skip::runConsole(std::format("player.moveto {:08X}", g_place));
@@ -465,6 +603,7 @@ void configure(const Settings& s) {
     g_on = s.downed;
     g_key = s.reviveKey > 0 ? s.reviveKey : 0x48;
     g_reviveHealth = s.reviveHealth;
+    g_instant = s.reviveInstant;
     g_wipeCaps = s.wipeCaps;
     g_giveUpSec = (std::max)(1.f, s.giveUpSeconds);
     g_range = (std::max)(1.f, s.reviveRange);
@@ -528,6 +667,7 @@ void update(PlayerId we, bool host, const std::vector<Partner>& partners) {
     }
 
     const bool down = gameSaysDown(player);
+    hurry(player, now, down);
     const auto life = static_cast<unsigned>(player->lifeState);
     const auto* ui = RE::UI::GetSingleton();
     const bool typing = overlay::isOpen() || (ui && ui->menuMode != 0);

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -65,6 +66,8 @@ struct SessionCallbacks {
     // and one that is gone from its owner's world.
     std::function<void(const std::vector<ObjectState>&, bool rest)> onObjects;
     std::function<void(const ObjectGone&)>               onObjectGone;
+    // Another player put something into a container of the world or took it out.
+    std::function<void(const ContainerChange&)>          onContainer;
     // Shots other players' games (and, on a guest, the host's NPCs) fired and where they
     // landed; each one is delivered once.
     std::function<void(const std::vector<Shot>&, const std::vector<ShotImpact>&)> onShots;
@@ -157,6 +160,8 @@ public:
     // `owner`: whose object it was (kNoPlayer = ours); a copy of someone else's that we
     // picked up is reported with its owner, so the owner removes the original.
     void sendObjectGone(std::uint32_t ref, PlayerId owner = kNoPlayer);
+    // We put `count` of an item into a container of the world (below zero: took it out).
+    void sendContainer(std::uint32_t container, std::uint32_t item, std::int32_t count);
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
     // names a shooter we don't simulate is left out.
@@ -256,6 +261,10 @@ private:
     std::unordered_map<ConnId, Peer> peers_;
     void setAreaOf(PlayerId id, std::uint32_t area);
     std::unordered_map<PlayerId, std::uint32_t> area_;   // where each player's character is
+    // What went into and out of the world's containers this session, summed per container
+    // and item: told to whoever joins later.
+    std::map<std::pair<std::uint32_t, std::uint32_t>, std::int32_t> containers_;
+    void noteContainer(const ContainerChange& c);
     std::unordered_set<PlayerId> down_;   // players whose character is down
     bool              wipeAsked_ = false; // onWipe was called and not answered yet
     std::uint16_t     respawns_ = 0;
@@ -291,6 +300,8 @@ public:
     // `owner`: whose object it was (kNoPlayer = ours); a copy of someone else's that we
     // picked up is reported with its owner, so the owner removes the original.
     void sendObjectGone(std::uint32_t ref, PlayerId owner = kNoPlayer);
+    // We put `count` of an item into a container of the world (below zero: took it out).
+    void sendContainer(std::uint32_t container, std::uint32_t item, std::int32_t count);
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
     // names a shooter we don't simulate is left out.

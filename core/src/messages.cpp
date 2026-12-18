@@ -271,6 +271,13 @@ struct Encoder {
         w.writeU8(m.player);
         w.writeU32(m.area);
     }
+    void operator()(const ContainerChange& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::ContainerChange));
+        w.writeU8(m.player);
+        w.writeU32(m.container);
+        w.writeU32(m.item);
+        w.writeU32(static_cast<std::uint32_t>(m.count));
+    }
     void operator()(const Shots& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::Shots));
         const auto shots = std::min(m.shots.size(), kMaxBatchShots);
@@ -571,6 +578,15 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             PlayerArea m;
             m.player = r.readU8();
             m.area = r.readU32();
+            out = m;
+            break;
+        }
+        case MsgType::ContainerChange: {
+            ContainerChange m;
+            m.player = r.readU8();
+            m.container = r.readU32();
+            m.item = r.readU32();
+            m.count = static_cast<std::int32_t>(r.readU32());
             out = m;
             break;
         }

@@ -160,6 +160,8 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (cb_.onObjects) cb_.onObjects(rest->objects, true);
     } else if (auto* gone = std::get_if<ObjectGone>(&*msg)) {
         if (cb_.onObjectGone) cb_.onObjectGone(*gone);
+    } else if (auto* box = std::get_if<ContainerChange>(&*msg)) {
+        if (box->player != id_ && cb_.onContainer) cb_.onContainer(*box);
     } else if (auto* o = std::get_if<OwnershipChange>(&*msg)) {
         if (!registry_.find(o->id)) registry_.insert({o->id, EntityKind::Npc, o->owner, 0});
         else registry_.setOwner(o->id, o->owner);
@@ -289,6 +291,10 @@ void ClientSession::sendObjects(std::vector<ObjectState> objects, bool rest) {
 
 void ClientSession::sendObjectGone(std::uint32_t ref, PlayerId owner) {
     if (state_ == State::InSession) send(ObjectGone{owner == kNoPlayer ? id_ : owner, ref});
+}
+
+void ClientSession::sendContainer(std::uint32_t container, std::uint32_t item, std::int32_t count) {
+    if (state_ == State::InSession && container && item && count) send(ContainerChange{id_, container, item, count});
 }
 
 std::size_t ClientSession::sendShots(std::vector<Shot>& shots, const std::vector<ShotImpact>& impacts) {

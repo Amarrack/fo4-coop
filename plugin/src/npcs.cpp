@@ -19,6 +19,7 @@
 #include "anim_spy.h"
 #include "main_thread.h"
 #include "puppets.h"
+#include "shots.h"
 #include "wp/interpolation.h"
 
 namespace wp::plugin::npcs {
@@ -416,7 +417,10 @@ void noteOwnAttack(clock::time_point now) {
     if (static_cast<unsigned>(player->gunState) == 8u || static_cast<unsigned>(player->meleeAttackState) != 0u)
         g_ownAttackAt = now;
 }
+// The shot hook also counts: a single shot (pipe pistol) is over before the weapon state
+// above is ever seen as "firing" (fifth Steam test: the guest's hits were not sent).
 bool ownAttackRecent(clock::time_point now) {
+    if (shots::ownShotWithin(std::chrono::seconds(6))) return true;
     return g_ownAttackAt != clock::time_point{} && now - g_ownAttackAt < std::chrono::seconds(6);
 }
 
