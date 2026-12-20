@@ -93,6 +93,10 @@ void readInto(Settings& s, const std::string& path) {
             s.introSkipRadio = toBool(val);
             continue;
         }
+        if (key == "intro_skip_hud") {
+            s.introSkipHud = toBool(val);
+            continue;
+        }
         // Kept out of the chain below: MSVC refuses an else-if chain nested deeper than this.
         if (companionKey(s, key, val)) continue;
         if (key == "mode") s.mode = val;
