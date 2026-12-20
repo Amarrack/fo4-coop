@@ -65,6 +65,11 @@ struct Tracked {
     // host's, and the guest's game "moved" the host's over to its own place.
     bool              hostSaid = false;
     bool              inHand = false;   // we carried it ourselves: ours to report, whatever the host said
+    // An item of the world (not made while playing) that we took into our inventory and have
+    // dropped again: the game gives it back its old id, so it is not an FF item and would not
+    // be told as a drop (Dec 20 test: the guest took the kickball, dropped it, and the host,
+    // whose game had switched that ball off, never saw it again).
+    bool              worldDrop = false;
     // Being put somewhere makes an object settle for a moment (it drops a little, rolls):
     // that is not us moving it, and is not reported until this time.
     clock::time_point quietUntil{};
@@ -88,6 +93,13 @@ std::unordered_map<std::uint64_t, ObjectState>   g_wanted;  // where a copy bein
 // Items other players dropped too far from us to place a copy now: placed when we get there.
 std::unordered_map<std::uint64_t, ObjectState>   g_later;
 std::unordered_set<std::uint64_t>                g_unknownLogged;
+// Items of the world we took into our inventory this session (the others switched theirs
+// off). One that shows up in our world again is one we dropped.
+std::unordered_set<std::uint32_t>                g_tookFromWorld;
+// Items of the world another player took, which we switched off here: by id, who took them.
+// When that player drops one again its reports switch ours back on.
+std::unordered_map<std::uint32_t, PlayerId>      g_switchedOff;
+int                                              g_worldDropLogs = 0;
 
 std::uint64_t g_reads = 0, g_movesSent = 0, g_restsSent = 0, g_goneSent = 0;
 std::uint64_t g_movesGot = 0, g_restsGot = 0, g_calls = 0, g_refused = 0, g_copiesPlaced = 0;
@@ -364,6 +376,19 @@ void scan(clock::time_point now, RE::PlayerCharacter* player) {
                                        (fp.z - here.z) * (fp.z - here.z));
         t.ourDrop = id >= 0xFF000000u && fromUs <= 15.f * kUnitsPerMeter && g_sessionAt != clock::time_point{} &&
                     now - g_sessionAt > std::chrono::seconds(6) && now - g_loadAt > std::chrono::seconds(6);
+        // An item of the world we took earlier, back in the world: we dropped it. Ours to
+        // tell, wherever the host is, and right away.
+        if (id < 0xFF000000u && g_tookFromWorld.erase(id)) {
+            t.ourDrop = true;
+            t.worldDrop = true;
+            t.inHand = true;
+            if (g_worldDropLogs < 120) {
+                ++g_worldDropLogs;
+                LOG_I(Sync, "objects: {:08X} ({}), which we took from the world, lies in the world again ({:.0f} m from us): "
+                            "we dropped it; telling the others",
+                      id, nameOf(t.base), fromUs / kUnitsPerMeter);
+            }
+        }
     }
     // Out of range and of no interest anymore. Ones in use (moving, driven, a copy) stay.
     for (auto it = g_objects.begin(); it != g_objects.end();) {
@@ -835,6 +860,7 @@ Report sample(PlayerId we) {
                 // An item of the world itself was taken (or removed) here: gone for everyone.
                 out.gone.push_back({we, id});
                 ++g_pickupsSent;
+                if (ref->IsDeleted() && g_tookFromWorld.size() < 4000) g_tookFromWorld.insert(id);
                 LOG_I(Sync, "objects: {:08X} ({}) of the world is gone here ({}); telling the others", id, nameOf(t.base),
                       ref->IsDeleted() ? "taken" : "disabled");
             }
@@ -922,7 +948,7 @@ Report sample(PlayerId we) {
         }
         // Only the host tells of items that lay there before; a guest tells of what it drops.
         const bool mayTell = isHost || !g_hostWorld || t.ourDrop;
-        if ((!t.reported || t.retell) && ownItem && mayTell && !changed && announced < 6) {
+        if ((!t.reported || t.retell) && (ownItem || t.worldDrop) && mayTell && !changed && announced < 6) {
             ++announced;
             t.reported = true;
             t.retell = false;
@@ -1184,6 +1210,44 @@ void apply(const std::vector<ObjectState>& objects, bool rest, PlayerId we) {
             continue;
         }
         const auto id = resolve(o, now, we);
+        // An item of the world that the sender took (and we switched off) and has dropped
+        // again: ours comes back, and goes where they say once it has loaded.
+        if (id && id < 0xFF000000u) {
+            if (const auto s = g_switchedOff.find(id); s != g_switchedOff.end() && s->second == o.owner) {
+                g_switchedOff.erase(s);
+                auto* form = RE::TESForm::GetFormByID(id);
+                auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
+                if (ref && !ref->IsDeleted() && ref->IsDisabled()) {
+                    g_objects.erase(id);
+                    if (g_pendingRest.size() < 6000) {
+                        auto at = o;
+                        at.vel = {};
+                        g_pendingRest[id] = at;
+                    }
+                    const bool sent = g_place && scriptEnable(ref, true);
+                    ++g_calls;
+                    if (g_worldDropLogs < 120) {
+                        ++g_worldDropLogs;
+                        LOG_I(Sync, "objects: player {} dropped {:08X} ({}), which they had taken from the world; ours is "
+                                    "switched on again ({}) and goes to ({:.0f}, {:.0f}, {:.0f})",
+                              static_cast<int>(o.owner), id, nameOf(o.base),
+                              !g_place ? "not done: object_place = 0" : sent ? "call sent" : "call REFUSED", o.pos.x, o.pos.y,
+                              o.pos.z);
+                    }
+                    continue;
+                }
+            }
+            // Still coming back here (it has no 3D yet): its newest place is kept for then.
+            if (const auto p = g_pendingRest.find(id); p != g_pendingRest.end() && !g_objects.count(id)) {
+                auto* form = RE::TESForm::GetFormByID(id);
+                auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
+                if (ref && (ref->IsDisabled() || !ref->Get3D())) {
+                    p->second = o;
+                    p->second.vel = {};
+                    continue;
+                }
+            }
+        }
         if (!id) {
             // The host's word about an object of the world our game hasn't loaded: kept for
             // when it loads here.
@@ -1314,6 +1378,7 @@ void gone(const ObjectGone& g, PlayerId we) {
         auto* base = ref ? ref->GetObjectReference() : nullptr;
         if (!ref || ref->IsDeleted() || ref->IsDisabled() || !looseKind(base)) return;
         if (g_place) scriptEnable(ref, false);
+        if (g_switchedOff.size() < 4000) g_switchedOff[g.ref] = g.owner;
         LOG_I(Sync, "objects: player {} took {:08X} ({}) from the world; {} here", static_cast<int>(g.owner), g.ref,
               nameOf(base->GetFormID()), g_place ? "switched off" : "left alone (object_place = 0)");
         return;
@@ -1348,6 +1413,9 @@ void clear() {
               g_hiddenOwn.size());
     g_hiddenOwn.clear();
     g_pendingRest.clear();
+    g_tookFromWorld.clear();
+    g_switchedOff.clear();
+    g_worldDropLogs = 0;
     for (auto& [id, b] : g_bodies)
         if (b.glided && b.ref && !b.ref->IsDeleted()) scriptStopTranslation(b.ref.get());
     g_bodies.clear();

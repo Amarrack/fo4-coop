@@ -99,6 +99,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [x] ✅ Loose objects: items knocked around or thrown move the same for everyone
 - [ ] 🧪 Carried objects held still stay in the carrier's hands
 - [ ] 🧪 Dropped items (ammo piles and gear) seen by everyone (PR 5)
+- [ ] 🔨 A world item picked up into the inventory and dropped again shows up for everyone (built, untested)
 - [ ] 🧪 Carried bodies synced like items (PR 7)
 - [ ] 🧪 Container looting shared, host's contents are the truth
 - [ ] ⬜ Container and corpse locks: one player at a time
