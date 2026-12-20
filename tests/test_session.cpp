@@ -1254,6 +1254,91 @@ TEST_CASE("collected: a magazine or bobblehead anyone finds reaches every player
     CHECK(isReliable(Collected{}));
 }
 
+TEST_CASE("quests: a quest change in any player's game reaches every player once, also who joins later") {
+    std::vector<QuestProgress> hostGot, aGot, bGot, cGot;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb, cCb;
+    hostCb.onQuest = [&](const QuestProgress& q) { hostGot.push_back(q); };
+    aCb.onQuest = [&](const QuestProgress& q) { aGot.push_back(q); };
+    bCb.onQuest = [&](const QuestProgress& q) { bGot.push_back(q); };
+    cCb.onQuest = [&](const QuestProgress& q) { cGot.push_back(q); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb), c(*cNet, cfg("C", 7), cCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    const std::uint32_t mq102 = 0x0001CC2Au, mq103 = 0x0001BC9Cu;
+    a.join("host");
+    b.join("host");
+    pump();
+
+    CHECK(host.sendQuest(mq102, QuestChange::Stage, 20));  // the host talks to Codsworth
+    CHECK_FALSE(host.sendQuest(0, QuestChange::Stage, 20));
+    pump();
+    REQUIRE(aGot.size() == 1);
+    CHECK((aGot[0] == QuestProgress{kHostPlayer, mq102, QuestChange::Stage, 20, false}));
+    REQUIRE(bGot.size() == 1);
+    CHECK(hostGot.empty());
+
+    // Guest A finishes an objective; the host's game and B's do the same.
+    a.sendQuest(mq102, QuestChange::ObjectiveDone, 2);
+    pump();
+    REQUIRE(hostGot.size() == 1);
+    CHECK((hostGot[0] == QuestProgress{a.playerId(), mq102, QuestChange::ObjectiveDone, 2, false}));
+    CHECK(aGot.size() == 1);                 // not back to the one who did it
+    REQUIRE(bGot.size() == 2);
+    CHECK((bGot[1] == QuestProgress{a.playerId(), mq102, QuestChange::ObjectiveDone, 2, false}));
+
+    // The same change reported by B's and the host's own copies a moment later is an echo.
+    b.sendQuest(mq102, QuestChange::ObjectiveDone, 2);
+    pump();
+    CHECK_FALSE(host.sendQuest(mq102, QuestChange::ObjectiveDone, 2));
+    pump();
+    CHECK(hostGot.size() == 1);
+    CHECK(aGot.size() == 1);
+    CHECK(bGot.size() == 2);
+
+    // Much later the same stage again (a radiant quest that started over) is news.
+    for (Tick i = 0; i < kQuestRepeatTicks; ++i) {
+        ++now;
+        host.update(now);
+        a.update(now);
+        b.update(now);
+    }
+    CHECK(host.sendQuest(mq102, QuestChange::ObjectiveDone, 2));
+    CHECK(host.sendQuest(mq103, QuestChange::Completed, 0));
+    pump();
+    CHECK(aGot.size() == 3);
+
+    // Who joins later catches up on everything, in order, marked late.
+    c.join("host");
+    pump();
+    REQUIRE(cGot.size() == 4);
+    CHECK((cGot[0] == QuestProgress{kHostPlayer, mq102, QuestChange::Stage, 20, true}));
+    CHECK((cGot[1] == QuestProgress{a.playerId(), mq102, QuestChange::ObjectiveDone, 2, true}));
+    CHECK((cGot[3] == QuestProgress{kHostPlayer, mq103, QuestChange::Completed, 0, true}));
+    CHECK(host.quests().size() == 4);
+
+    const QuestProgress sample{3, mq102, QuestChange::ObjectiveFailed, 7, true};
+    const auto back = decode(encode(sample));
+    REQUIRE(back.has_value());
+    CHECK((std::get<QuestProgress>(*back) == sample));
+    CHECK(isReliable(QuestProgress{}));
+    auto bad = encode(sample);
+    bad[1 + 1 + 4] = 0;  // type, player, quest: then the change, 0 is no change at all
+    CHECK_FALSE(decode(bad).has_value());
+}
+
 TEST_CASE("containers: what one player takes or puts in reaches everyone else, also who joins later") {
     std::vector<ContainerChange> hostHeard, aHeard, bHeard, cHeard;
     auto hub = makeLoopbackHub();

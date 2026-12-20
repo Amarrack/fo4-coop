@@ -154,6 +154,10 @@ struct Settings {
     bool                     containerTruth = true;  // ... and a guest's containers are made to hold what the host's hold
     bool                     shareCollectibles = true;   // a magazine or bobblehead anyone collects is given to every player
     bool                     collectibleFallback = true; // ... and its perk or stat is given directly when the item alone did not
+    bool                     questSync = true;       // quest stages, objectives and completions are the party's (quests.h)
+    bool                     questObjectives = true; // ... objectives too, not only stages
+    bool                     questCatchUp = true;    // ... and a late joiner's game catches up on this session's changes
+    std::vector<std::string> questSkip = {"MQ101*", "COM*", "Followers"};  // editor IDs never shared; * = starts with
     bool                     syncDoors = true;       // doors, fridges and lids a player opens or closes do the same on every PC
     bool                     syncDestruction = true; // barrels, cars... that burn or blow up in one game do so in every game
     bool                     forceDifficulty = true;   // a guest's game plays on the host's difficulty (Survival included) for the session

@@ -4,6 +4,7 @@
 #include <string>
 
 #include "collectibles.h"
+#include "quests.h"
 #include "containers.h"
 #include "doors.h"
 #include "xp.h"
@@ -122,6 +123,9 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::collectibles::configure(settings);
             wp::plugin::collectibles::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::collectibles::onFrame(); });
+            wp::plugin::quests::configure(settings);
+            wp::plugin::quests::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::quests::onFrame(); });
             wp::plugin::doors::configure(settings);
             wp::plugin::doors::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::doors::onFrame(); });
@@ -158,6 +162,7 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
                 wp::plugin::main_thread::post([] {
                     wp::plugin::world_sync::afterLoad();
                     wp::plugin::party_life::afterLoad();
+                    wp::plugin::quests::afterLoad();
                 });
             // The Co-op window (F6) starts sessions. mode = host/join in the INI still
             // auto-starts one on load, for the test bot.
