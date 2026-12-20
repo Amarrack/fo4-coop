@@ -60,6 +60,13 @@ void readInto(Settings& s, const std::string& path) {
         if (eq == std::string::npos) continue;
         const auto key = trim(line.substr(0, eq));
         const auto val = trim(line.substr(eq + 1));
+        // A separate chain: MSVC refuses one else-if chain longer than about 128 links.
+        if (key.starts_with("menus_run")) {
+            if (key == "menus_run") s.menusRun = toBool(val);
+            else if (key == "menus_run_list") s.menusRunList = splitList(val);
+            else if (key == "menus_run_blur") s.menusRunBlur = toBool(val);
+            continue;
+        }
         if (key == "mode") s.mode = val;
         else if (key == "address") s.address = val;
         else if (key == "port") s.port = static_cast<std::uint16_t>(std::stoi(val));

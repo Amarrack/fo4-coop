@@ -50,6 +50,12 @@ struct Settings {
     bool                     fixSlowRun = true;
     // Stuck blur / depth of field from the skipped intro is cleaned up (screen_fx.h).
     bool                     fixBlur = true;
+    // In a session the world keeps running while these menus are open (menu_pause.h).
+    bool                     menusRun = true;
+    std::vector<std::string> menusRunList = {"PipboyMenu", "PauseMenu", "ContainerMenu", "BarterMenu",
+                                             "ExamineMenu", "CookingMenu", "BookMenu", "LevelUpMenu",
+                                             "MessageBoxMenu", "FavoritesMenu", "TerminalMenu"};
+    bool                     menusRunBlur = true;  // 0 = the blurred backdrop of these menus is left out too
     // One-off animations: the events our player's graph accepts are replayed on the
     // stand-ins elsewhere. animEventSkip: names never sent.
     bool                     animEvents = true;
