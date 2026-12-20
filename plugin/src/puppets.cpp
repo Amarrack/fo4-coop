@@ -1949,6 +1949,7 @@ bool scriptSetMotionType(RE::TESObjectREFR* ref, int type) { return ref && fire(
 bool scriptEnable(RE::TESObjectREFR* ref, bool on) { return ref && fire(ref, on ? "Enable" : "Disable", false); }
 bool scriptDelete(RE::TESObjectREFR* ref) { return ref && fire(ref, "Delete"); }
 bool scriptRestrain(RE::Actor* actor, bool on) { return actor && fire(actor, "SetRestrained", on); }
+bool scriptBlockTalk(RE::TESObjectREFR* ref, bool on) { return ref && fire(ref, "BlockActivation", on, on); }
 bool scriptStartCombat(RE::Actor* enemy, RE::Actor* target) {
     return enemy && target && fire(enemy, "StartCombat", target, true);
 }

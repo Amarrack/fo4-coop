@@ -132,6 +132,14 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "npc_restrain") s.npcRestrain = toBool(val);
         else if (key == "npc_cleanup") s.npcCleanup = toBool(val);
         else if (key == "npc_bodies") s.npcBodies = toBool(val);
+        else if (key == "guest_companion_talk") s.companionTalk = toBool(val);
+        else if (key == "companion_factions") s.companionFactions = splitList(val);
+        else if (key == "companion_refs") {
+            s.companionRefs.clear();
+            for (const auto& id : splitList(val))
+                if (!id.empty()) s.companionRefs.push_back(static_cast<std::uint32_t>(std::stoul(id, nullptr, 16)));
+        }
+        else if (key == "npc_gait_fix") s.npcGaitFix = toBool(val);
         else if (key == "sync_objects") s.syncObjects = toBool(val);
         else if (key == "object_range") s.objectRangeMeters = std::stof(val);
         else if (key == "object_every") s.objectEvery = std::stoi(val);

@@ -122,6 +122,10 @@ struct Settings {
     bool                     npcSuppressLocal = true;  // guest: actors only its own game created are hidden for the session
     bool                     npcRestrain = false;    // guest: its copies are also restrained by script (Actor.SetRestrained)
     bool                     npcBodies = true;       // guest: a dead actor's body is moved to where the host's came to lie
+    bool                     companionTalk = false;  // guest_companion_talk: guests may talk to / command the host's companions
+    std::vector<std::string> companionFactions = {"CurrentCompanionFaction", "HasBeenCompanionFaction"};  // editor IDs
+    std::vector<std::uint32_t> companionRefs = {0x0001D162};  // always the host's companions (Dogmeat)
+    bool                     npcGaitFix = true;      // npc_gait_fix: a host move event our copy refuses is retried after MoveStart
     bool                     shotProbe = true;       // log every projectile the game launches and every impact (shots.h)
     bool                     standinShotsHarmless = true;  // a stand-in's bullets do no damage here (its player's game reports the hits)
     bool                     standinSilent = true;   // stand-ins never speak: unaggressive, helping nobody, voice lines cut off
