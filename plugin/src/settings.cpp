@@ -82,6 +82,13 @@ void readInto(Settings& s, const std::string& path) {
             else if (key == "menus_run_pipboy") s.menusRunPipboy = toBool(val);
             continue;
         }
+        if (key.starts_with("vats_")) {
+            if (key == "vats_realtime") s.vatsRealtime = toBool(val);
+            else if (key == "vats_settings") s.vatsSettings = splitList(val);
+            else if (key == "vats_time_guard") s.vatsTimeGuard = toBool(val);
+            else if (key == "vats_probe") s.vatsProbe = toBool(val);
+            continue;
+        }
         if (key == "intro_skip_radio") {
             s.introSkipRadio = toBool(val);
             continue;

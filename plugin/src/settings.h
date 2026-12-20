@@ -58,6 +58,11 @@ struct Settings {
     bool                     menusRunShowWorld = true;  // Esc menu: its "hide the 3D world" switch is turned off
     bool                     menusRunPipboy = false;  // experimental: the Pip-Boy too (Dec 20 test: empty screen, stuck)
     bool                     menusRunBlur = false;  // 1 = keep the blurred backdrop (a still picture: the world looks paused)
+    // Co-op VATS, Fallout 76 style (vats.h): in a session VATS never slows the world.
+    bool                     vatsRealtime = true;
+    std::vector<std::string> vatsSettings = {"fVATSTimeMultTargetSelect=1.0", "fVATSPlayerDamageMult=1.0"};
+    bool                     vatsTimeGuard = true;  // put the game clock back to x1 while VATS is open
+    bool                     vatsProbe = true;      // "vats:" log lines while VATS is open
     // One-off animations: the events our player's graph accepts are replayed on the
     // stand-ins elsewhere. animEventSkip: names never sent.
     bool                     animEvents = true;
