@@ -6,6 +6,7 @@
 #include "collectibles.h"
 #include "containers.h"
 #include "doors.h"
+#include "xp.h"
 #include "coop_service.h"
 #include "diag.h"
 #include "crash_log.h"
@@ -108,6 +109,9 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::doors::configure(settings);
             wp::plugin::doors::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::doors::onFrame(); });
+            wp::plugin::xp::configure(settings);
+            wp::plugin::xp::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::xp::onFrame(); });
             wp::plugin::main_thread::everyFrame([] {
                 std::vector<RE::Actor*> standIns;
                 for (const auto& s : wp::plugin::Puppets::get().standIns()) standIns.push_back(s.actor);

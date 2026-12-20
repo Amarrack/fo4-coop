@@ -181,8 +181,8 @@ TEST_CASE("NPC announcements round-trip and are reliable") {
 
     ActorState st;
     st.id = 42;
-    st.flags = ActorFlags::kDead | ActorFlags::kWeaponDrawn;
+    st.flags = ActorFlags::kDead | ActorFlags::kPartyKill | ActorFlags::kWeaponDrawn;
     const auto snap = decode(encode(ActorSnapshot{st}));
     REQUIRE(snap);
-    CHECK(std::get<ActorSnapshot>(*snap).state.flags == (ActorFlags::kDead | ActorFlags::kWeaponDrawn));
+    CHECK(std::get<ActorSnapshot>(*snap).state.flags == (ActorFlags::kDead | ActorFlags::kPartyKill | ActorFlags::kWeaponDrawn));
 }

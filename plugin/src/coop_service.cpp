@@ -6,6 +6,7 @@
 #include "collectibles.h"
 #include "containers.h"
 #include "doors.h"
+#include "xp.h"
 
 #include <algorithm>
 #include <atomic>
@@ -120,6 +121,7 @@ void CoopService::configure(const Settings& s) {
     containers::configure(s);
     collectibles::configure(s);
     doors::configure(s);
+    xp::configure(s);
     world_sync::configure(s);
     party_life::configure(s);
 }
@@ -146,6 +148,7 @@ void CoopService::start(const Settings& s) {
     containers::configure(s);
     collectibles::configure(s);
     doors::configure(s);
+    xp::configure(s);
     world_sync::configure(s);
     party_life::configure(s);
     {
@@ -1238,6 +1241,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         containers::clear();
         collectibles::clear();
         doors::clear();
+        xp::clear();
         world_sync::sessionEnded();
         party_life::sessionEnded();
     });
