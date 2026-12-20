@@ -164,6 +164,15 @@ private:
         int   tiltLogs = 0;
         int   combatStops = 0;            // times its own AI started a fight and we called it off
         int   hostileTicks = 0;
+        // Furniture (furniture.h): our copy of what its player is using (0 = none), the one
+        // the stand-in was put into, and the bookkeeping for putting it in.
+        std::uint32_t seatUse = 0;
+        std::uint32_t seatRef = 0;
+        std::uint32_t seatGaveUp = 0;     // put in three times without it taking: left standing there
+        std::uint32_t seatMissing = 0;    // their furniture we have no copy of (logged once)
+        int   seatWait = 0;               // ticks before the next step
+        int   seatTries = 0;
+        bool  seatCheck = false;          // look whether it took once the wait is over
     };
 
     void spawn(NetId id, const RemoteView& view);
@@ -173,6 +182,7 @@ private:
     void trackDrift(RE::Actor* actor, Puppet& p, const ActorState& s);
     void animate(RE::Actor* actor, Puppet& p, const ActorState& s);
     void trackDamage(RE::Actor* actor, Puppet& p, NetId id);
+    bool seat(RE::Actor* actor, Puppet& p, const ActorState& s);
     void keepPeace(RE::Actor* actor, Puppet& p, NetId id);
     void applyGait(RE::Actor* actor, Puppet& p, NetId id, int gait);
     void setSprint(RE::Actor* actor, Puppet& p, NetId id, bool on, const char* why);
@@ -246,7 +256,7 @@ bool resetAnimArchetype(RE::Actor* actor);
 
 // Game thread. Kills an actor through the game's own script call (Actor.Kill, with no
 // killer). False when the call could not be sent; an essential actor only goes down.
-bool scriptKill(RE::Actor* actor);
+bool scriptKill(RE::Actor* actor, RE::Actor* killer = nullptr);  // killer: who gets the credit and XP
 
 // Dying in co-op (party_life.h). Actor.SetNoBleedoutRecovery(on): an essential actor that
 // ran out of health stays down (on) or gets up once it has health again (off).
@@ -255,6 +265,10 @@ bool scriptNoBleedoutRecovery(RE::Actor* actor, bool on);
 bool scriptResetHealthAndLimbs(RE::Actor* actor);
 // ObjectReference.MoveTo: puts `ref` at `target`, also into another cell or world.
 bool scriptMoveTo(RE::TESObjectREFR* ref, RE::TESObjectREFR* target);
+// ObjectReference.BlockActivation(blocked, hideActivateText): nobody can use it while blocked.
+bool scriptBlockActivation(RE::TESObjectREFR* ref, bool blocked, bool hideText);
+// Actor.SnapIntoInteraction(furniture): the actor is put into the furniture at once.
+bool scriptSnapInto(RE::Actor* actor, RE::TESObjectREFR* furniture);
 
 // More of the game's own script calls, for the modules that run the host's NPCs. Game
 // thread. Each returns whether the call could be sent, not whether it did anything.
@@ -264,9 +278,6 @@ bool placeActor(std::uint32_t baseForm, std::function<void(std::uint32_t)> done)
 bool scriptEnable(RE::TESObjectREFR* ref, bool on);
 bool scriptDelete(RE::TESObjectREFR* ref);
 bool scriptRestrain(RE::Actor* actor, bool on);
-// ObjectReference.BlockActivation(on, on): while on, nobody can talk to it or use it here
-// and no prompt shows (the host's companions on a guest's PC, npcs.cpp).
-bool scriptBlockTalk(RE::TESObjectREFR* ref, bool on);
 // Actor.StartCombat(target, abPreferredTarget = true): the enemy turns on this target.
 bool scriptStartCombat(RE::Actor* enemy, RE::Actor* target);
 // Loose objects (objects.h). Angles are degrees, as the game's scripts take them.
@@ -286,5 +297,10 @@ bool scriptSetMotionType(RE::TESObjectREFR* ref, int type);
 // Actor.HasDetectionLOS(target): does `viewer` see `target`? `done` runs on the game
 // thread; `answered` is false when the call gave no yes/no (refused, cancelled).
 bool scriptHasSight(RE::Actor* viewer, RE::Actor* target, std::function<void(bool answered, bool sees)> done);
+// Breakable things (destruction.h). ObjectReference.GetCurrentDestructionStage(): `done`
+// runs on the game thread; `answered` is false when the call gave no number.
+// ObjectReference.DamageObject(damage): the game's own damage, with its fire and explosions.
+bool scriptDestructionStage(RE::TESObjectREFR* ref, std::function<void(bool answered, int stage)> done);
+bool scriptDamageObject(RE::TESObjectREFR* ref, float damage);
 
 }  // namespace wp::plugin

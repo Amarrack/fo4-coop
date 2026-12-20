@@ -14,6 +14,7 @@
 
 #include "anim_drive.h"
 #include "crash_log.h"
+#include "npcs.h"
 #include "main_thread.h"
 #include "rtti_peek.h"
 #include "puppets.h"
@@ -130,7 +131,106 @@ std::uint32_t g_carried = 0;
 std::atomic<bool> g_carrying{false};  // for the session thread: read our objects every tick while we carry one
 int           g_carryLogs = 0;
 
+// Bodies someone carries (holding the grab key on a dead actor). Nick, Dec 20: "When you
+// pick up a body by holding E and carry it around ... they need to be synced up just like
+// items in the world." A body is not a loose object of the scan (it is an actor and its
+// ragdoll moves bone by bone), so it has its own small path: the carrier reports where the
+// body's centre bone is, many times a second while carrying and until it settles after
+// being let go, then once where it came to rest. The others move their own body of the
+// same actor so that its centre bone lands there. Sent as ObjectState with base 0
+// (kBodyBase) and ref = the HOST's id of the actor (npcs::hostIdOf / ourIdOf translate
+// for actors the host's game created while playing).
+constexpr std::uint32_t kBodyBase = 0;
+std::atomic<bool> g_bodyOn{true};
+std::atomic<int>  g_bodyMove{0};   // 0 auto, 1 glide, 2 place
+bool              g_glideFails = false;  // auto: gliding was seen not to move a body
+struct Body {
+    RE::NiPointer<RE::TESObjectREFR> ref;
+    // We carry it, or carried it and it is still settling: ours to report.
+    bool              ours = false;
+    RE::NiPoint3      last;
+    Vec3              vel;
+    clock::time_point readAt{}, stillSince{}, letGoAt{};
+    bool              noIdLogged = false;
+    // Another player's reports move it here.
+    clock::time_point drivenAt{}, calledAt{};
+    PlayerId          drivenBy = kNoPlayer;
+    bool              glided = false;
+    clock::time_point checkAt{};
+    RE::NiPoint3      checkFrom;
+    // Where its mover said it came to rest, checked once more a moment later.
+    bool              restCheck = false;
+    int               restTries = 0;
+    clock::time_point restAt{};
+    Vec3              restPos;
+};
+std::unordered_map<std::uint32_t, Body> g_bodies;  // by our reference id
+std::uint64_t g_bodyMovesSent = 0, g_bodyRestsSent = 0, g_bodyMovesGot = 0, g_bodyRestsGot = 0, g_bodyCalls = 0;
+int           g_bodyLogs = 0;
+
+RE::Actor* deadActor(RE::TESObjectREFR* ref) {
+    auto* actor = ref ? ref->As<RE::Actor>() : nullptr;
+    if (!actor || actor == RE::PlayerCharacter::GetSingleton() || actor->IsDeleted()) return nullptr;
+    return (actor->lifeState == 1 || actor->lifeState == 2) ? actor : nullptr;  // dying, dead
+}
+
+// The point of a body everyone compares: its centre bone (the ragdoll moves the bones, and
+// the actor's own position need not follow them), else its root.
+bool bodyPoint(RE::Actor* actor, RE::NiPoint3& out) {
+    auto* root = actor->Get3D();
+    if (!root) return false;
+    static const RE::BSFixedString kBones[] = {"COM", "Pelvis", "Root"};
+    for (const auto& name : kBones)
+        if (auto* node = root->GetObjectByName(name)) {
+            out = node->world.translate;
+            return true;
+        }
+    out = root->world.translate;
+    return true;
+}
+
+float gapOf(const RE::NiPoint3& a, const RE::NiPoint3& b) {
+    return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z));
+}
+
+std::string bodyName(RE::TESObjectREFR* ref) {
+    const auto* base = ref ? ref->GetObjectReference() : nullptr;
+    const auto name = base ? RE::TESFullName::GetFullName(*base) : std::string_view{};
+    return name.empty() ? std::string("a body") : std::format("{}'s body", name);
+}
+
 std::uint64_t key(PlayerId owner, std::uint32_t ref) { return (static_cast<std::uint64_t>(owner) << 32) | ref; }
+
+// Dropped items are logged at Info, not under the shared move-log budget (Dec 20 test: the
+// host's ".38 Round" drop left no line, the tires had used that budget up).
+int g_dropLogs = 0;
+constexpr int kDropLogs = 300;
+
+// How many of the item one reference holds (a dropped pile of ammo is one reference with a
+// count). The game's ExtraCount keeps it as a 16-bit number right after the 0x18-byte
+// BSExtraData header. 1 when there is none or it can't be read.
+std::uint16_t stackOf(RE::TESObjectREFR* ref) {
+    if (!ref || !ref->extraList) return 1;
+    const auto* extra = ref->extraList->GetByType(RE::EXTRA_DATA_TYPE::kCount);
+    if (!extra) return 1;
+    std::int16_t n = 1;
+    if (!rtti::copyBytes(reinterpret_cast<const char*>(extra) + 0x18, &n, sizeof(n))) return 1;
+    return n > 1 ? static_cast<std::uint16_t>(n) : std::uint16_t{1};
+}
+
+// Make a copy we placed hold that many, like the pile it copies. False when it can't.
+bool setStack(RE::TESObjectREFR* ref, std::uint16_t count) {
+    if (!ref || count <= 1) return true;
+    static const bool known = [] {
+        const auto id = RE::ID::ExtraDataList::SetCount;
+        const bool ok = crash_log::knowsId(id.id()) && rtti::inGameImage(id.address());
+        if (!ok) LOG_W(Sync, "objects: the Address Library has no item count call (id {}); copies of dropped piles hold 1", id.id());
+        return ok;
+    }();
+    if (!known || !ref->extraList) return false;
+    ref->extraList->SetCount(static_cast<std::int16_t>((std::min)(count, std::uint16_t{32767})));
+    return stackOf(ref) == count;
+}
 
 // The kinds of thing physics throws around: items and movable statics.
 bool looseKind(const RE::TESForm* base) {
@@ -260,6 +360,7 @@ ObjectState stateOf(std::uint32_t id, const Tracked& t) {
     o.pos = {t.pos.x, t.pos.y, t.pos.z};
     o.angle = {t.angle.x, t.angle.y, t.angle.z};
     o.vel = t.vel;
+    if (id >= 0xFF000000u && t.ref) o.count = stackOf(t.ref.get());
     return o;
 }
 
@@ -267,8 +368,30 @@ ObjectState stateOf(std::uint32_t id, const Tracked& t) {
 std::uint32_t resolve(const ObjectState& o, clock::time_point now) {
     const auto k = key(o.owner, o.ref);
     if (const auto it = g_copyOf.find(k); it != g_copyOf.end()) {
-        if (!it->second) g_wanted[k] = o;  // still being placed: remember the newest place
-        return it->second;
+        if (!it->second) {
+            g_wanted[k] = o;  // still being placed: remember the newest place
+            return 0;
+        }
+        // Still the same thing? The game hands out the ids of items made while playing again
+        // once the old one is gone (Dec 20 test: an id that had been a dropped .38 pile was a
+        // bullet 9 s later). A copy that is gone here, or holds another record, belonged to
+        // an earlier item under that id: this one gets a copy of its own.
+        auto* had = RE::TESForm::GetFormByID(it->second);
+        auto* hadRef = had ? had->As<RE::TESObjectREFR>() : nullptr;
+        auto* hadBase = hadRef ? hadRef->GetObjectReference() : nullptr;
+        const bool same = hadRef && hadBase && hadBase->GetFormID() == o.base && !hadRef->IsDeleted() &&
+                          (o.ref < 0xFF000000u || !hadRef->IsDisabled());
+        if (same) return it->second;
+        if (g_dropLogs < kDropLogs) {
+            ++g_dropLogs;
+            LOG_I(Sync, "objects: player {}'s {:08X} ({}) is a new item under an id we knew; our old {:08X} is {}; looking again",
+                  static_cast<int>(o.owner), o.ref, nameOf(o.base), it->second, hadRef ? "something else now" : "gone");
+        }
+        if (const auto t = g_objects.find(it->second); t != g_objects.end() && t->second.copyOf == o.owner &&
+                                                       t->second.copyRef == o.ref)
+            g_objects.erase(t);
+        g_copyOf.erase(it);
+        g_copyTries.erase(k);
     }
     // The same id with the same record behind it is the same object: it was in the save.
     auto* form = RE::TESForm::GetFormByID(o.ref);
@@ -317,6 +440,11 @@ std::uint32_t resolve(const ObjectState& o, clock::time_point now) {
         const auto here = self->GetPosition();
         const float away = std::fabs(here.x - o.pos.x) + std::fabs(here.y - o.pos.y) + std::fabs(here.z - o.pos.z);
         if (away > 120.f * kUnitsPerMeter) {
+            if (g_later.size() < 2000 && !g_later.count(k) && g_dropLogs < kDropLogs) {
+                ++g_dropLogs;
+                LOG_I(Sync, "objects: player {} dropped {:08X} ({}) {:.0f} m from us; a copy is placed when we come near",
+                      static_cast<int>(o.owner), o.ref, nameOf(o.base), away / kUnitsPerMeter);
+            }
             if (g_later.size() < 2000) g_later[k] = o;
             return 0;
         }
@@ -331,19 +459,23 @@ std::uint32_t resolve(const ObjectState& o, clock::time_point now) {
         const RE::NiPoint3 at{o.pos.x, o.pos.y, o.pos.z}, turned{o.angle.x, o.angle.y, o.angle.z};
         if (const auto placed = placeObjectAt(o.base, at, turned)) {
             g_copyOf[k] = placed;
+            g_copyTries.erase(k);
             ++g_copiesPlaced;
             auto& t = g_objects[placed];
             auto* form = RE::TESForm::GetFormByID(placed);
             t.ref = RE::NiPointer<RE::TESObjectREFR>(form ? form->As<RE::TESObjectREFR>() : nullptr);
+            const bool counted = setStack(t.ref.get(), o.count);
             t.base = o.base;
             t.firstSeen = now;
             t.copyOf = o.owner;
             t.copyRef = o.ref;
             t.drivenAt = now;
             t.drivenBy = o.owner;
-            LOG_I(Sync, "objects: player {} dropped {:08X} ({}); our copy is {:08X}, placed by the engine at ({:.0f}, {:.0f}, "
-                        "{:.0f}) in cell {:08X}",
-                  static_cast<int>(o.owner), o.ref, nameOf(o.base), placed, o.pos.x, o.pos.y, o.pos.z, cell->GetFormID());
+            LOG_I(Sync, "objects: player {} dropped {:08X} ({}{}); our copy is {:08X}, placed by the engine at ({:.0f}, {:.0f}, "
+                        "{:.0f}) in cell {:08X}{}{}",
+                  static_cast<int>(o.owner), o.ref, nameOf(o.base), o.count > 1 ? std::format(", {} of them", o.count) : "",
+                  placed, o.pos.x, o.pos.y, o.pos.z, cell->GetFormID(), t.ref && t.ref->Get3D() ? "" : "; no 3D yet",
+                  counted ? "" : "; its count could NOT be set, it holds 1");
             return placed;
         }
         LOG_W(Sync, "objects: the engine placed no copy of player {}'s {:08X} ({}); trying the script call (try {})",
@@ -351,17 +483,20 @@ std::uint32_t resolve(const ObjectState& o, clock::time_point now) {
     }
     g_copyOf[k] = 0;  // being placed
     g_wanted[k] = o;
-    const bool sent = placeObject(o.base, [k, owner = o.owner, theirs = o.ref, base = o.base](std::uint32_t placed) {
+    const bool sent = placeObject(o.base, [k, owner = o.owner, theirs = o.ref, base = o.base, count = o.count](std::uint32_t placed) {
         if (!placed) {
             g_copyOf.erase(k);
             LOG_W(Sync, "objects: placing a copy of player {}'s {:08X} ({}) FAILED", static_cast<int>(owner), theirs, nameOf(base));
             return;
         }
         g_copyOf[k] = placed;
+        g_copyTries.erase(k);
         ++g_copiesPlaced;
         auto& t = g_objects[placed];
         auto* form = RE::TESForm::GetFormByID(placed);
         t.ref = RE::NiPointer<RE::TESObjectREFR>(form ? form->As<RE::TESObjectREFR>() : nullptr);
+        if (!setStack(t.ref.get(), count))
+            LOG_W(Sync, "objects: our copy {:08X} of player {}'s {:08X} holds 1, not {}", placed, static_cast<int>(owner), theirs, count);
         t.base = base;
         t.firstSeen = clock::now();
         t.copyOf = owner;
@@ -411,13 +546,15 @@ void configure(const Settings& s) {
     g_copies = s.objectCopies;
     g_hostWorld = s.objectHostWorld;
     g_pickups = s.objectPickups;
+    g_bodyOn = s.bodyCarry;
+    g_bodyMove = s.bodyMove == "glide" ? 1 : s.bodyMove == "place" ? 2 : 0;
     static bool logged = false;
     if (!logged) {
         logged = true;
         LOG_I(Sync, "objects: sync_objects {}, range {:.0f} m, looked at every {} ticks, at most {}, object_place {}, "
-                    "object_copies {}, object_host_world {}, object_pickups {}",
+                    "object_copies {}, object_host_world {}, object_pickups {}, body_carry {}, body_move {}",
               s.syncObjects, g_range.load() / kUnitsPerMeter, g_every.load(), g_max.load(), g_place.load(), g_copies.load(),
-              g_hostWorld.load(), g_pickups.load());
+              g_hostWorld.load(), g_pickups.load(), s.bodyCarry, s.bodyMove);
     }
 }
 
@@ -484,12 +621,127 @@ Report sample(PlayerId we) {
         if (carried != g_carried && g_carryLogs < 40) {
             ++g_carryLogs;
             const auto t = g_objects.find(carried ? carried : g_carried);
+            auto* form = RE::TESForm::GetFormByID(carried ? carried : g_carried);
+            const bool body = deadActor(form ? form->As<RE::TESObjectREFR>() : nullptr) != nullptr;
             LOG_I(Sync, "objects: our character {} {:08X} ({}){}", carried ? "picked up and carries" : "let go of",
-                  carried ? carried : g_carried, t != g_objects.end() ? nameOf(t->second.base) : std::string("not a watched object"),
-                  carried && t == g_objects.end() ? "; it is not among the loose objects we watch, so the others don't see it carried" : "");
+                  carried ? carried : g_carried,
+                  t != g_objects.end() ? nameOf(t->second.base) : body ? std::string("a body") : std::string("not a watched object"),
+                  carried && t == g_objects.end() && !body
+                      ? "; it is not among the loose objects we watch, so the others don't see it carried"
+                  : carried && body && !g_bodyOn ? "; body_carry = 0, so the others don't see it carried"
+                                                 : "");
         }
         g_carried = carried;
         g_carrying = carried != 0;
+    }
+    // A body in our hands: reported like a carried item.
+    if (g_bodyOn && g_carried) {
+        auto* form = RE::TESForm::GetFormByID(g_carried);
+        auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
+        if (deadActor(ref)) {
+            auto& b = g_bodies[g_carried];
+            if (!b.ours) {
+                b.ref = RE::NiPointer<RE::TESObjectREFR>(ref);
+                b.ours = true;
+                b.readAt = {};
+                bodyPoint(ref->As<RE::Actor>(), b.last);
+                if (g_bodyLogs < 60) {
+                    ++g_bodyLogs;
+                    LOG_I(Sync, "objects: we carry {} ({:08X}); the others are told where it is while we do", bodyName(ref),
+                          g_carried);
+                }
+            }
+            b.letGoAt = {};
+        }
+    }
+    for (auto it = g_bodies.begin(); it != g_bodies.end();) {
+        const auto id = it->first;
+        auto& b = it->second;
+        auto* actor = deadActor(b.ref.get());
+        if (!actor || actor->IsDisabled()) {
+            it = g_bodies.erase(it);
+            continue;
+        }
+        // Nobody has moved it for a while: no longer watched.
+        if (!b.ours && !b.restCheck && now - b.drivenAt > std::chrono::seconds(15)) {
+            it = g_bodies.erase(it);
+            continue;
+        }
+        ++it;
+        RE::NiPoint3 p;
+        if (!bodyPoint(actor, p)) continue;
+        // Their word on where it came to rest, looked at once more: putting a ragdoll
+        // somewhere doesn't always put its centre bone there.
+        if (b.restCheck && now >= b.restAt) {
+            const RE::NiPoint3 want{b.restPos.x, b.restPos.y, b.restPos.z};
+            const float off = gapOf(want, p);
+            if (off > kUnitsPerMeter && b.restTries < 2 && g_place) {
+                ++b.restTries;
+                b.restAt = now + std::chrono::milliseconds(600);
+                const auto loc = actor->GetPosition();
+                scriptSetPosition(actor, loc.x + want.x - p.x, loc.y + want.y - p.y, loc.z + want.z - p.z + 10.f);
+                ++g_bodyCalls;
+                if (g_bodyLogs < 60) {
+                    ++g_bodyLogs;
+                    LOG_I(Sync, "objects: {} ({:08X}) lies {:.1f} m from where its mover put it down; put there again (try {})",
+                          bodyName(actor), id, off / kUnitsPerMeter, b.restTries);
+                }
+            } else {
+                b.restCheck = false;
+            }
+        }
+        if (!b.ours) continue;
+        const bool carrying = id == g_carried;
+        if (!carrying && b.letGoAt == clock::time_point{}) {
+            b.letGoAt = now;
+            b.stillSince = now;
+            if (g_bodyLogs < 60) {
+                ++g_bodyLogs;
+                LOG_I(Sync, "objects: we let go of {} ({:08X}); reported until it settles", bodyName(actor), id);
+            }
+        }
+        const float dt = std::chrono::duration<float>(now - b.readAt).count();
+        const float moved = gapOf(p, b.last);
+        if (b.readAt != clock::time_point{} && dt > 0.001f && dt < 0.5f && moved > 0.5f)
+            b.vel = {(p.x - b.last.x) / dt, (p.y - b.last.y) / dt, (p.z - b.last.z) / dt};
+        else if (moved <= 0.5f)
+            b.vel = {};
+        if (moved > 2.f) b.stillSince = now;
+        b.last = p;
+        b.readAt = now;
+        const auto hostId = npcs::hostIdOf(id, isHost);
+        if (!hostId) {
+            if (!b.noIdLogged) {
+                b.noIdLogged = true;
+                LOG_I(Sync, "objects: {} ({:08X}) exists only in our own game (no actor of the host's is shown by it); the "
+                            "others don't see it carried",
+                      bodyName(actor), id);
+            }
+            if (!carrying) b.ours = false;
+            continue;
+        }
+        ObjectState o;
+        o.ref = hostId;
+        o.base = kBodyBase;
+        o.pos = {p.x, p.y, p.z};
+        o.angle = {actor->data.angle.x, actor->data.angle.y, actor->data.angle.z};
+        o.vel = b.vel;
+        const bool settled = now - b.stillSince > std::chrono::milliseconds(600) || now - b.letGoAt > std::chrono::seconds(8);
+        if (carrying || !settled) {
+            out.moves.push_back(o);
+            ++g_bodyMovesSent;
+        } else {
+            o.vel = {};
+            out.rest.push_back(o);
+            ++g_bodyRestsSent;
+            b.ours = false;
+            b.drivenAt = now;  // watched a little longer, then forgotten
+            if (g_bodyLogs < 60) {
+                ++g_bodyLogs;
+                LOG_I(Sync, "objects: {} ({:08X}, the host's {:08X}) came to rest at ({:.0f}, {:.0f}, {:.0f}); told the others",
+                      bodyName(actor), id, hostId, p.x, p.y, p.z);
+            }
+        }
     }
     int announced = 0, baselined = 0;
     for (auto it = g_objects.begin(); it != g_objects.end();) {
@@ -558,7 +810,9 @@ Report sample(PlayerId we) {
         const bool driven = (t.drivenAt != clock::time_point{} && now - t.drivenAt < std::chrono::milliseconds(700)) ||
                             now < t.quietUntil;
         // The first three seconds everything settles after its area loads: not news.
-        if (driven || now - t.firstSeen < std::chrono::seconds(3)) {
+        // (An item we just dropped ourselves is not waited for: the others should see it
+        // fall.)
+        if (driven || (now - t.firstSeen < std::chrono::seconds(3) && !t.ourDrop)) {
             t.moving = false;
             continue;
         }
@@ -593,11 +847,17 @@ Report sample(PlayerId we) {
             t.reported = true;
             t.retell = false;
             t.baseline = true;
-            out.rest.push_back(stateOf(id, t));
-            if (g_moveLogs < 80) {
-                ++g_moveLogs;
-                LOG_D(Sync, "objects: {:08X} ({}) was created while playing (dropped); telling the others where it lies", id,
-                      nameOf(t.base));
+            const auto told = stateOf(id, t);
+            out.rest.push_back(told);
+            if (t.ourDrop ? g_dropLogs < kDropLogs : g_moveLogs < 80) {
+                ++(t.ourDrop ? g_dropLogs : g_moveLogs);
+                if (t.ourDrop)
+                    LOG_I(Sync, "objects: we dropped {:08X} ({}{}); telling the others where it lies ({:.0f}, {:.0f}, {:.0f})", id,
+                          nameOf(t.base), told.count > 1 ? std::format(", {} of them", told.count) : "", told.pos.x, told.pos.y,
+                          told.pos.z);
+                else
+                    LOG_D(Sync, "objects: {:08X} ({}) was created while playing (dropped); telling the others where it lies", id,
+                          nameOf(t.base));
             }
             continue;
         }
@@ -696,16 +956,117 @@ Report sample(PlayerId we) {
                                 "{} moves, {} rests, {} gone; got {} moves, {} rests; {} copies placed; {} script calls ({} "
                                 "refused); host's world: {} told, {} already matched here, {} put right, {} waiting for "
                                 "their area to load, {} of our own hidden; pickups: {} told, {} heard; taken out of our "
-                                "physics for a mover {} times (given back {}); fell out of the world here {}",
+                                "physics for a mover {} times (given back {}); fell out of the world here {}; bodies carried: sent {} moves, {} rests, got {} moves, {} rests, {} calls{}",
                                 g_objects.size(), moving, driven, g_movesSent, g_restsSent, g_goneSent, g_movesGot, g_restsGot,
                                 g_copiesPlaced, g_calls, g_refused, g_baselineSent, g_baselineSame, g_baselineMoved,
                                 g_pendingRest.size(), g_hiddenOwn.size(), g_pickupsSent, g_pickupsGot, g_holds, g_releases,
-                                g_lostCount);
+                                g_lostCount, g_bodyMovesSent, g_bodyRestsSent, g_bodyMovesGot, g_bodyRestsGot, g_bodyCalls,
+                                g_glideFails ? " (gliding doesn't move bodies here: put at each report)" : "");
         LOG_D(Sync, "{}", line);
         std::scoped_lock lock(g_debugMtx);
         g_debug = {std::move(line)};
     }
     return out;
+}
+
+namespace {
+
+// Another player carries a body (or let go of one): ours of the same actor follows.
+void applyBody(const ObjectState& o, bool rest, PlayerId we, clock::time_point now) {
+    ++(rest ? g_bodyRestsGot : g_bodyMovesGot);
+    if (!g_bodyOn) return;
+    const auto id = npcs::ourIdOf(o.ref, we == kHostPlayer);
+    auto* form = id ? RE::TESForm::GetFormByID(id) : nullptr;
+    auto* actor = deadActor(form ? form->As<RE::TESObjectREFR>() : nullptr);
+    if (!actor || actor->IsDisabled() || !actor->Get3D()) {
+        if (g_bodyLogs < 60 && (rest || !g_bodies.count(id))) {
+            ++g_bodyLogs;
+            LOG_I(Sync, "objects: player {} {} the body of the host's {:08X}; {}", static_cast<int>(o.owner),
+                  rest ? "put down" : "carries", o.ref,
+                  !id      ? "we have no actor for it"
+                  : !form  ? "our game has nothing under that id"
+                  : !actor ? "ours is not dead here"
+                           : "ours is not loaded here");
+        }
+        return;
+    }
+    auto& b = g_bodies[id];
+    if (!b.ref) b.ref = RE::NiPointer<RE::TESObjectREFR>(actor);
+    // Both carry it: the host's word wins, then the lower player id.
+    if (b.ours && id == g_carried && we < o.owner) return;
+    if (b.ours && id != g_carried) b.ours = false;  // still settling from our throw: theirs now
+    const bool first = now - b.drivenAt > std::chrono::seconds(2);
+    b.drivenAt = now;
+    b.drivenBy = o.owner;
+    if (first && g_bodyLogs < 60) {
+        ++g_bodyLogs;
+        LOG_I(Sync, "objects: player {} {} {} ({:08X}, the host's {:08X}); ours follows", static_cast<int>(o.owner),
+              rest ? "put down" : "carries", bodyName(actor), id, o.ref);
+    }
+    if (!g_place) return;
+    RE::NiPoint3 own;
+    if (!bodyPoint(actor, own)) return;
+    const auto loc = actor->GetPosition();
+    const RE::NiPoint3 want{o.pos.x, o.pos.y, o.pos.z};
+    const float gap = gapOf(want, own);
+    if (rest) {
+        if (b.glided) scriptStopTranslation(actor);
+        b.glided = false;
+        b.checkAt = {};
+        if (gap > 0.3f * kUnitsPerMeter) {
+            scriptSetPosition(actor, loc.x + want.x - own.x, loc.y + want.y - own.y, loc.z + want.z - own.z + 10.f);
+            ++g_bodyCalls;
+        }
+        b.restCheck = true;
+        b.restTries = 0;
+        b.restAt = now + std::chrono::milliseconds(600);
+        b.restPos = o.pos;
+        return;
+    }
+    b.restCheck = false;
+    const int mode = g_bodyMove.load();
+    const bool place = mode == 2 || (mode == 0 && g_glideFails);
+    if (now - b.calledAt < std::chrono::milliseconds(place ? 90 : 45)) return;
+    b.calledAt = now;
+    ++g_bodyCalls;
+    if (place) {
+        if (gap > 2.f) scriptSetPosition(actor, loc.x + want.x - own.x, loc.y + want.y - own.y, loc.z + want.z - own.z);
+        return;
+    }
+    // Glide where it will be a moment from now, at the speed it really has (as for items).
+    constexpr float kLead = 0.2f;
+    const RE::NiPoint3 aim{want.x + o.vel.x * kLead, want.y + o.vel.y * kLead, want.z + o.vel.z * kLead};
+    const float dist = gapOf(aim, own);
+    const float speed = std::clamp(dist / kLead, 20.f, 6000.f);
+    const auto& a = actor->data.angle;
+    scriptTranslateTo(actor, loc.x + aim.x - own.x, loc.y + aim.y - own.y, loc.z + aim.z - own.z, a.x * kDegrees,
+                      a.y * kDegrees, a.z * kDegrees, speed);
+    b.glided = true;
+    // Does gliding move a body at all? Ours should have moved within 0.7 s when it is far.
+    if (mode == 0 && !g_glideFails) {
+        if (b.checkAt == clock::time_point{}) {
+            b.checkAt = now + std::chrono::milliseconds(700);
+            b.checkFrom = own;
+        } else if (now >= b.checkAt) {
+            if (gap > kUnitsPerMeter && gapOf(own, b.checkFrom) < 10.f) {
+                g_glideFails = true;
+                scriptStopTranslation(actor);
+                LOG_W(Sync, "objects: gliding didn't move {} ({:08X}) in 0.7 s ({:.1f} m behind its carrier); bodies are put "
+                            "at each report instead from now on (body_move = auto)",
+                      bodyName(actor), id, gap / kUnitsPerMeter);
+            }
+            b.checkAt = {};
+        }
+    }
+}
+
+}  // namespace
+
+bool bodyInUse(std::uint32_t ours) {
+    const auto it = g_bodies.find(ours);
+    if (it == g_bodies.end()) return false;
+    const auto& b = it->second;
+    return b.ours || b.restCheck || clock::now() - b.drivenAt < std::chrono::seconds(10);
 }
 
 void apply(const std::vector<ObjectState>& objects, bool rest, PlayerId we) {
@@ -714,6 +1075,10 @@ void apply(const std::vector<ObjectState>& objects, bool rest, PlayerId we) {
     (rest ? g_restsGot : g_movesGot) += objects.size();
     for (const auto& o : objects) {
         if (o.owner == we) continue;
+        if (o.base == kBodyBase) {
+            applyBody(o, rest, we, now);
+            continue;
+        }
         const auto id = resolve(o, now);
         if (!id) {
             // The host's word about an object of the world our game hasn't loaded: kept for
@@ -879,6 +1244,10 @@ void clear() {
               g_hiddenOwn.size());
     g_hiddenOwn.clear();
     g_pendingRest.clear();
+    for (auto& [id, b] : g_bodies)
+        if (b.glided && b.ref && !b.ref->IsDeleted()) scriptStopTranslation(b.ref.get());
+    g_bodies.clear();
+    g_glideFails = false;
     g_sessionAt = {};
     g_lastCell = nullptr;
     g_objects.clear();
@@ -894,7 +1263,12 @@ void clear() {
     g_debug.clear();
 }
 
-std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyContainers(float meters) {
+namespace {
+// The loaded references of the world (ids from the game's files, enabled, with 3D) within
+// `meters` of our own character (and of other players' stand-ins with `aroundOthers`)
+// that `want` picks, at most `limit` of them.
+template <class Want>
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyRefs(float meters, bool aroundOthers, std::size_t limit, Want want) {
     std::vector<RE::NiPointer<RE::TESObjectREFR>> out;
     auto* player = RE::PlayerCharacter::GetSingleton();
     if (g_cellProblem || !player || !player->parentCell) return out;
@@ -903,15 +1277,17 @@ std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyContainers(float meters) {
     const auto addCell = [&](RE::TESObjectCELL* c) {
         if (c && std::find(cells.begin(), cells.end(), c) == cells.end() && cells.size() < 12) cells.push_back(c);
     };
-    for (const auto id : anim_drive::liveActors(3000)) {
-        auto* form = RE::TESForm::GetFormByID(id);
-        if (auto* actor = form ? form->As<RE::Actor>() : nullptr) addCell(actor->parentCell);
-    }
+    if (aroundOthers)
+        for (const auto id : anim_drive::liveActors(3000)) {
+            auto* form = RE::TESForm::GetFormByID(id);
+            if (auto* actor = form ? form->As<RE::Actor>() : nullptr) addCell(actor->parentCell);
+        }
     std::vector<RE::NiPoint3> centres{player->GetPosition()};
-    for (const auto& s : Puppets::get().standIns()) {
-        addCell(s.actor->parentCell);
-        centres.push_back(s.actor->GetPosition());
-    }
+    if (aroundOthers)
+        for (const auto& s : Puppets::get().standIns()) {
+            addCell(s.actor->parentCell);
+            centres.push_back(s.actor->GetPosition());
+        }
     for (auto* cell : cells) {
         if (!tryLock(cell->spinLock)) continue;
         if (cell->references.size() > 200000) {  // not a list: see scan()
@@ -922,12 +1298,12 @@ std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyContainers(float meters) {
             auto* ref = r.get();
             if (!ref || ref->GetFormID() >= 0xFF000000u || ref->IsDeleted() || ref->IsDisabled() || !ref->Get3D()) continue;
             auto* base = ref->GetObjectReference();
-            if (!base || !base->Is(RE::ENUM_FORM_ID::kCONT)) continue;
+            if (!base || !want(ref, base)) continue;
             const auto p = ref->GetPosition();
             for (const auto& c : centres) {
                 const float d = std::sqrt((p.x - c.x) * (p.x - c.x) + (p.y - c.y) * (p.y - c.y) + (p.z - c.z) * (p.z - c.z));
                 if (d <= range) {
-                    if (out.size() < 400) out.push_back(r);
+                    if (out.size() < limit) out.push_back(r);
                     break;
                 }
             }
@@ -935,6 +1311,53 @@ std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyContainers(float meters) {
         cell->spinLock.unlock();
     }
     return out;
+}
+}  // namespace
+
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyContainers(float meters) {
+    return nearbyRefs(meters, true, 400,
+                      [](RE::TESObjectREFR*, RE::TESBoundObject* base) { return base->Is(RE::ENUM_FORM_ID::kCONT); });
+}
+
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyBreakables(float meters) {
+    return nearbyRefs(meters, false, 600, [](RE::TESObjectREFR* ref, RE::TESBoundObject* base) {
+        // Characters break in their own way (limbs, death), synced elsewhere.
+        if (base->Is(RE::ENUM_FORM_ID::kNPC_) || base->Is(RE::ENUM_FORM_ID::kLVLN) || ref->As<RE::Actor>()) return false;
+        const auto* destructible = base->As<RE::BGSDestructibleObjectForm>();
+        return destructible && destructible->data && destructible->data->numStages > 0 && destructible->data->stagesArray;
+    });
+}
+
+RE::NiPointer<RE::TESObjectREFR> nearestOf(std::uint32_t baseForm, const RE::NiPoint3& at, float meters) {
+    RE::NiPointer<RE::TESObjectREFR> best;
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    if (g_cellProblem || !player || !player->parentCell || !baseForm) return best;
+    float bestD = meters * kUnitsPerMeter;
+    std::vector<RE::TESObjectCELL*> cells{player->parentCell};
+    for (const auto& s : Puppets::get().standIns())
+        if (s.actor->parentCell && std::find(cells.begin(), cells.end(), s.actor->parentCell) == cells.end())
+            cells.push_back(s.actor->parentCell);
+    for (auto* cell : cells) {
+        if (!tryLock(cell->spinLock)) continue;
+        if (cell->references.size() > 200000) {  // not a list: see scan()
+            cell->spinLock.unlock();
+            break;
+        }
+        for (const auto& r : cell->references) {
+            auto* ref = r.get();
+            if (!ref || ref->IsDeleted() || ref->IsDisabled() || !ref->Get3D()) continue;
+            auto* base = ref->GetObjectReference();
+            if (!base || base->GetFormID() != baseForm) continue;
+            const auto p = ref->GetPosition();
+            const float d = std::sqrt((p.x - at.x) * (p.x - at.x) + (p.y - at.y) * (p.y - at.y) + (p.z - at.z) * (p.z - at.z));
+            if (d <= bestD) {
+                bestD = d;
+                best = r;
+            }
+        }
+        cell->spinLock.unlock();
+    }
+    return best;
 }
 
 void playerJoined() {

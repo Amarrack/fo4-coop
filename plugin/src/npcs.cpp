@@ -21,7 +21,9 @@
 #include "main_thread.h"
 #include "puppets.h"
 #include "shots.h"
+#include "triggers.h"
 #include "wp/interpolation.h"
+#include "xp.h"
 
 namespace wp::plugin::npcs {
 namespace {
@@ -266,13 +268,22 @@ std::vector<Sample> sampleHost(Tick tick) {
         std::uint32_t id;
         float         score;  // distance, a little shorter for actors already being sent
     };
+    // Around every player, not only the host's own character: a guest who walks ahead
+    // into an ambush the host's game started for them (triggers.h) must get its creatures
+    // even when the host stands further back than npc_range.
+    std::vector<Vec3> centers{{here.x, here.y, here.z}};
+    for (const auto& s : Puppets::get().standIns()) {
+        const auto p = s.actor->GetPosition();
+        centers.push_back({p.x, p.y, p.z});
+    }
     std::vector<Candidate> found;
     int runtime = 0, tooFar = 0;
     for (const auto id : anim_drive::liveActors(1500)) {
         auto* actor = loadedActor(id);
         if (!actor || actor == player || anim_drive::standInBaseOf(actor)) continue;
         const auto p = actor->GetPosition();
-        const float d = distance({here.x, here.y, here.z}, p);
+        float d = distance(centers[0], p);
+        for (std::size_t i = 1; i < centers.size(); ++i) d = (std::min)(d, distance(centers[i], p));
         if (d > g_range.load()) {
             ++tooFar;
             continue;
@@ -340,6 +351,7 @@ std::vector<Sample> sampleHost(Tick tick) {
         if (actor->IsSneaking()) s.flags |= ActorFlags::kSneaking;
         if (actor->GetWeaponMagicDrawn()) s.flags |= ActorFlags::kWeaponDrawn;
         if (isDead(actor)) s.flags |= ActorFlags::kDead;
+        if ((s.flags & ActorFlags::kDead) && xp::partyKill(c.id)) s.flags |= ActorFlags::kPartyKill;
         if (isDown(actor)) s.flags |= ActorFlags::kDowned;
         // Who follows whom changes rarely: looked at again every two seconds.
         if (isNew || now - sent.companionAt > std::chrono::seconds(2)) {
@@ -383,6 +395,7 @@ std::vector<Sample> sampleHost(Tick tick) {
         smp.state.pos = {p.x, p.y, p.z};
         smp.state.yaw = actor->data.angle.z;
         smp.state.flags = ActorFlags::kDead;
+        if (xp::partyKill(id)) smp.state.flags |= ActorFlags::kPartyKill;
         smp.state.health = 0.f;
         sent.lastSent = now;
         out.push_back(std::move(smp));
@@ -405,7 +418,8 @@ std::vector<Sample> sampleHost(Tick tick) {
     }
     if (now - g_hostSummaryAt > std::chrono::seconds(10)) {
         g_hostSummaryAt = now;
-        auto line = std::format("npcs (host): sending {} actors within {:.0f} m", g_sent.size(), range / kUnitsPerMeter);
+        auto line = std::format("npcs (host): sending {} actors within {:.0f} m of any player", g_sent.size(),
+                                range / kUnitsPerMeter);
         if (over) line += std::format("; {} more are near but over the limit of {}", over, limit);
         if (runtime)
             line += std::format("; {} actors created while playing are near and NOT sent (npc_spawned = 0, or no "
@@ -440,6 +454,7 @@ struct Mirror {
     RE::Actor*        driven = nullptr;      // handed to anim_drive (kept to release it)
     const char*       missingWhy = nullptr;  // last reason our copy could not be used
     bool              hostDead = false, deadLogged = false, ownDeadLogged = false;
+    bool              partyKill = false;  // the host says one of the party killed it (kill XP for us too)
     int               killTries = 0;
     clock::time_point killAt{};
     bool              ownDeathReported = false;
@@ -457,6 +472,8 @@ struct Mirror {
     int               placeTries = 0;
     clock::time_point placeAt{};
     bool              restrained = false;
+    int               enableTries = 0;       // our own game still had it switched off (an ambush not started here)
+    clock::time_point enableAt{};
     int               weaponTicks = 0, weaponTries = 0;
     int               events = 0, eventsTaken = 0, eventLogs = 0;
     int               gaitFixes = 0, gaitFixLogs = 0;  // refused move events taken after all (npc_gait_fix)
@@ -467,6 +484,9 @@ struct Mirror {
 };
 std::unordered_map<NetId, Mirror> g_mirrors;
 clock::time_point g_guestSummaryAt{};
+// Guest: which of our references shows which of the host's actors, kept after the host
+// stops sending one (a body stays, and can be picked up and carried later: objects.h).
+std::unordered_map<std::uint32_t, std::uint32_t> g_ourIdOfHost, g_hostIdOfOurs;
 
 clock::time_point g_ownAttackAt{};  // when our own character was last seen attacking
 
@@ -621,7 +641,7 @@ void checkLeftOvers() {
             continue;
         }
         if (o.kind == LeftOver::Kind::Talk) {
-            scriptBlockTalk(actor, false);
+            scriptBlockActivation(actor, false, false);
             ++undone;
             LOG_I(Sync, "npcs: {:08X} ({}) can be talked to again: an earlier session blocked it as the host's companion, "
                         "and the save kept that",
@@ -685,7 +705,7 @@ void onPlaced(NetId id, std::uint32_t ref) {
 // session ends, also while the host is away from it.
 void holdTalk(RE::Actor* actor, std::uint32_t ref, const std::string& name, bool companion) {
     if (!companion || g_companionTalk || g_talkBlocked.count(ref)) return;
-    const bool sent = scriptBlockTalk(actor, true);
+    const bool sent = scriptBlockActivation(actor, true, true);
     if (!sent) {
         static int refusedLogs = 0;
         if (refusedLogs++ < 10)
@@ -821,7 +841,12 @@ void apply(const std::vector<View>& views) {
         m.baseForm = v.baseForm;
         m.seen = true;
         const auto& s = v.state;
+        const bool wasDead = m.hostDead;
         m.hostDead = (s.flags & ActorFlags::kDead) != 0;
+        m.partyKill = m.hostDead && (s.flags & ActorFlags::kPartyKill) != 0;
+        // The host may learn who killed it a moment after it is dead: wait a little before
+        // killing our copy, so it is killed in our player's name when the kill was the party's.
+        if (m.hostDead && !wasDead && m.killTries == 0) m.killAt = (std::max)(m.killAt, now + std::chrono::milliseconds(300));
 
         if (!m.decided) decide(m, v);
         if (!m.localRef) {
@@ -829,6 +854,24 @@ void apply(const std::vector<View>& views) {
             m.haveTarget = false;
             continue;
         }
+        // Out in the host's world, still switched off in ours: an ambush or encounter the
+        // host's game started (a guest's walk-in included, see triggers.h), which our game
+        // never did. It is switched on here too, and follows the host's from then on.
+        if (!m.hostDead && g_place) {
+            auto* form = RE::TESForm::GetFormByID(m.localRef);
+            auto* off = form ? form->As<RE::Actor>() : nullptr;
+            if (off && off->IsDisabled() && !isDead(off) && !anim_drive::standInBaseOf(off) && !g_hidden.count(m.localRef) &&
+                m.enableTries < 3 && now >= m.enableAt) {
+                ++m.enableTries;
+                m.enableAt = now + std::chrono::seconds(2);
+                const bool sent = scriptEnable(off, true);
+                LOG_I(Sync, "npc {:08X} ({}): out in the host's world but switched off in ours (an ambush or encounter "
+                            "the host's game started); switching ours on (try {}): {}",
+                      v.refForm, nameOf(off), m.enableTries, sent ? "call sent" : "call REFUSED");
+            }
+        }
+        if (g_ourIdOfHost.size() < 20000 && g_ourIdOfHost.try_emplace(m.refForm, m.localRef).second)
+            g_hostIdOfOurs[m.localRef] = m.refForm;
         const char* why = nullptr;
         auto* actor = loadedActor(m.localRef, &why);
         if (!actor) {
@@ -874,9 +917,11 @@ void apply(const std::vector<View>& views) {
             } else if (m.killTries < 3 && now >= m.killAt) {
                 ++m.killTries;
                 m.killAt = now + std::chrono::seconds(2);
-                const bool sent = scriptKill(actor);
-                LOG_I(Sync, "npc {:08X} ({}): dead on the host; killing our copy (try {}): {}", v.refForm, m.name,
-                      m.killTries, sent ? "call sent" : "call REFUSED");
+                auto* credit = xp::creditFor(m.partyKill);
+                const bool sent = scriptKill(actor, credit);
+                LOG_I(Sync, "npc {:08X} ({}): dead on the host{}; killing our copy{} (try {}): {}", v.refForm, m.name,
+                      m.partyKill ? ", killed by the party" : "", credit ? " in our name (kill XP)" : "", m.killTries,
+                      sent ? "call sent" : "call REFUSED");
             } else if (m.killTries >= 3 && now >= m.killAt && !m.deadLogged) {
                 m.deadLogged = true;
                 LOG_W(Sync, "npc {:08X} ({}): dead on the host, but our copy is still alive after 3 tries", v.refForm,
@@ -950,7 +995,10 @@ void apply(const std::vector<View>& views) {
         if (g_bodies && m.hostDead && m.haveTarget && m.localRef) {
             auto* form = RE::TESForm::GetFormByID(m.localRef);
             auto* body = form ? form->As<RE::Actor>() : nullptr;
-            if (body && isDead(body) && body->Get3D()) {
+            if (body && isDead(body) && body->Get3D() && objects::bodyInUse(m.localRef)) {
+                LOG_I(Sync, "npc {:08X} ({}): its body is being carried (or was just now); left to the carrier", m.refForm,
+                      m.name);
+            } else if (body && isDead(body) && body->Get3D()) {
                 const float off = distance(m.target.pos, body->GetPosition()) / kUnitsPerMeter;
                 const bool move = off > 1.f && off < 60.f;
                 const bool sent = move && scriptSetPosition(body, m.target.pos.x, m.target.pos.y, m.target.pos.z + 20.f);
@@ -1081,7 +1129,8 @@ void applyHit(std::uint32_t refForm, float fraction, NetId attacker) {
     const float after = actor->GetActorValue(*avs->health);
     aggro::noteHit(refForm, attacker, (std::min)(fraction, 1.2f));  // threat for the one who did it
     const bool kill = after <= 0.f && !isDead(actor);
-    const bool sent = kill ? scriptKill(actor) : false;
+    if (kill) xp::notePartyKill(refForm, "a guest's hit");
+    const bool sent = kill ? scriptKill(actor, xp::creditFor(true)) : false;
     if (logs < 200 || kill) {
         ++logs;
         LOG_D(Sync, "npcs: {:08X} ({}) hit by {} for {:.0f} ({:.1f}% of {:.0f}): health {:.0f} -> {:.0f}{}", refForm,
@@ -1121,6 +1170,8 @@ void clear() {
         if (m.placed) removeCopy(m.placed, "session over");
     }
     g_mirrors.clear();
+    g_ourIdOfHost.clear();
+    g_hostIdOfOurs.clear();
     for (const auto& [id, base] : g_hidden) {
         auto* form = RE::TESForm::GetFormByID(id);
         if (auto* actor = form ? form->As<RE::Actor>() : nullptr) {
@@ -1131,7 +1182,7 @@ void clear() {
     for (const auto& [id, base] : g_talkBlocked) {
         auto* form = RE::TESForm::GetFormByID(id);
         if (auto* actor = form ? form->As<RE::Actor>() : nullptr) {
-            scriptBlockTalk(actor, false);
+            scriptBlockActivation(actor, false, false);
             LOG_I(Sync, "npcs: {:08X} can be talked to again (session over)", id);
         }
     }
@@ -1144,6 +1195,18 @@ void clear() {
     publishDebug({});
 }
 
+std::uint32_t hostIdOf(std::uint32_t ours, bool weHost) {
+    if (weHost) return ours;
+    if (const auto it = g_hostIdOfOurs.find(ours); it != g_hostIdOfOurs.end()) return it->second;
+    return ours < 0xFF000000u ? ours : 0;
+}
+
+std::uint32_t ourIdOf(std::uint32_t hosts, bool weHost) {
+    if (weHost) return hosts;
+    if (const auto it = g_ourIdOfHost.find(hosts); it != g_ourIdOfHost.end()) return it->second;
+    return hosts < 0xFF000000u ? hosts : 0;
+}
+
 std::vector<std::string> debugLines() {
     std::vector<std::string> lines;
     {
@@ -1151,7 +1214,9 @@ std::vector<std::string> debugLines() {
         lines = g_debug;
     }
     for (auto& line : aggro::debugLines()) lines.push_back(std::move(line));
+    for (auto& line : xp::debugLines()) lines.push_back(std::move(line));
     for (auto& line : objects::debugLines()) lines.push_back(std::move(line));
+    for (auto& line : triggers::debugLines()) lines.push_back(std::move(line));
     return lines;
 }
 

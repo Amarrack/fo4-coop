@@ -180,12 +180,44 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         holds->from = peer.id;            // a player speaks for its own game only
         if (cb_.onContents) cb_.onContents(*holds);
         broadcast(*holds, peer.id);
+    } else if (auto* got = std::get_if<Collected>(&*msg)) {
+        if (!got->item) return;
+        got->player = peer.id;            // a player speaks for itself only
+        if (!collectedIds_.insert(got->item).second) {
+            log(LogLevel::Debug, std::format("host: player {} collected {:08X}, which the party already has",
+                                             static_cast<int>(peer.id), got->item));
+            return;
+        }
+        collected_.push_back(*got);
+        log(LogLevel::Info, std::format("host: player {} collected {:08X}; everyone gets it ({} for the party so far)",
+                                        static_cast<int>(peer.id), got->item, collected_.size()));
+        if (cb_.onCollected) cb_.onCollected(*got);
+        broadcast(*got, peer.id);
+    } else if (auto* door = std::get_if<OpenState>(&*msg)) {
+        if (!door->ref) return;
+        door->player = peer.id;           // a player speaks for itself only
+        noteOpenState(*door);
+        if (cb_.onOpenState) cb_.onOpenState(*door);
+        broadcast(*door, peer.id);
+    } else if (auto* broke = std::get_if<Destruction>(&*msg)) {
+        if (!broke->ref || !broke->stage) return;
+        broke->player = peer.id;          // a player speaks for itself only
+        // A stage someone already reported (two games saw the same barrel burn) is no news.
+        if (!noteDestruction(*broke)) return;
+        if (cb_.onDestruction) cb_.onDestruction(*broke);
+        broadcast(*broke, peer.id);
     } else if (auto* box = std::get_if<ContainerChange>(&*msg)) {
         if (!box->container || !box->item || !box->count) return;
         box->player = peer.id;            // a player speaks for itself only
         noteContainer(*box);
         if (cb_.onContainer) cb_.onContainer(*box);
         broadcast(*box, peer.id);
+    } else if (auto* trig = std::get_if<TriggerEnter>(&*msg)) {
+        if (!trig->trigger || trig->slot > 1) return;
+        trig->player = peer.id;           // a player speaks for itself only
+        log(LogLevel::Debug, std::format("host: player {} walked into trigger {:08X}", static_cast<int>(peer.id),
+                                         trig->trigger));
+        if (cb_.onTrigger) cb_.onTrigger(*trig);
     } else if (auto* area = std::get_if<PlayerArea>(&*msg)) {
         setAreaOf(peer.id, area->area);   // a player speaks for itself only
     } else if (auto* life = std::get_if<PlayerLife>(&*msg)) {
@@ -361,6 +393,13 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
     // What was taken out of and put into the world's containers before this player came.
     for (const auto& [key, count] : containers_)
         if (count != 0) sendTo(peer, ContainerChange{kNoPlayer, key.first, key.second, count});
+
+    // Every magazine and bobblehead the party has: the newcomer gets what they give too.
+    for (const auto& got : collected_) sendTo(peer, got);
+    // Doors, fridges and lids players opened (or closed again) before this player came.
+    for (const auto& [ref, open] : openStates_) sendTo(peer, OpenState{kNoPlayer, ref, open});
+    // Barrels, cars... that burnt or blew up before this player came.
+    for (const auto& [ref, stage] : destruction_) sendTo(peer, Destruction{kNoPlayer, ref, stage});
 }
 
 void HostSession::onLeave(ConnId conn) {
@@ -583,8 +622,45 @@ void HostSession::sendContents(ContainerContents contents) {
     broadcast(contents);
 }
 
+bool HostSession::sendCollected(std::uint32_t item, bool before) {
+    if (!item || !collectedIds_.insert(item).second) return false;
+    const Collected got{before ? kNoPlayer : kHostPlayer, item};
+    collected_.push_back(got);
+    broadcast(got);
+    return true;
+}
+
+bool HostSession::noteDestruction(const Destruction& d) {
+    auto it = destruction_.find(d.ref);
+    if (it == destruction_.end()) {
+        if (destruction_.size() >= 20000) return true;  // still passed on, just not kept
+        destruction_.emplace(d.ref, d.stage);
+        return true;
+    }
+    if (d.stage <= it->second) return false;
+    it->second = d.stage;
+    return true;
+}
+
+void HostSession::sendDestruction(std::uint32_t ref, std::uint8_t stage) {
+    if (!ref || !stage) return;
+    const Destruction d{kHostPlayer, ref, stage};
+    if (noteDestruction(d)) broadcast(d);
+}
+
 void HostSession::noteContainer(const ContainerChange& c) {
     if (containers_.size() < 20000 || containers_.count({c.container, c.item})) containers_[{c.container, c.item}] += c.count;
+}
+
+void HostSession::noteOpenState(const OpenState& o) {
+    if (openStates_.size() < 20000 || openStates_.count(o.ref)) openStates_[o.ref] = o.open;
+}
+
+void HostSession::sendOpenState(std::uint32_t ref, bool open) {
+    if (!ref) return;
+    const OpenState o{kHostPlayer, ref, open};
+    noteOpenState(o);
+    broadcast(o);
 }
 
 void HostSession::sendContainer(std::uint32_t container, std::uint32_t item, std::int32_t count) {

@@ -162,6 +162,12 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (cb_.onObjectGone) cb_.onObjectGone(*gone);
     } else if (auto* holds = std::get_if<ContainerContents>(&*msg)) {
         if (cb_.onContents) cb_.onContents(*holds);
+    } else if (auto* got = std::get_if<Collected>(&*msg)) {
+        if (got->player != id_ && got->item && cb_.onCollected) cb_.onCollected(*got);
+    } else if (auto* door = std::get_if<OpenState>(&*msg)) {
+        if (door->player != id_ && cb_.onOpenState) cb_.onOpenState(*door);
+    } else if (auto* broke = std::get_if<Destruction>(&*msg)) {
+        if (broke->player != id_ && cb_.onDestruction) cb_.onDestruction(*broke);
     } else if (auto* box = std::get_if<ContainerChange>(&*msg)) {
         if (box->player != id_ && cb_.onContainer) cb_.onContainer(*box);
     } else if (auto* o = std::get_if<OwnershipChange>(&*msg)) {
@@ -295,10 +301,24 @@ void ClientSession::sendObjectGone(std::uint32_t ref, PlayerId owner) {
     if (state_ == State::InSession) send(ObjectGone{owner == kNoPlayer ? id_ : owner, ref});
 }
 
+void ClientSession::sendDestruction(std::uint32_t ref, std::uint8_t stage) {
+    if (state_ == State::InSession && ref && stage) send(Destruction{id_, ref, stage});
+}
+
 void ClientSession::sendContents(ContainerContents contents) {
     if (state_ != State::InSession || !contents.container) return;
     contents.from = id_;
     send(contents);
+}
+
+void ClientSession::sendCollected(std::uint32_t item) {
+    if (state_ == State::InSession && item) send(Collected{id_, item});
+}
+void ClientSession::sendOpenState(std::uint32_t ref, bool open) {
+    if (state_ == State::InSession && ref) send(OpenState{id_, ref, open});
+}
+void ClientSession::sendTrigger(std::uint32_t trigger, std::uint8_t slot) {
+    if (state_ == State::InSession && trigger && slot <= 1) send(TriggerEnter{id_, trigger, slot});
 }
 
 void ClientSession::sendContainer(std::uint32_t container, std::uint32_t item, std::int32_t count) {

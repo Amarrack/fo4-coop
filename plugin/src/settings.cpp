@@ -73,8 +73,14 @@ void readInto(Settings& s, const std::string& path) {
         if (eq == std::string::npos) continue;
         const auto key = trim(line.substr(0, eq));
         const auto val = trim(line.substr(eq + 1));
-        // Kept out of the chain below: MSVC refuses an else-if chain nested deeper than this.
         if (companionKey(s, key, val)) continue;
+        // A separate chain: MSVC refuses one else-if chain longer than about 128 links.
+        if (key.starts_with("menus_run")) {
+            if (key == "menus_run") s.menusRun = toBool(val);
+            else if (key == "menus_run_list") s.menusRunList = splitList(val);
+            else if (key == "menus_run_blur") s.menusRunBlur = toBool(val);
+            continue;
+        }
         if (key == "mode") s.mode = val;
         else if (key == "address") s.address = val;
         else if (key == "port") s.port = static_cast<std::uint16_t>(std::stoi(val));
@@ -141,6 +147,7 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "npc_events") s.npcEvents = toBool(val);
         else if (key == "npc_health") s.npcHealth = toBool(val);
         else if (key == "npc_deaths") s.npcDeaths = toBool(val);
+        else if (key == "xp_share") s.xpShare = toBool(val);
         else if (key == "npc_damage") s.npcDamage = toBool(val);
         else if (key == "npc_spawned") s.npcSpawned = toBool(val);
         else if (key == "npc_suppress_local") s.npcSuppressLocal = toBool(val);
@@ -156,13 +163,26 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "object_copies") s.objectCopies = toBool(val);
         else if (key == "object_host_world") s.objectHostWorld = toBool(val);
         else if (key == "object_pickups") s.objectPickups = toBool(val);
+        else if (key == "body_carry") s.bodyCarry = toBool(val);
+        else if (key == "body_move") s.bodyMove = val;
         else if (key == "shot_probe") s.shotProbe = toBool(val);
         else if (key == "standin_shots_harmless") s.standinShotsHarmless = toBool(val);
         else if (key == "standin_silent") s.standinSilent = toBool(val);
         else if (key == "revive_instant") s.reviveInstant = toBool(val);
         else if (key == "sync_containers") s.syncContainers = toBool(val);
         else if (key == "container_truth") s.containerTruth = toBool(val);
-        else if (key == "aggro_rules") s.aggroRules = toBool(val);
+        else if (key == "share_collectibles") s.shareCollectibles = toBool(val);
+        else if (key == "collectible_fallback") s.collectibleFallback = toBool(val);
+        else if (key == "sync_doors") s.syncDoors = toBool(val);
+        else if (key == "trigger_sync") s.triggerSync = toBool(val);
+        else if (key == "sync_destruction") s.syncDestruction = toBool(val);
+        else if (key == "sync_furniture") s.syncFurniture = toBool(val);
+        else if (key == "furniture_lock") s.furnitureLock = toBool(val);
+        // A second chain: MSVC refuses one else-if chain longer than about 128 links (no key
+        // of the chain above starts with "log_", which the last link below catches).
+        if (key == "aggro_rules") s.aggroRules = toBool(val);
+        else if (key == "force_difficulty") s.forceDifficulty = toBool(val);
+        else if (key == "restore_difficulty") s.restoreDifficulty = toBool(val);
         else if (key == "aggro_order") s.aggroOrder = toBool(val);
         else if (key == "aggro_sight") s.aggroSight = toBool(val);
         else if (key == "aggro_stick") s.aggroStick = std::stof(val);
@@ -203,6 +223,7 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "log_level") s.logLevel = val;
         else if (key == "log_keep") s.logKeep = std::stoi(val);
         else if (key == "crash_dump") s.crashDump = val;
+        else if (key == "load_stuck_seconds") s.loadStuckSeconds = std::stoi(val);
         else if (key == "standin_state_every") s.standinStateEvery = std::stoi(val);
         else if (key == "drift_warn_m") s.driftWarnMeters = std::stof(val);
         else if (key.starts_with("log_")) s.logCategories.emplace_back(key.substr(4), val);
