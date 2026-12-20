@@ -71,6 +71,9 @@ struct SessionCallbacks {
     // Everything a container holds in another player's game: the host's (the truth for a
     // guest), or a guest's where the host's game has not loaded the container.
     std::function<void(const ContainerContents&)>        onContents;
+    // Host only: a guest's character walked into a trigger box of the world; the host's
+    // game is to run it (see TriggerEnter in messages.h).
+    std::function<void(const TriggerEnter&)>             onTrigger;
     // Shots other players' games (and, on a guest, the host's NPCs) fired and where they
     // landed; each one is delivered once.
     std::function<void(const std::vector<Shot>&, const std::vector<ShotImpact>&)> onShots;
@@ -306,6 +309,8 @@ public:
     // `owner`: whose object it was (kNoPlayer = ours); a copy of someone else's that we
     // picked up is reported with its owner, so the owner removes the original.
     void sendObjectGone(std::uint32_t ref, PlayerId owner = kNoPlayer);
+    // Our character walked into a trigger box; the host's game runs it (TriggerEnter).
+    void sendTrigger(std::uint32_t trigger, std::uint8_t slot);
     // We put `count` of an item into a container of the world (below zero: took it out).
     void sendContainer(std::uint32_t container, std::uint32_t item, std::int32_t count);
     // What a container holds in our game, for the host: only useful where the host's game

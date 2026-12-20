@@ -1292,3 +1292,43 @@ TEST_CASE("containers: the host's contents of a container reach every guest") {
     REQUIRE(aHolds.size() == 3);
     CHECK(aHolds[2].from == a.playerId());
 }
+
+TEST_CASE("triggers: a guest walking into a trigger box is told to the host only, as that guest") {
+    std::vector<TriggerEnter> hostHeard;
+    int otherGuestHeard = 0;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb;
+    hostCb.onTrigger = [&](const TriggerEnter& t) { hostHeard.push_back(t); };
+    bCb.onTrigger = [&](const TriggerEnter&) { ++otherGuestHeard; };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    const std::uint32_t roachTrigger = 0x0001D4F2u;
+    a.sendTrigger(roachTrigger, 1);
+    a.sendTrigger(0, 1);              // no trigger: not sent
+    a.sendTrigger(roachTrigger, 2);   // no such slot: not sent
+    pump();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK((hostHeard[0] == TriggerEnter{a.playerId(), roachTrigger, 1}));
+    CHECK(otherGuestHeard == 0);      // only the host's game runs it
+
+    const auto back = decode(encode(TriggerEnter{3, roachTrigger, 0}));
+    REQUIRE(back.has_value());
+    CHECK((std::get<TriggerEnter>(*back) == TriggerEnter{3, roachTrigger, 0}));
+    CHECK(isReliable(TriggerEnter{}));
+}

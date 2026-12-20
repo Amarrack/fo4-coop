@@ -11,7 +11,7 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 15;
+inline constexpr std::uint16_t kProtocolVersion = 16;
 
 enum class MsgType : std::uint8_t {
     Hello = 1,
@@ -47,6 +47,7 @@ enum class MsgType : std::uint8_t {
     PlayerArea,
     ContainerChange,
     ContainerContents,
+    TriggerEnter,
 };
 
 enum class RejectReason : std::uint8_t {
@@ -387,12 +388,27 @@ struct ContainerContents {
     bool                       operator==(const ContainerContents&) const = default;
 };
 
+// A guest's character walked into a trigger box of the world (the invisible boxes that
+// start an ambush, wake creatures that burrow out of the ground, spawn an encounter or
+// move a quest on). The guest's own game does NOT run it: it is sent to the host, whose
+// game runs it as if the host's own character had walked in, so every encounter starts
+// once, in the host's world, and reaches the guests like the rest of the host's actors.
+// `slot`: where the game's trigger event holds the one who walked in (0 or 1; read from
+// the guest's own event, so the host builds the same). The host fills in `player`.
+struct TriggerEnter {
+    PlayerId      player = kNoPlayer;
+    std::uint32_t trigger = 0;     // the trigger box's reference
+    std::uint8_t  slot = 1;
+    bool          operator==(const TriggerEnter&) const = default;
+};
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat,
                              ActorSnapshot, OwnershipChange, InteractRequest, InteractResult,
                              HitEvent, Chat, Appearance, Equipment, Ping, Pong, AnimEvent,
                              NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves, ObjectRest, ObjectGone,
                              Shots, WorldState, PlayerLife, StimpakRequest, StimpakUsed, RespawnRequest,
-                             PartyRespawn, PlayerArea, ContainerChange, ContainerContents>;
+                             PartyRespawn, PlayerArea, ContainerChange, ContainerContents,
+                             TriggerEnter>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.
