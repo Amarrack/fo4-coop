@@ -287,6 +287,12 @@ struct Encoder {
         w.writeU8(m.player);
         w.writeU32(m.item);
     }
+    void operator()(const OpenState& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::OpenState));
+        w.writeU8(m.player);
+        w.writeU32(m.ref);
+        w.writeU8(m.open ? 1 : 0);
+    }
     void operator()(const ContainerChange& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::ContainerChange));
         w.writeU8(m.player);
@@ -616,6 +622,14 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             Collected m;
             m.player = r.readU8();
             m.item = r.readU32();
+            out = m;
+            break;
+        }
+        case MsgType::OpenState: {
+            OpenState m;
+            m.player = r.readU8();
+            m.ref = r.readU32();
+            m.open = r.readU8() != 0;
             out = m;
             break;
         }

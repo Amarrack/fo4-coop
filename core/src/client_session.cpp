@@ -164,6 +164,8 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (cb_.onContents) cb_.onContents(*holds);
     } else if (auto* got = std::get_if<Collected>(&*msg)) {
         if (got->player != id_ && got->item && cb_.onCollected) cb_.onCollected(*got);
+    } else if (auto* door = std::get_if<OpenState>(&*msg)) {
+        if (door->player != id_ && cb_.onOpenState) cb_.onOpenState(*door);
     } else if (auto* box = std::get_if<ContainerChange>(&*msg)) {
         if (box->player != id_ && cb_.onContainer) cb_.onContainer(*box);
     } else if (auto* o = std::get_if<OwnershipChange>(&*msg)) {
@@ -305,6 +307,9 @@ void ClientSession::sendContents(ContainerContents contents) {
 
 void ClientSession::sendCollected(std::uint32_t item) {
     if (state_ == State::InSession && item) send(Collected{id_, item});
+}
+void ClientSession::sendOpenState(std::uint32_t ref, bool open) {
+    if (state_ == State::InSession && ref) send(OpenState{id_, ref, open});
 }
 
 void ClientSession::sendContainer(std::uint32_t container, std::uint32_t item, std::int32_t count) {

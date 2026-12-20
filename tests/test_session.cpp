@@ -1361,3 +1361,65 @@ TEST_CASE("containers: the host's contents of a container reach every guest") {
     REQUIRE(aHolds.size() == 3);
     CHECK(aHolds[2].from == a.playerId());
 }
+
+TEST_CASE("doors and fridges: what one player opens or closes reaches everyone else, also who joins later") {
+    std::vector<OpenState> hostHeard, aHeard, bHeard, cHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb, cCb;
+    hostCb.onOpenState = [&](const OpenState& o) { hostHeard.push_back(o); };
+    aCb.onOpenState = [&](const OpenState& o) { aHeard.push_back(o); };
+    bCb.onOpenState = [&](const OpenState& o) { bHeard.push_back(o); };
+    cCb.onOpenState = [&](const OpenState& o) { cHeard.push_back(o); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb), c(*cNet, cfg("C", 7), cCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    const std::uint32_t fridge = 0x0001F2A4u, door = 0x0002B0C1u;
+    a.sendOpenState(fridge, true);           // a guest opens the fridge
+    pump();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK((hostHeard[0] == OpenState{a.playerId(), fridge, true}));
+    CHECK(aHeard.empty());                   // not back to the one who did it
+    REQUIRE(bHeard.size() == 1);
+    CHECK((bHeard[0] == OpenState{a.playerId(), fridge, true}));
+
+    host.sendOpenState(door, true);          // the host opens a door
+    a.sendOpenState(fridge, false);          // the guest closes the fridge again
+    a.sendOpenState(0, true);                // nothing: not sent
+    pump();
+    CHECK(hostHeard.size() == 2);
+    REQUIRE(aHeard.size() == 1);
+    CHECK((aHeard[0] == OpenState{kHostPlayer, door, true}));
+    CHECK(bHeard.size() == 3);
+
+    // Who joins later hears how things stand now: the door open, the fridge closed.
+    c.join("host");
+    pump();
+    REQUIRE(cHeard.size() == 2);
+    const bool doorOpen = std::any_of(cHeard.begin(), cHeard.end(),
+                                      [&](const OpenState& o) { return o == OpenState{kNoPlayer, door, true}; });
+    const bool fridgeShut = std::any_of(cHeard.begin(), cHeard.end(),
+                                        [&](const OpenState& o) { return o == OpenState{kNoPlayer, fridge, false}; });
+    CHECK(doorOpen);
+    CHECK(fridgeShut);
+
+    const auto back = decode(encode(OpenState{3, door, true}));
+    REQUIRE(back.has_value());
+    CHECK((std::get<OpenState>(*back) == OpenState{3, door, true}));
+    CHECK(isReliable(OpenState{}));
+}

@@ -48,6 +48,7 @@ enum class MsgType : std::uint8_t {
     ContainerChange,
     ContainerContents,
     Collected,
+    OpenState,
 };
 
 enum class RejectReason : std::uint8_t {
@@ -398,13 +399,24 @@ struct Collected {
     std::uint32_t item = 0;   // the magazine's (BOOK) or bobblehead's (MISC) record
     bool          operator==(const Collected&) const = default;
 };
+// A door, a fridge, a box lid or anything else in the world that opens and closes was
+// opened (`open`) or closed by a player: every other game does the same to its own, so
+// everyone sees it swing. `player` is who did it (the host fills it in for guests);
+// kNoPlayer marks how things stand from before, told to someone who joins later.
+struct OpenState {
+    PlayerId      player = kNoPlayer;
+    std::uint32_t ref = 0;         // the door's / container's reference
+    bool          open = false;
+    bool          operator==(const OpenState&) const = default;
+};
 
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat,
                              ActorSnapshot, OwnershipChange, InteractRequest, InteractResult,
                              HitEvent, Chat, Appearance, Equipment, Ping, Pong, AnimEvent,
                              NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves, ObjectRest, ObjectGone,
                              Shots, WorldState, PlayerLife, StimpakRequest, StimpakUsed, RespawnRequest,
-                             PartyRespawn, PlayerArea, ContainerChange, ContainerContents, Collected>;
+                             PartyRespawn, PlayerArea, ContainerChange, ContainerContents, Collected,
+                             OpenState>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

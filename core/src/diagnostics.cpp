@@ -67,6 +67,7 @@ std::string msgTypeName(std::uint8_t type) {
         case MsgType::ContainerChange: return "ContainerChange";
         case MsgType::ContainerContents: return "ContainerContents";
         case MsgType::Collected: return "Collected";
+        case MsgType::OpenState: return "OpenState";
     }
     return "type " + std::to_string(type);
 }

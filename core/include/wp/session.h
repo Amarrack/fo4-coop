@@ -74,6 +74,8 @@ struct SessionCallbacks {
     // A magazine or bobblehead another player collected (or, on joining, one the party had
     // already): give our own character what it gives. Each record is told once.
     std::function<void(const Collected&)>                onCollected;
+    // Another player opened or closed a door, a fridge, a box lid... (see OpenState).
+    std::function<void(const OpenState&)>                onOpenState;
     // Shots other players' games (and, on a guest, the host's NPCs) fired and where they
     // landed; each one is delivered once.
     std::function<void(const std::vector<Shot>&, const std::vector<ShotImpact>&)> onShots;
@@ -176,6 +178,8 @@ public:
     // when the party already has it.
     bool sendCollected(std::uint32_t item, bool before = false);
     const std::vector<Collected>& collected() const { return collected_; }
+    // Our own character opened (`open`) or closed a door, a fridge, a box lid...
+    void sendOpenState(std::uint32_t ref, bool open);
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
     // names a shooter we don't simulate is left out.
@@ -282,6 +286,9 @@ private:
     // Magazines and bobbleheads the party collected, in order, and their records.
     std::vector<Collected>            collected_;
     std::unordered_set<std::uint32_t> collectedIds_;
+    // What was last opened or closed by a player, per reference: told to whoever joins later.
+    std::unordered_map<std::uint32_t, bool> openStates_;
+    void noteOpenState(const OpenState& o);
     std::unordered_set<PlayerId> down_;   // players whose character is down
     bool              wipeAsked_ = false; // onWipe was called and not answered yet
     std::uint16_t     respawns_ = 0;
@@ -324,6 +331,8 @@ public:
     void sendContents(ContainerContents contents);
     // Our own character collected a magazine or a bobblehead: the host passes it on.
     void sendCollected(std::uint32_t item);
+    // Our own character opened (`open`) or closed a door, a fridge, a box lid...
+    void sendOpenState(std::uint32_t ref, bool open);
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
     // names a shooter we don't simulate is left out.
