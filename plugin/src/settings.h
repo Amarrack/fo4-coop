@@ -56,7 +56,7 @@ struct Settings {
                                              "ExamineMenu", "CookingMenu", "BookMenu", "LevelUpMenu",
                                              "MessageBoxMenu", "FavoritesMenu", "TerminalMenu"};
     bool                     menusRunPipboy = false;  // experimental: the Pip-Boy too (Dec 20 test: empty screen, stuck)
-    bool                     menusRunBlur = true;  // 0 = the blurred backdrop of these menus is left out too
+    bool                     menusRunBlur = false;  // 1 = keep the blurred backdrop (a still picture: the world looks paused)
     // One-off animations: the events our player's graph accepts are replayed on the
     // stand-ins elsewhere. animEventSkip: names never sent.
     bool                     animEvents = true;
