@@ -237,6 +237,9 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "overlay") s.overlay = toBool(val);
         else if (key == "menu_key") s.menuKey = static_cast<int>(std::stoul(val, nullptr, 16));
         else if (key == "party_frames") s.partyFrames = toBool(val);
+        else if (key == "nameplates") s.nameplates = toBool(val);
+        else if (key == "nameplate_fade_start") s.nameplateFadeStart = std::stof(val);
+        else if (key == "nameplate_fade_end") s.nameplateFadeEnd = std::stof(val);
         else if (key == "skip_intro") s.skipIntro = toBool(val);
         else if (key == "intro_skip_special") s.introSkipSpecial = toBool(val);
         else if (key == "intro_skip_commands") s.introSkipCommands = val;

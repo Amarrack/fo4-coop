@@ -16,6 +16,7 @@
 #include "diag.h"
 #include "crash_log.h"
 #include "frame_pace.h"
+#include "nameplates.h"
 #include "intro_skip.h"
 #include "screen_fx.h"
 #include "party_life.h"
@@ -105,7 +106,11 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
                 });
                 wp::plugin::main_thread::everyFrame([] { wp::plugin::steam::pump(); });
             }
-            if (settings.overlay) wp::plugin::overlay::install(settings.menuKey);
+            if (settings.overlay) {
+                wp::plugin::overlay::install(settings.menuKey);
+                wp::plugin::nameplates::configure(settings);
+                wp::plugin::main_thread::everyFrame([] { wp::plugin::nameplates::onFrame(); });
+            }
             wp::plugin::frame_pace::configure(settings);
             wp::plugin::main_thread::everyFrame([] { wp::plugin::frame_pace::onFrame(); });
             wp::plugin::screen_fx::install(settings);

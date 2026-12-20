@@ -18,6 +18,7 @@
 #include "party_life.h"
 #include "puppets.h"
 #include "main_thread.h"
+#include "nameplates.h"
 #include "screen_fx.h"
 #include "steam_net.h"
 #include "steam_probe.h"
@@ -387,6 +388,7 @@ void draw(bool menuOpen, float scale) {
     theme::update();
     ImGui::GetIO().FontGlobalScale = theme::fontScale(scale);
     const auto st = CoopService::get().status();
+    nameplates::draw(st, scale);
     if (CoopService::get().settings().partyFrames &&
         (st.mode == CoopStatus::Mode::Hosting || st.mode == CoopStatus::Mode::InSession))
         drawPartyFrames(st, scale);

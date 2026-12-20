@@ -73,7 +73,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] 🧪 Areas: a stand-in disappears when its player goes into another interior and comes back with them
 - [ ] 🔨 Stay together: area tracking is built; the rule that keeps the party in the host's area is not
 - [x] ✅ Party frames on the left: names and health
-- [ ] ⬜ Nameplates over heads with distance fade
+- [ ] 🧪 Nameplates over heads with name, health bar and distance fade (PR NN)
 - [ ] ⬜ Ping, packet loss and bandwidth in the F6 window
 - [ ] 🔨 Forward lean of a friend's stand-in ("Michael Jackson"): cause unknown, logging added
 

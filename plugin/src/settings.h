@@ -216,6 +216,11 @@ struct Settings {
     bool          overlay = true;       // Co-op window and party frames
     int           menuKey = 0x75;       // virtual-key code; 0x75 = F6
     bool          partyFrames = true;
+    // Nameplates over the other players' heads (nameplates.h): name and health bar, fully
+    // shown up to nameplateFadeStart meters away, fading out by nameplateFadeEnd.
+    bool          nameplates = true;
+    float         nameplateFadeStart = 20.f;
+    float         nameplateFadeEnd = 60.f;
 
     // Intro skip (see intro_skip.h): new games go from character creation to Sanctuary.
     bool          skipIntro = true;
