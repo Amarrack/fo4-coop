@@ -395,6 +395,17 @@ struct Encoder {
             w.writeU32(m.boneSliders[i].key);
             for (float f : m.boneSliders[i].t) w.writeFloat(f);
         }
+        for (auto c : m.bodyTint) w.writeU8(c);
+        const auto tn = std::min(m.tints.size(), kMaxTintLayers);
+        w.writeU8(static_cast<std::uint8_t>(tn));
+        for (std::size_t i = 0; i < tn; ++i) {
+            const auto& t = m.tints[i];
+            w.writeU8(t.type);
+            w.writeU16(t.id);
+            w.writeU8(t.value);
+            w.writeU32(t.color);
+            w.writeU16(t.swatch);
+        }
     }
     void operator()(const Equipment& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::Equipment));
@@ -765,6 +776,18 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
                 b.key = r.readU32();
                 for (float& f : b.t) f = r.readFloat();
                 m.boneSliders.push_back(b);
+            }
+            for (auto& c : m.bodyTint) c = r.readU8();
+            const auto tn = r.readU8();
+            if (tn > kMaxTintLayers) return std::nullopt;
+            for (int i = 0; i < tn && !r.overflowed(); ++i) {
+                TintLayer t;
+                t.type = r.readU8();
+                t.id = r.readU16();
+                t.value = r.readU8();
+                t.color = r.readU32();
+                t.swatch = r.readU16();
+                m.tints.push_back(t);
             }
             out = m;
             break;

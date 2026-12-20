@@ -89,7 +89,7 @@ struct Settings {
     std::string              standinTemplate = "player";
     bool                     syncLooks = true;    // experimental: face, hair and body on the ESL stand-ins (on since the fifth Steam test)
     // Which parts of the look to copy, for narrowing down problems:
-    // sex, race, headparts, colors, body, morphs, bones (or all).
+    // sex, race, headparts, colors, body, morphs, bones, skin (or all).
     std::vector<std::string> lookParts = {"all"};
     bool                     syncGear = true;     // equipped armor, clothes and weapons
     bool                     syncMods = true;     // and the parts attached to weapons, the engine's way (on since the fifth Steam test)
