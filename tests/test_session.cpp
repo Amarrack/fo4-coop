@@ -706,6 +706,23 @@ TEST_CASE("loose objects: moves, rest and gone reach everyone, owned by whoever 
     CHECK(aGot.moves[0].angle.y == doctest::Approx(6.2832f - 0.25f).epsilon(0.01));  // wrapped into 0..2pi
     CHECK(aGot.moves[0].vel.z == doctest::Approx(-300).epsilon(0.01));
     CHECK(aGot.moves[0].count == 50);  // a dropped pile keeps its size
+    CHECK(aGot.moves[0].itemOf == kNoPlayer);
+
+    // The host moves its copy of guest A's dropped item: it names A's item, so nobody
+    // takes it for a new item of the host's.
+    ObjectState theirs = can;
+    theirs.ref = 0xFF001343u;
+    theirs.itemOf = a.playerId();
+    aGot.moves.clear();
+    bGot.moves.clear();
+    host.sendObjects({theirs}, false);
+    pump();
+    REQUIRE(aGot.moves.size() == 1);
+    CHECK(aGot.moves[0].owner == kHostPlayer);
+    CHECK(aGot.moves[0].itemOf == a.playerId());
+    CHECK(aGot.moves[0].ref == 0xFF001343u);
+    REQUIRE(bGot.moves.size() == 1);
+    CHECK(bGot.moves[0].itemOf == a.playerId());
 
     // A guest's object: the host hears it, stamps the owner, and passes it on.
     can.owner = 3;  // whatever a guest claims
