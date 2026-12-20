@@ -27,6 +27,7 @@ enum class Step { Off, WaitLooks, WaitSpecial, Running, WaitLoad, WaitMove, Wait
 std::atomic<Step> g_step = Step::Off;
 bool g_enabled = true;
 bool g_showSpecial = true;
+bool g_fixRadio = true;
 std::vector<std::string> g_commands;
 
 // Commands still to run, and when the next may run (after a "wait").
@@ -36,6 +37,7 @@ std::chrono::steady_clock::time_point g_nextAt{};
 std::chrono::steady_clock::time_point g_arrivedAt{};  // when our character was first seen standing in Sanctuary
 const RE::TESObjectCELL* g_startCell = nullptr;       // the pre-war bathroom the skip starts in
 RE::NiPoint3 g_arrivedPos;                             // where our character stood on arriving
+std::chrono::steady_clock::time_point g_radioCheckAt{};  // after a load: when to check the radio (0 = no check due)
 
 std::string trim(std::string s) {
     const auto a = s.find_first_not_of(" \t");
@@ -66,6 +68,40 @@ void logQuest(const char* when, std::uint32_t id) {
     }
     LOG_I(Core, "intro skip {}: {} ({:08X}) stage {}, objectives [{}]", when, q->formEditorID.c_str(), id,
           q->currentStage, objectives.str());
+}
+
+// The Pip-Boy radio. Out of Time (MQ102) stage 10 is the vault exit elevator and stage 15
+// "radios on"; only then does the Pip-Boy list any station. Builds before this one skipped
+// both (they only started MQ102, at stage 0, "Exit Vault 111"), so the game still thought
+// the player was in the vault and the radio tab stayed empty. A skipped game is one where
+// the war is over (MQ101 done), the "Exit Vault 111" objective was never shown, and the
+// player stands outside. Setting a stage that is already done does nothing, so this may
+// run on every load.
+void ensureRadio(const char* why) {
+    if (!g_fixRadio) return;
+    auto* mq101 = quest(kMQ101);
+    auto* mq102 = quest(kMQ102);
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    if (!mq101 || !mq102 || !player || !player->parentCell) return;
+    if (mq101->currentStage < 1000) return;  // still before the war
+    int exitShown = -1;
+    for (auto* o : mq102->objectives)
+        if (o && o->index == 1) exitShown = static_cast<int>(o->state);
+    if (exitShown != 0) return;  // the vault was left the normal way (or no such objective)
+    if (player->parentCell->IsInterior()) {
+        LOG_D(Core, "intro skip: radio ({}): skipped game, but we are indoors; checked again next load", why);
+        return;
+    }
+    if (mq102->data.flags & 0x0008) {  // "allow repeated stages": setting them again would rerun them
+        LOG_W(Core, "intro skip: radio ({}): MQ102 allows repeated stages (flags {:04X}); left alone", why,
+              mq102->data.flags);
+        return;
+    }
+    LOG_I(Core, "intro skip: radio ({}): intro was skipped, MQ102 at stage {}; setting stage{} 15 (radios on)", why,
+          mq102->currentStage, mq102->currentStage < 10 ? "s 10 and" : "");
+    if (mq102->currentStage < 10) runConsole("setstage MQ102 10");
+    runConsole("setstage MQ102 15");
+    logQuest("radio", kMQ102);
 }
 
 void fade(bool out) {
@@ -164,12 +200,28 @@ void afterArrival() {
               blurred ? "STILL THERE: ending character-creation mode by script too" : "gone", stateBits(player));
         if (blurred) screen_fx::endCharacterCreation("the blur outlasted the first clean-up");
         g_step = Step::Done;
+        ensureRadio("end of the intro skip");  // in case intro_skip_commands lacks stages 10 and 15
         LOG_I(Core, "intro skip: done");
     }
 }
 
 // Runs queued commands from the per-frame hook.
 void pump() {
+    {
+        bool due = false;
+        {
+            std::scoped_lock lock(g_queueMtx);
+            if (g_radioCheckAt != std::chrono::steady_clock::time_point{} &&
+                std::chrono::steady_clock::now() >= g_radioCheckAt) {
+                auto* ui = RE::UI::GetSingleton();
+                if (!ui || !ui->GetMenuOpen("LoadingMenu")) {
+                    g_radioCheckAt = {};
+                    due = true;
+                }
+            }
+        }
+        if (due) ensureRadio("game loaded");
+    }
     if (g_step == Step::WaitLoad || g_step == Step::WaitMove || g_step == Step::WaitBlur) {
         afterArrival();
         return;
@@ -229,6 +281,7 @@ MenuWatcher g_watcher;
 void configure(const Settings& s) {
     g_enabled = s.skipIntro;
     g_showSpecial = s.introSkipSpecial;
+    g_fixRadio = s.introSkipRadio;
     g_commands.clear();
     std::string cur;
     std::istringstream in(s.introSkipCommands);
@@ -265,6 +318,12 @@ void onNewGame() {
     }
     g_step = Step::WaitLooks;
     LOG_I(Core, "intro skip: armed; create your character at the mirror and the rest is skipped");
+}
+
+void afterLoad() {
+    // Checked from the per-frame pump a few seconds in, once the world is there.
+    std::scoped_lock lock(g_queueMtx);
+    g_radioCheckAt = std::chrono::steady_clock::now() + std::chrono::seconds(5);
 }
 
 void runConsole(const std::string& command) {

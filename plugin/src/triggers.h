@@ -18,6 +18,13 @@
 // Where no other player is anywhere near (a guest who ran off on their own), the guest's
 // own game runs it as before: the host's game hasn't loaded that place.
 //
+// Every box the host's game runs (its own character's walk-ins and the guests') is then
+// run in every guest's game too, as if that guest had walked in: a radroach waiting under
+// the ground is the same actor on every PC (same id), and in a guest's game it stays
+// buried, invisible and unkillable until its own game wakes it (sixth Steam test, Dec 20).
+// Waking it there doesn't double anything; what such a box creates new in a guest's game
+// is hidden there (npc_suppress_local), the host's copy is shown instead.
+//
 // The game hands each trigger event to its script system through one object
 // (GameScript::BasicEventHandler), which is hooked here: the vtable of its trigger-enter
 // and trigger-leave parts, found by asking the game's own type information.
@@ -35,10 +42,28 @@ struct Entered {
     std::uint8_t  slot = 1;
 };
 
+// Host: a trigger box our game ran; every guest's game runs it too. `who`: the player who
+// walked in (0 = the host).
+struct Ran {
+    std::uint32_t trigger = 0;
+    std::uint8_t  slot = 1;
+    int           who = 0;
+};
+
 void configure(const Settings& s);  // any thread
 void install();                     // once, when the game's data is ready (game thread)
-// Session thread, every tick: whether we are a guest in a session right now.
-void setGuest(bool guest);
+// Session thread, every tick: whether we are a guest in a session right now, or the
+// host of one with somebody in it.
+void setRole(bool guest, bool host);
+// Session thread (host): trigger boxes our game ran, for every guest.
+std::vector<Ran> takeRan();
+// Game thread, guest: the host's game ran a trigger box; ours runs it too, with our own
+// character, so the creatures waiting in it (buried radroaches, molerats) wake up here
+// as well. They are the host's actors under the same ids, and follow the host's.
+void runForHost(std::uint32_t trigger, std::uint8_t slot, int who);
+// Game thread, guest: a creature at `where` may be on its way out of hiding after one of
+// the host's boxes ran here moments ago; our own game's animation for it is let through.
+bool waking(const RE::NiPoint3& where);
 // Session thread: trigger boxes our character walked into, for the host.
 std::vector<Entered> take();
 // Game thread, host: a guest walked into a trigger box: our game runs it.

@@ -163,6 +163,12 @@ struct Body {
     int               restTries = 0;
     clock::time_point restAt{};
     Vec3              restPos;
+    // Their "put down" came while ours had no 3D (it was being moved): done once it has.
+    bool              restWaiting = false;
+    clock::time_point restWaitUntil{};
+    // Our last call that put it somewhere; while it has no 3D after one, it is reloading.
+    clock::time_point placedAt{};
+    bool              reloaded = false;
 };
 std::unordered_map<std::uint32_t, Body> g_bodies;  // by our reference id
 std::uint64_t g_bodyMovesSent = 0, g_bodyRestsSent = 0, g_bodyMovesGot = 0, g_bodyRestsGot = 0, g_bodyCalls = 0;
@@ -197,6 +203,20 @@ std::string bodyName(RE::TESObjectREFR* ref) {
     const auto* base = ref ? ref->GetObjectReference() : nullptr;
     const auto name = base ? RE::TESFullName::GetFullName(*base) : std::string_view{};
     return name.empty() ? std::string("a body") : std::format("{}'s body", name);
+}
+
+// Put a body (its reference) where its mover's centre bone is. Dec 20 test: the reference
+// was put at "its location + (wanted - its centre bone now)"; right after a move the bone
+// hadn't followed yet, so every call added the whole gap again, and calls made ten times a
+// second while the body was being reloaded left it with no 3D at all ("it disappeared").
+// Now the reference goes to the spot itself, a little above it (a lying body's centre bone
+// is a hand's width off the ground, the reference sits on the ground), and is not moved
+// again while it has no 3D.
+bool putBody(RE::Actor* actor, Body& b, const RE::NiPoint3& want, clock::time_point now) {
+    if (!actor->Get3D()) return false;
+    b.placedAt = now;
+    ++g_bodyCalls;
+    return scriptSetPosition(actor, want.x, want.y, want.z + 15.f);
 }
 
 std::uint64_t key(PlayerId owner, std::uint32_t ref) { return (static_cast<std::uint64_t>(owner) << 32) | ref; }
@@ -361,11 +381,37 @@ ObjectState stateOf(std::uint32_t id, const Tracked& t) {
     o.angle = {t.angle.x, t.angle.y, t.angle.z};
     o.vel = t.vel;
     if (id >= 0xFF000000u && t.ref) o.count = stackOf(t.ref.get());
+    // Our copy of another player's dropped item is told as THEIR item: the others know it
+    // by the dropper's id, not by ours (Dec 20 test: the host carried its copy of the
+    // guest's dropped food; the guest took the host's copy id for a new item, placed one
+    // more, and saw two).
+    if (t.copyOf != kNoPlayer && t.copyRef) {
+        o.ref = t.copyRef;
+        o.itemOf = t.copyOf;
+    }
     return o;
 }
 
 // Our reference for an object another player reports, 0 when we have none (yet).
-std::uint32_t resolve(const ObjectState& o, clock::time_point now) {
+std::uint32_t resolve(const ObjectState& said, clock::time_point now, PlayerId we) {
+    // Whose id it is: the sender's own, or (a copy the sender moves) the player who dropped
+    // the item. From here on `o.owner` means that player.
+    ObjectState o = said;
+    if (said.itemOf != kNoPlayer) o.owner = said.itemOf;
+    if (o.owner == we) {
+        // Our own dropped item, moved by someone through their copy of it: ours moves. If
+        // ours is gone (we picked it up meanwhile) nothing is placed: they hear it is gone.
+        auto* form = RE::TESForm::GetFormByID(o.ref);
+        auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
+        auto* base = ref ? ref->GetObjectReference() : nullptr;
+        const bool there = ref && base && base->GetFormID() == o.base && !ref->IsDeleted() && !ref->IsDisabled();
+        if (g_dropLogs < kDropLogs && g_unknownLogged.size() < 400 && g_unknownLogged.insert(key(said.owner, o.ref) ^ (1ull << 63)).second) {
+            ++g_dropLogs;
+            LOG_I(Sync, "objects: player {} moves its copy of our {:08X} ({}); {}", static_cast<int>(said.owner), o.ref,
+                  nameOf(o.base), there ? "ours follows" : "ours is gone here, so nothing is placed");
+        }
+        return there ? o.ref : 0;
+    }
     const auto k = key(o.owner, o.ref);
     if (const auto it = g_copyOf.find(k); it != g_copyOf.end()) {
         if (!it->second) {
@@ -658,16 +704,52 @@ Report sample(PlayerId we) {
         const auto id = it->first;
         auto& b = it->second;
         auto* actor = deadActor(b.ref.get());
-        if (!actor || actor->IsDisabled()) {
+        const bool reloading = b.reloaded && now - b.placedAt < std::chrono::seconds(4);
+        if (!actor || (actor->IsDisabled() && !reloading)) {
             it = g_bodies.erase(it);
             continue;
         }
         // Nobody has moved it for a while: no longer watched.
-        if (!b.ours && !b.restCheck && now - b.drivenAt > std::chrono::seconds(15)) {
+        if (!b.ours && !b.restCheck && !b.restWaiting && now - b.drivenAt > std::chrono::seconds(15)) {
             it = g_bodies.erase(it);
             continue;
         }
         ++it;
+        // Put somewhere by us and still without 3D two seconds later: the game didn't load it
+        // again by itself. Switched off and on, which loads it where its reference is.
+        if (!actor->Get3D() && !b.ours && b.placedAt != clock::time_point{} && !b.reloaded &&
+            now - b.placedAt > std::chrono::seconds(2) && g_place) {
+            b.reloaded = true;
+            b.placedAt = now;
+            scriptEnable(actor, false);
+            scriptEnable(actor, true);
+            g_bodyCalls += 2;
+            LOG_W(Sync, "objects: {} ({:08X}) has had no 3D for 2 s since we put it somewhere; switched off and on to load "
+                        "it again",
+                  bodyName(actor), id);
+            continue;
+        }
+        if (b.reloaded && actor->Get3D() && now - b.placedAt > std::chrono::seconds(4)) b.reloaded = false;
+        // Their "put down" that came while ours was being reloaded.
+        if (b.restWaiting) {
+            if (actor->Get3D() && now - b.placedAt > std::chrono::milliseconds(300)) {
+                b.restWaiting = false;
+                const RE::NiPoint3 want{b.restPos.x, b.restPos.y, b.restPos.z};
+                RE::NiPoint3 at;
+                if (bodyPoint(actor, at) && gapOf(want, at) > 0.3f * kUnitsPerMeter && g_place) putBody(actor, b, want, now);
+                b.restCheck = true;
+                b.restTries = 0;
+                b.restAt = now + std::chrono::milliseconds(900);
+                if (g_bodyLogs < 60) {
+                    ++g_bodyLogs;
+                    LOG_I(Sync, "objects: {} ({:08X}) has its 3D again; put where its mover put it down", bodyName(actor), id);
+                }
+            } else if (now > b.restWaitUntil) {
+                b.restWaiting = false;
+                LOG_W(Sync, "objects: {} ({:08X}) still has no 3D 8 s after its mover put it down; left as it is", bodyName(actor),
+                      id);
+            }
+        }
         RE::NiPoint3 p;
         if (!bodyPoint(actor, p)) continue;
         // Their word on where it came to rest, looked at once more: putting a ragdoll
@@ -677,10 +759,8 @@ Report sample(PlayerId we) {
             const float off = gapOf(want, p);
             if (off > kUnitsPerMeter && b.restTries < 2 && g_place) {
                 ++b.restTries;
-                b.restAt = now + std::chrono::milliseconds(600);
-                const auto loc = actor->GetPosition();
-                scriptSetPosition(actor, loc.x + want.x - p.x, loc.y + want.y - p.y, loc.z + want.z - p.z + 10.f);
-                ++g_bodyCalls;
+                b.restAt = now + std::chrono::milliseconds(900);
+                putBody(actor, b, want, now);
                 if (g_bodyLogs < 60) {
                     ++g_bodyLogs;
                     LOG_I(Sync, "objects: {} ({:08X}) lies {:.1f} m from where its mover put it down; put there again (try {})",
@@ -978,6 +1058,26 @@ void applyBody(const ObjectState& o, bool rest, PlayerId we, clock::time_point n
     const auto id = npcs::ourIdOf(o.ref, we == kHostPlayer);
     auto* form = id ? RE::TESForm::GetFormByID(id) : nullptr;
     auto* actor = deadActor(form ? form->As<RE::TESObjectREFR>() : nullptr);
+    // Ours of a body we have been moving and that is reloading its 3D right now: the word
+    // is kept (a "put down") or skipped (a move), not dropped (Dec 20 test: the put-down came
+    // while the guest's body had no 3D, was dropped, and the body never showed again).
+    if (actor && !actor->Get3D() && g_bodies.count(id)) {
+        auto& b = g_bodies[id];
+        b.drivenAt = now;
+        b.drivenBy = o.owner;
+        if (rest) {
+            b.restWaiting = true;
+            b.restWaitUntil = now + std::chrono::seconds(8);
+            b.restPos = o.pos;
+            b.restCheck = false;
+            if (g_bodyLogs < 60) {
+                ++g_bodyLogs;
+                LOG_I(Sync, "objects: player {} put down {} ({:08X}); ours has no 3D right now, put there when it has",
+                      static_cast<int>(o.owner), bodyName(actor), id);
+            }
+        }
+        return;
+    }
     if (!actor || actor->IsDisabled() || !actor->Get3D()) {
         if (g_bodyLogs < 60 && (rest || !g_bodies.count(id))) {
             ++g_bodyLogs;
@@ -1009,30 +1109,34 @@ void applyBody(const ObjectState& o, bool rest, PlayerId we, clock::time_point n
     const auto loc = actor->GetPosition();
     const RE::NiPoint3 want{o.pos.x, o.pos.y, o.pos.z};
     const float gap = gapOf(want, own);
+    b.restWaiting = false;
     if (rest) {
         if (b.glided) scriptStopTranslation(actor);
         b.glided = false;
         b.checkAt = {};
-        if (gap > 0.3f * kUnitsPerMeter) {
-            scriptSetPosition(actor, loc.x + want.x - own.x, loc.y + want.y - own.y, loc.z + want.z - own.z + 10.f);
-            ++g_bodyCalls;
-        }
+        if (gap > 0.3f * kUnitsPerMeter) putBody(actor, b, want, now);
         b.restCheck = true;
         b.restTries = 0;
-        b.restAt = now + std::chrono::milliseconds(600);
+        b.restAt = now + std::chrono::milliseconds(900);
         b.restPos = o.pos;
         return;
     }
     b.restCheck = false;
     const int mode = g_bodyMove.load();
     const bool place = mode == 2 || (mode == 0 && g_glideFails);
-    if (now - b.calledAt < std::chrono::milliseconds(place ? 90 : 45)) return;
-    b.calledAt = now;
-    ++g_bodyCalls;
+    // Put at its carrier's place at most three times a second, and only once it has shown
+    // up again after the last put (each put loads the body anew; ten a second left it with
+    // no 3D at all).
+    if (now - b.calledAt < std::chrono::milliseconds(place ? 330 : 45)) return;
     if (place) {
-        if (gap > 2.f) scriptSetPosition(actor, loc.x + want.x - own.x, loc.y + want.y - own.y, loc.z + want.z - own.z);
+        if (gap > 0.75f * kUnitsPerMeter) {
+            b.calledAt = now;
+            putBody(actor, b, want, now);
+        }
         return;
     }
+    b.calledAt = now;
+    ++g_bodyCalls;
     // Glide where it will be a moment from now, at the speed it really has (as for items).
     constexpr float kLead = 0.2f;
     const RE::NiPoint3 aim{want.x + o.vel.x * kLead, want.y + o.vel.y * kLead, want.z + o.vel.z * kLead};
@@ -1079,7 +1183,7 @@ void apply(const std::vector<ObjectState>& objects, bool rest, PlayerId we) {
             applyBody(o, rest, we, now);
             continue;
         }
-        const auto id = resolve(o, now);
+        const auto id = resolve(o, now, we);
         if (!id) {
             // The host's word about an object of the world our game hasn't loaded: kept for
             // when it loads here.

@@ -706,6 +706,23 @@ TEST_CASE("loose objects: moves, rest and gone reach everyone, owned by whoever 
     CHECK(aGot.moves[0].angle.y == doctest::Approx(6.2832f - 0.25f).epsilon(0.01));  // wrapped into 0..2pi
     CHECK(aGot.moves[0].vel.z == doctest::Approx(-300).epsilon(0.01));
     CHECK(aGot.moves[0].count == 50);  // a dropped pile keeps its size
+    CHECK(aGot.moves[0].itemOf == kNoPlayer);
+
+    // The host moves its copy of guest A's dropped item: it names A's item, so nobody
+    // takes it for a new item of the host's.
+    ObjectState theirs = can;
+    theirs.ref = 0xFF001343u;
+    theirs.itemOf = a.playerId();
+    aGot.moves.clear();
+    bGot.moves.clear();
+    host.sendObjects({theirs}, false);
+    pump();
+    REQUIRE(aGot.moves.size() == 1);
+    CHECK(aGot.moves[0].owner == kHostPlayer);
+    CHECK(aGot.moves[0].itemOf == a.playerId());
+    CHECK(aGot.moves[0].ref == 0xFF001343u);
+    REQUIRE(bGot.moves.size() == 1);
+    CHECK(bGot.moves[0].itemOf == a.playerId());
 
     // A guest's object: the host hears it, stamps the owner, and passes it on.
     can.owner = 3;  // whatever a guest claims
@@ -1427,13 +1444,13 @@ TEST_CASE("doors and fridges: what one player opens or closes reaches everyone e
 }
 
 TEST_CASE("triggers: a guest walking into a trigger box is told to the host only, as that guest") {
-    std::vector<TriggerEnter> hostHeard;
-    int otherGuestHeard = 0;
+    std::vector<TriggerEnter> hostHeard, aHeard, bHeard;
     auto hub = makeLoopbackHub();
     auto hostNet = makeLoopbackTransport(hub);
     SessionCallbacks hostCb, aCb, bCb;
     hostCb.onTrigger = [&](const TriggerEnter& t) { hostHeard.push_back(t); };
-    bCb.onTrigger = [&](const TriggerEnter&) { ++otherGuestHeard; };
+    aCb.onTrigger = [&](const TriggerEnter& t) { aHeard.push_back(t); };
+    bCb.onTrigger = [&](const TriggerEnter& t) { bHeard.push_back(t); };
     HostSession host(*hostNet, cfg("Host"), hostCb);
     REQUIRE(host.start(27015));
     auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub);
@@ -1458,7 +1475,16 @@ TEST_CASE("triggers: a guest walking into a trigger box is told to the host only
     pump();
     REQUIRE(hostHeard.size() == 1);
     CHECK((hostHeard[0] == TriggerEnter{a.playerId(), roachTrigger, 1}));
-    CHECK(otherGuestHeard == 0);      // only the host's game runs it
+    CHECK(bHeard.empty());            // a guest's walk-in goes to the host only
+
+    // What the host's game ran goes to every guest, the one who walked in included.
+    host.sendTriggerRan(roachTrigger, 1, a.playerId());
+    host.sendTriggerRan(0, 1, kHostPlayer);   // no trigger: not sent
+    pump();
+    REQUIRE(aHeard.size() == 1);
+    REQUIRE(bHeard.size() == 1);
+    CHECK((bHeard[0] == TriggerEnter{a.playerId(), roachTrigger, 1}));
+    CHECK(hostHeard.size() == 1);     // not back to the host
 
     const auto back = decode(encode(TriggerEnter{3, roachTrigger, 0}));
     REQUIRE(back.has_value());

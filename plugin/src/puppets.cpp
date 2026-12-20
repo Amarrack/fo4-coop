@@ -539,6 +539,8 @@ void Puppets::playEvent(NetId avatar, const std::string& name) {
 // a gait state, which the game sets when its own AI moves the NPC. A stand-in is moved
 // by us, so we set it. Which names and numbers the game uses is recorded from real NPCs
 // (anim_spy); until that is read, these are the INI's best guesses.
+constexpr int kGaitRetries = 8;  // about 1.3 s of tries
+
 void Puppets::applyGait(RE::Actor* actor, Puppet& p, NetId id, int gait) {
     std::vector<anim_drive::Local> locals;
     if (gait > 0)
@@ -570,11 +572,27 @@ void Puppets::applyGait(RE::Actor* actor, Puppet& p, NetId id, int gait) {
         const bool ok = actor->NotifyAnimationGraphImpl(animMoveStart_);
         tried += std::format("{} {}, ", animMoveStart_.c_str(), ok ? "taken" : "not taken");
     }
-    if (p.gaitLogs < 60) {
+    // None of the gait's events was taken (Dec 20 test: the stand-in slid along without
+    // its run animation): the graph was busy, most often in a draw, put-away or weapon
+    // change. Tried again a few times instead of being given up until the next change.
+    const bool retry = now != 0 && now != before && !anyTaken && p.gaitRetry < kGaitRetries;
+    if (retry) {
+        ++p.gaitRetry;
+        p.gaitRetryWait = kTickRate / 6;
+    } else {
+        p.gaitRetry = 0;
+    }
+    if (p.gaitLogs < 60 || (retry && p.gaitRetry == kGaitRetries)) {
         ++p.gaitLogs;
         static const char* const kNames[] = {"standing", "walk", "jog", "run", "sprint"};
         LOG_D(Anim, "gait of avatar {}'s stand-in: {} -> {}; events: {}; {}", id, kNames[std::clamp(p.gait, 0, 4)],
               kNames[std::clamp(gait, 0, 4)], tried.empty() ? "none sent" : tried, anim_spy::actorState(actor));
+        if (retry) LOG_D(Anim, "gait of avatar {}'s stand-in: no event taken; trying again (try {} of {})", id, p.gaitRetry,
+                         kGaitRetries);
+    }
+    if (retry) {
+        // Keep the old gait so the next tick tries again, but the graph values follow now.
+        return;
     }
     p.gait = gait;
 }
@@ -1278,6 +1296,8 @@ void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
             if (gaitNow != p.gaitWant) {
                 p.gaitWant = gaitNow;
                 p.gaitTicks = 0;
+                p.gaitRetry = 0;
+                p.gaitRetryWait = 0;
             } else if (p.gaitTicks < 1000) {
                 ++p.gaitTicks;
             }
@@ -1298,8 +1318,25 @@ void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
                 }
             }
             if (p.sprintHold > 0) --p.sprintHold;
+            if (p.gaitRetryWait > 0) --p.gaitRetryWait;
+            // A draw or put-away swaps the stand-in's whole animation set (fists, pistol,
+            // rifle, nothing), and the new set starts from its own default gait: the Dec 20
+            // test showed a running player whose stand-in didn't play the run. Once the
+            // swap has played out, the current gait is given again.
+            const int drawnNow = actor->GetWeaponMagicDrawn() ? 1 : 0;
+            if (p.drawnSeen >= 0 && drawnNow != p.drawnSeen) p.gaitResendIn = kTickRate / 2;
+            p.drawnSeen = drawnNow;
+            if (p.gaitResendIn > 0 && --p.gaitResendIn == 0 && p.gait > 0 && p.gait == p.gaitWant) {
+                if (p.gaitLogs < 60) {
+                    ++p.gaitLogs;
+                    LOG_D(Anim, "gait of avatar {}'s stand-in given again after its weapon was {}", s.id,
+                          drawnNow ? "drawn" : "put away");
+                }
+                p.gait = 0;  // from standing, so the gait's events are sent
+                p.gaitRetry = 0;
+            }
             if (actor->Get3D() && p.gaitTicks >= 3) {
-                if (p.gaitWant != p.gait) applyGait(actor, p, s.id, p.gaitWant);
+                if (p.gaitWant != p.gait && p.gaitRetryWait == 0) applyGait(actor, p, s.id, p.gaitWant);
                 const int wantSprint = p.gaitWant == 4 ? 1 : 0;
                 if (p.sprintOn < 0 && !wantSprint) p.sprintOn = 0;
                 else if (actionReplay_ && p.sprintHold == 0 && wantSprint != p.sprintOn)
@@ -1347,6 +1384,21 @@ void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
     if (static_cast<int>(wantDrawn) != p.weaponWant) {
         p.weaponWant = wantDrawn;
         p.weaponTries = 0;
+    }
+    // A weapon put on while the stand-in has its weapon out: the hand can keep the old
+    // animation set and show no gun (Dec 20 test: "running without a gun"). Once the gear
+    // calls are done, the weapon is put away here and the lines below draw it again, the
+    // way a player's own weapon swap plays.
+    if (p.redrawWeapon && !p.jobRunning && p.jobs.empty() && p.weaponCooldown == 0 && p.weaponHold == 0 && actor->Get3D()) {
+        p.redrawWeapon = false;
+        if (wantDrawn && actor->GetWeaponMagicDrawn()) {
+            const bool ok = actions::perform(actor, actions::Id::Sheath);
+            LOG_I(Anim, "avatar {}'s stand-in got a new weapon while drawn: put away to draw it again ({}); {}", s.id,
+                  ok ? "accepted" : "REFUSED", anim_spy::actorState(actor));
+            p.weaponTries = 0;
+            p.weaponCooldown = ok ? kTickRate / 2 : 0;
+            return;
+        }
     }
     if (wantDrawn != actor->GetWeaponMagicDrawn() && p.weaponCooldown == 0 && p.weaponHold == 0 && p.weaponTries < 6 &&
         actor->Get3D()) {
@@ -1586,6 +1638,7 @@ void Puppets::applyGear(Puppet& p, RE::Actor* actor, const Equipment& gear) {
         }
         ++added;
         checked.push_back(item);
+        if (!armor) p.redrawWeapon = true;  // done after the gear calls, if it is out then
         const auto form = item.form;
         const bool withMods = syncMods_ && !armor && !item.mods.empty();
         // A weapon's mods (receiver, barrel ...) are attached by script, one call each,

@@ -168,6 +168,8 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (door->player != id_ && cb_.onOpenState) cb_.onOpenState(*door);
     } else if (auto* broke = std::get_if<Destruction>(&*msg)) {
         if (broke->player != id_ && cb_.onDestruction) cb_.onDestruction(*broke);
+    } else if (auto* trig = std::get_if<TriggerEnter>(&*msg)) {
+        if (trig->trigger && trig->slot <= 1 && cb_.onTrigger) cb_.onTrigger(*trig);
     } else if (auto* box = std::get_if<ContainerChange>(&*msg)) {
         if (box->player != id_ && cb_.onContainer) cb_.onContainer(*box);
     } else if (auto* o = std::get_if<OwnershipChange>(&*msg)) {

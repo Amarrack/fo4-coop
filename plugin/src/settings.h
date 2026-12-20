@@ -55,6 +55,7 @@ struct Settings {
     std::vector<std::string> menusRunList = {"PauseMenu", "ContainerMenu", "BarterMenu",
                                              "ExamineMenu", "CookingMenu", "BookMenu", "LevelUpMenu",
                                              "MessageBoxMenu", "FavoritesMenu", "TerminalMenu"};
+    bool                     menusRunShowWorld = true;  // Esc menu: its "hide the 3D world" switch is turned off
     bool                     menusRunPipboy = false;  // experimental: the Pip-Boy too (Dec 20 test: empty screen, stuck)
     bool                     menusRunBlur = false;  // 1 = keep the blurred backdrop (a still picture: the world looks paused)
     // One-off animations: the events our player's graph accepts are replayed on the
@@ -172,6 +173,8 @@ struct Settings {
     bool                     playerDamage = true;       // we take the damage the host worked out for us
     bool                     standinTeammate = true;    // stand-ins count as the players' teammates (allies leave them alone)
     bool                     friendlyFire = false;      // a player's own attacks hurt other players
+    bool                     partyHitsGuard = true;     // friendly_fire 0: health damage between players is given back (party_hits.h)
+    bool                     partyShotsPass = true;     // friendly_fire 0: a party bullet that would land on a party member lands on nothing
     bool                     playerEssential = true;    // in a session our character goes down and gets up instead of dying
     // Dying in co-op (party_life.h).
     bool                     downed = true;             // at no health a player goes down and waits for a stimpak
@@ -208,7 +211,8 @@ struct Settings {
     // Intro skip (see intro_skip.h): new games go from character creation to Sanctuary.
     bool          skipIntro = true;
     bool          introSkipSpecial = true;  // S.P.E.C.I.A.L. menu after the mirror
-    std::string   introSkipCommands = "setstage MQ101SanctuaryHills 1000 | setstage MQ101Vault111 1000 | setstage MQ101PlayerComments 1000 | stopquest MQ101KelloggSequence | stopquest MQ101Radio | stopquest MQ101TVStation | setstage MQ101 1000 | set GameYear to 2287 | player.additem 0001EED7 1 | player.equipitem 0001EED7 | player.additem 00021B3B 1 | player.equipitem 00021B3B | startquest MQ102 | wait 1 | coc SanctuaryExt";
+    bool          introSkipRadio = true;    // turn the radios on in a skipped game (MQ102 stage 15)
+    std::string   introSkipCommands = "setstage MQ101SanctuaryHills 1000 | setstage MQ101Vault111 1000 | setstage MQ101PlayerComments 1000 | stopquest MQ101KelloggSequence | stopquest MQ101Radio | stopquest MQ101TVStation | setstage MQ101 1000 | set GameYear to 2287 | player.additem 0001EED7 1 | player.equipitem 0001EED7 | player.additem 00021B3B 1 | player.equipitem 00021B3B | setstage MQ102 10 | setstage MQ102 15 | wait 1 | coc SanctuaryExt";
 
     // Diagnostics (see diag.h). Levels: trace, debug, info, warn, error, off.
     std::string   logLevel = "debug";   // every category

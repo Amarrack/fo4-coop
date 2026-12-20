@@ -78,7 +78,12 @@ void readInto(Settings& s, const std::string& path) {
             if (key == "menus_run") s.menusRun = toBool(val);
             else if (key == "menus_run_list") s.menusRunList = splitList(val);
             else if (key == "menus_run_backdrop") s.menusRunBlur = toBool(val);
+            else if (key == "menus_run_show_world") s.menusRunShowWorld = toBool(val);
             else if (key == "menus_run_pipboy") s.menusRunPipboy = toBool(val);
+            continue;
+        }
+        if (key == "intro_skip_radio") {
+            s.introSkipRadio = toBool(val);
             continue;
         }
         // Kept out of the chain below: MSVC refuses an else-if chain nested deeper than this.
@@ -198,6 +203,8 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "standin_vulnerable") s.standinVulnerable = toBool(val);
         else if (key == "standin_teammate") s.standinTeammate = toBool(val);
         else if (key == "friendly_fire") s.friendlyFire = toBool(val);
+        else if (key == "party_hits_guard") s.partyHitsGuard = toBool(val);
+        else if (key == "party_shots_pass") s.partyShotsPass = toBool(val);
         else if (key == "player_essential") s.playerEssential = toBool(val);
         else if (key == "downed") s.downed = toBool(val);
         else if (key == "revive_key") s.reviveKey = static_cast<int>(std::stoul(val, nullptr, 16));
