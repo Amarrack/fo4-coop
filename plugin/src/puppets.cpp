@@ -939,6 +939,7 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
         seen.insert(s.id);
         auto& p = puppets_[s.id];
         p.name = view.name;
+        p.owner = view.owner;
         // Coordinates only mean something inside one area (a cellar has its own): a player
         // who is somewhere else has no stand-in here, and gets a new one when we are in
         // the same area again (third Steam test: in and out of the Sanctuary cellar).
@@ -1993,7 +1994,18 @@ std::vector<Puppets::StandIn> Puppets::standIns() {
         if (p.pending || !p.haveFrameTarget) continue;
         auto ref = p.handle.get();
         auto* actor = ref ? ref->As<RE::Actor>() : nullptr;
-        if (actor && !actor->IsDisabled() && actor->Get3D()) out.push_back({id, actor, p.frameTarget});
+        if (actor && !actor->IsDisabled() && actor->Get3D()) out.push_back({id, actor, p.frameTarget, p.owner});
+    }
+    return out;
+}
+
+std::vector<std::pair<PlayerId, RE::Actor*>> Puppets::bodies() {
+    std::vector<std::pair<PlayerId, RE::Actor*>> out;
+    for (auto& [id, p] : puppets_) {
+        if (p.pending || p.away || p.owner == kNoPlayer) continue;
+        auto ref = p.handle.get();
+        auto* actor = ref ? ref->As<RE::Actor>() : nullptr;
+        if (actor && !actor->IsDisabled() && actor->Get3D()) out.emplace_back(p.owner, actor);
     }
     return out;
 }
