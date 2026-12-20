@@ -165,6 +165,33 @@ namespace WastelandParty.Launcher
             }
         }
 
+        /// <summary>SHA-256 of the installed WastelandParty.dll, or null.</summary>
+        public string ModDllHash
+        {
+            get
+            {
+                string dll = Path.Combine(PluginsDir, "WastelandParty.dll");
+                try
+                {
+                    if (!File.Exists(dll)) return null;
+                    using (var f = File.OpenRead(dll))
+                    using (var sha = System.Security.Cryptography.SHA256.Create())
+                        return BitConverter.ToString(sha.ComputeHash(f));
+                }
+                catch { return null; }
+            }
+        }
+
+        /// <summary>Whether WastelandParty.version has the build's commit time (line 2).</summary>
+        public bool ModBuiltKnown
+        {
+            get
+            {
+                var l = VersionLines;
+                return l.Length > 1 && Payload.TryParseTime(l[1], out DateTime _);
+            }
+        }
+
         public void WriteModVersion(string version, DateTime? built)
         {
             File.WriteAllText(ModVersionFile, (version ?? "") + (built.HasValue ? "\r\n" + built.Value.ToString("yyyy-MM-ddTHH:mm:ssZ") : ""));
