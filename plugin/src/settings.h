@@ -105,6 +105,11 @@ struct Settings {
     bool                     objectCopies = true;       // an item someone dropped is placed here too
     bool                     objectHostWorld = true;    // loose objects lie where they lie in the host's world
     bool                     objectPickups = true;      // an item taken from the world is gone for everyone
+    // A body someone picks up and carries (holding the grab key) moves on every screen.
+    bool                     bodyCarry = true;
+    // How a guest's or host's copy of a carried body is moved: auto (glide, and put it at
+    // each report instead if gliding turns out not to move bodies) | glide | place.
+    std::string              bodyMove = "auto";
     // The network: see the INI.
     int                      snapshotRepeat = 1;     // earlier updates of an actor carried again in each packet (0..3)
     int                      eventRepeat = 2;        // unreliable copies of each action sent at once (0..3)

@@ -406,6 +406,9 @@ struct Mirror {
 };
 std::unordered_map<NetId, Mirror> g_mirrors;
 clock::time_point g_guestSummaryAt{};
+// Guest: which of our references shows which of the host's actors, kept after the host
+// stops sending one (a body stays, and can be picked up and carried later: objects.h).
+std::unordered_map<std::uint32_t, std::uint32_t> g_ourIdOfHost, g_hostIdOfOurs;
 
 clock::time_point g_ownAttackAt{};  // when our own character was last seen attacking
 
@@ -719,6 +722,8 @@ void apply(const std::vector<View>& views) {
             m.haveTarget = false;
             continue;
         }
+        if (g_ourIdOfHost.size() < 20000 && g_ourIdOfHost.try_emplace(m.refForm, m.localRef).second)
+            g_hostIdOfOurs[m.localRef] = m.refForm;
         const char* why = nullptr;
         auto* actor = loadedActor(m.localRef, &why);
         if (!actor) {
@@ -839,7 +844,10 @@ void apply(const std::vector<View>& views) {
         if (g_bodies && m.hostDead && m.haveTarget && m.localRef) {
             auto* form = RE::TESForm::GetFormByID(m.localRef);
             auto* body = form ? form->As<RE::Actor>() : nullptr;
-            if (body && isDead(body) && body->Get3D()) {
+            if (body && isDead(body) && body->Get3D() && objects::bodyInUse(m.localRef)) {
+                LOG_I(Sync, "npc {:08X} ({}): its body is being carried (or was just now); left to the carrier", m.refForm,
+                      m.name);
+            } else if (body && isDead(body) && body->Get3D()) {
                 const float off = distance(m.target.pos, body->GetPosition()) / kUnitsPerMeter;
                 const bool move = off > 1.f && off < 60.f;
                 const bool sent = move && scriptSetPosition(body, m.target.pos.x, m.target.pos.y, m.target.pos.z + 20.f);
@@ -975,6 +983,8 @@ void clear() {
         if (m.placed) removeCopy(m.placed, "session over");
     }
     g_mirrors.clear();
+    g_ourIdOfHost.clear();
+    g_hostIdOfOurs.clear();
     for (const auto& [id, base] : g_hidden) {
         auto* form = RE::TESForm::GetFormByID(id);
         if (auto* actor = form ? form->As<RE::Actor>() : nullptr) {
@@ -988,6 +998,18 @@ void clear() {
     g_localSeen.clear();
     if (changed) saveLeftOvers();
     publishDebug({});
+}
+
+std::uint32_t hostIdOf(std::uint32_t ours, bool weHost) {
+    if (weHost) return ours;
+    if (const auto it = g_hostIdOfOurs.find(ours); it != g_hostIdOfOurs.end()) return it->second;
+    return ours < 0xFF000000u ? ours : 0;
+}
+
+std::uint32_t ourIdOf(std::uint32_t hosts, bool weHost) {
+    if (weHost) return hosts;
+    if (const auto it = g_ourIdOfHost.find(hosts); it != g_ourIdOfHost.end()) return it->second;
+    return hosts < 0xFF000000u ? hosts : 0;
 }
 
 std::vector<std::string> debugLines() {
