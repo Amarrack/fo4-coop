@@ -77,7 +77,7 @@ void readInto(Settings& s, const std::string& path) {
         if (key.starts_with("menus_run")) {
             if (key == "menus_run") s.menusRun = toBool(val);
             else if (key == "menus_run_list") s.menusRunList = splitList(val);
-            else if (key == "menus_run_blur") s.menusRunBlur = toBool(val);
+            else if (key == "menus_run_backdrop") s.menusRunBlur = toBool(val);
             else if (key == "menus_run_pipboy") s.menusRunPipboy = toBool(val);
             continue;
         }

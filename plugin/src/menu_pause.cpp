@@ -2,6 +2,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -23,6 +24,9 @@ struct Slot {
     std::string name;
     Create*     original = nullptr;
     bool        reported = false;  // the "menus:" line was written in this session
+    bool        open = false;      // on the stack at the last frame we saw
+    std::chrono::steady_clock::time_point openedAt{};
+    std::uint32_t framesOpen = 0;  // our frames that ran while it was open: the world went on
 };
 
 std::array<Slot, kSlots> g_slots;
@@ -142,8 +146,26 @@ void onFrame() {
     // Menus the game keeps alive between openings: set them while they are off the stack.
     RE::BSAutoReadLock lock{ RE::UI::GetMenuMapRWLock() };
     for (std::size_t i = 0; i < g_used; ++i) {
-        RE::IMenu* menu = aliveMenu(ui, g_slots[i].name);
-        if (!menu || menu->OnStack()) continue;
+        auto& slot = g_slots[i];
+        RE::IMenu* menu = aliveMenu(ui, slot.name);
+        const bool onStack = menu && menu->OnStack();
+        // Proof for the log: this runs on frames of play only, so frames counted while the
+        // menu is open mean the world went on behind it.
+        if (onStack && !slot.open) {
+            slot.open = true;
+            slot.openedAt = std::chrono::steady_clock::now();
+            slot.framesOpen = 0;
+        } else if (onStack) {
+            ++slot.framesOpen;
+        } else if (slot.open) {
+            slot.open = false;
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
+                                                                                   slot.openedAt).count();
+            if (running)
+                LOG_I(Core, "menus: {} was open {:.1f} s; the world ran {} frames behind it", slot.name, ms / 1000.0,
+                      slot.framesOpen);
+        }
+        if (!menu || onStack) continue;
         auto kept = g_kept.find(menu);
         if (running) {
             if (kept == g_kept.end() && (menu->menuFlags.underlying() & bitsToClear())) {

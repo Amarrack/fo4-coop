@@ -11,7 +11,7 @@
 // changed while the menu is not on the stack. This module therefore swaps the creation
 // function of each listed menu in the UI's menu table for one that calls the game's own
 // and, in a session, takes the pause flags off the new menu before the UI pushes it:
-// "pauses game", the frozen backdrop ("freeze frame") and, with menus_run_blur = 0, the
+// "pauses game", the frozen backdrop ("freeze frame") and, with menus_run_backdrop = 0, the
 // blurred backdrop. A menu the game keeps alive between openings is set the same way on
 // the first frame it is off the stack, and put back when the session ends.
 //
