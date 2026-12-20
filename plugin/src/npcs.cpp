@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -50,6 +51,14 @@ std::atomic<bool> g_suppress{true};      // npc_suppress_local: a guest hides th
 std::atomic<bool> g_restrain{false};     // npc_restrain: a guest's copies are also restrained by script
 std::atomic<bool> g_cleanup{true};       // npc_cleanup: undo after a load what a save kept from a session
 std::atomic<bool> g_bodies{true};        // npc_bodies: a guest's bodies are moved to where the host's lie
+std::atomic<bool> g_companionTalk{false};  // guest_companion_talk: guests may talk to the host's companions
+std::atomic<bool> g_gaitFix{true};         // npc_gait_fix: a refused move event is retried after MoveStart
+
+// The host's companions (game thread): actors in one of these factions, or these references.
+std::vector<std::string>   g_companionFactionNames;
+std::vector<std::uint32_t> g_companionRefs;
+std::vector<const RE::TESFaction*> g_companionFactions;
+bool                       g_companionFactionsLooked = false;
 
 std::mutex       g_hitMtx;
 std::vector<Hit> g_hits;  // under g_hitMtx
@@ -132,6 +141,8 @@ struct Sent {
     std::uint32_t     base = 0;
     bool              deadLogged = false;
     clock::time_point deadSince{};   // first seen dead after its animation stopped
+    bool              companion = false;
+    clock::time_point companionAt{};  // when that was last looked at
 };
 std::unordered_map<std::uint32_t, Sent> g_sent;  // by reference id
 clock::time_point g_hostSummaryAt{};
@@ -150,6 +161,35 @@ void sampleGraph(RE::Actor* actor, const std::vector<anim_drive::Var>& vars, Act
         }
         s.anim[i] = v;
     }
+}
+
+// One of the host's companions: Dogmeat or a follower, now or before (INI companion_factions,
+// companion_refs). Guests can't talk to it or command it.
+bool isCompanion(RE::Actor* actor, std::uint32_t refForm) {
+    if (std::find(g_companionRefs.begin(), g_companionRefs.end(), refForm) != g_companionRefs.end()) return true;
+    if (!g_companionFactionsLooked) {
+        g_companionFactionsLooked = true;
+        std::string found, missing;
+        for (const auto& name : g_companionFactionNames) {
+            if (auto* f = RE::TESForm::GetFormByEditorID<RE::TESFaction>(RE::BSFixedString(name.c_str()))) {
+                g_companionFactions.push_back(f);
+                found += std::format(" {} ({:08X})", name, f->GetFormID());
+            } else {
+                missing += " " + name;
+            }
+        }
+        LOG_I(Sync, "npcs: the host's companions are the references{} and members of:{}{}",
+              [] {
+                  std::string r;
+                  for (const auto id : g_companionRefs) r += std::format(" {:08X}", id);
+                  return r.empty() ? std::string(" (none)") : r;
+              }(),
+              found.empty() ? std::string(" (no faction found)") : found,
+              missing.empty() ? std::string() : std::format("; NOT found by editor id:{}", missing));
+    }
+    for (const auto* f : g_companionFactions)
+        if (actor->IsInFaction(f)) return true;
+    return false;
 }
 
 }  // namespace
@@ -172,6 +212,14 @@ void configure(const Settings& s) {
     g_restrain = s.npcRestrain;
     g_cleanup = s.npcCleanup;
     g_bodies = s.npcBodies;
+    g_companionTalk = s.companionTalk;
+    g_gaitFix = s.npcGaitFix;
+    main_thread::post([names = s.companionFactions, refs = s.companionRefs] {
+        g_companionFactionNames = names;
+        g_companionRefs = refs;
+        g_companionFactions.clear();
+        g_companionFactionsLooked = false;
+    });
     g_stateEvery = (std::max)(1, s.standinStateEvery);
     {
         std::vector<anim_drive::Var> vars;
@@ -305,6 +353,17 @@ std::vector<Sample> sampleHost(Tick tick) {
         if (isDead(actor)) s.flags |= ActorFlags::kDead;
         if ((s.flags & ActorFlags::kDead) && xp::partyKill(c.id)) s.flags |= ActorFlags::kPartyKill;
         if (isDown(actor)) s.flags |= ActorFlags::kDowned;
+        // Who follows whom changes rarely: looked at again every two seconds.
+        if (isNew || now - sent.companionAt > std::chrono::seconds(2)) {
+            const bool was = sent.companion;
+            sent.companion = isCompanion(actor, c.id);
+            sent.companionAt = now;
+            if (sent.companion != was || (isNew && sent.companion))
+                LOG_I(Sync, "npcs: {:08X} ({}) is {} one of our companions{}", c.id, sent.name,
+                      sent.companion ? "now" : "no longer",
+                      sent.companion ? "; guests can't talk to it (guest_companion_talk = 0)" : "");
+        }
+        if (sent.companion) s.flags |= ActorFlags::kCompanion;
         s.health = (s.flags & ActorFlags::kDead) ? 0.f : healthOf(actor);
         if (g_anim) sampleGraph(actor, vars, s);
         if ((s.flags & ActorFlags::kDead) && !sent.deadLogged) {
@@ -417,6 +476,8 @@ struct Mirror {
     clock::time_point enableAt{};
     int               weaponTicks = 0, weaponTries = 0;
     int               events = 0, eventsTaken = 0, eventLogs = 0;
+    int               gaitFixes = 0, gaitFixLogs = 0;  // refused move events taken after all (npc_gait_fix)
+    clock::time_point resetAt{};                       // last returnToDefault sent for that
     float             firstGap = 0.f;        // how far our copy was when we first took it over, meters
     float             worstGap = 0.f;        // worst distance found before a placement since the last state line
     clock::time_point stateAt{};
@@ -508,6 +569,9 @@ void letGo(Mirror& m) {
 // the actors only our own game created, which we hid for the session.
 // Both by reference id, with the record the actor was made from.
 std::unordered_map<std::uint32_t, std::uint32_t> g_placed, g_hidden;
+// The host's companions in our game: nobody here can talk to them or command them while the
+// session lasts (BlockActivation), by reference id, with the record.
+std::unordered_map<std::uint32_t, std::uint32_t> g_talkBlocked;
 std::unordered_map<std::uint32_t, clock::time_point> g_localSeen;
 clock::time_point g_suppressAt{};
 
@@ -515,9 +579,13 @@ clock::time_point g_suppressAt{};
 // and the actors we hid. Both lists are written to a small file as they change, and after
 // a later load the ones that turn up again are undone (npc_cleanup).
 struct LeftOver {
-    bool          placed = false;
+    enum class Kind { Placed, Hidden, Talk };
+    Kind          kind = Kind::Hidden;
     std::uint32_t ref = 0, base = 0;
 };
+const char* kindName(LeftOver::Kind k) {
+    return k == LeftOver::Kind::Placed ? "placed" : k == LeftOver::Kind::Talk ? "talk" : "hidden";
+}
 std::vector<LeftOver> g_old;           // from the file; not met in a loaded game yet
 std::atomic<int>      g_checkOldIn{0}; // frames until the file is looked at (set after a load)
 
@@ -526,14 +594,15 @@ std::filesystem::path leftOverFile() { return diag::logFolder() / "session-actor
 void saveLeftOvers() {
     std::error_code ec;
     const auto path = leftOverFile();
-    if (g_placed.empty() && g_hidden.empty() && g_old.empty()) {
+    if (g_placed.empty() && g_hidden.empty() && g_talkBlocked.empty() && g_old.empty()) {
         std::filesystem::remove(path, ec);
         return;
     }
     std::ofstream out(path, std::ios::trunc);
     for (const auto& [ref, base] : g_placed) out << std::format("placed {:08X} {:08X}\n", ref, base);
     for (const auto& [ref, base] : g_hidden) out << std::format("hidden {:08X} {:08X}\n", ref, base);
-    for (const auto& o : g_old) out << std::format("{} {:08X} {:08X}\n", o.placed ? "placed" : "hidden", o.ref, o.base);
+    for (const auto& [ref, base] : g_talkBlocked) out << std::format("talk {:08X} {:08X}\n", ref, base);
+    for (const auto& o : g_old) out << std::format("{} {:08X} {:08X}\n", kindName(o.kind), o.ref, o.base);
 }
 
 void checkLeftOvers() {
@@ -547,7 +616,11 @@ void checkLeftOvers() {
         std::ifstream in(leftOverFile());
         std::string kind;
         std::uint32_t ref = 0, base = 0;
-        while (in >> kind >> std::hex >> ref >> base) list.push_back({kind == "placed", ref, base});
+        while (in >> kind >> std::hex >> ref >> base)
+            list.push_back({kind == "placed" ? LeftOver::Kind::Placed
+                            : kind == "talk" ? LeftOver::Kind::Talk
+                                             : LeftOver::Kind::Hidden,
+                            ref, base});
     }
     if (list.empty()) return;
     if (!g_cleanup) {
@@ -558,7 +631,7 @@ void checkLeftOvers() {
     g_old.clear();
     int undone = 0;
     for (const auto& o : list) {
-        if (g_placed.count(o.ref) || g_hidden.count(o.ref)) continue;  // this session's own
+        if (g_placed.count(o.ref) || g_hidden.count(o.ref) || g_talkBlocked.count(o.ref)) continue;  // this session's own
         auto* form = RE::TESForm::GetFormByID(o.ref);
         auto* actor = form ? form->As<RE::Actor>() : nullptr;
         // The id must still stand for the same kind of actor: another save can hold
@@ -567,7 +640,13 @@ void checkLeftOvers() {
             if (g_old.size() < 300) g_old.push_back(o);
             continue;
         }
-        if (o.placed) {
+        if (o.kind == LeftOver::Kind::Talk) {
+            scriptBlockTalk(actor, false);
+            ++undone;
+            LOG_I(Sync, "npcs: {:08X} ({}) can be talked to again: an earlier session blocked it as the host's companion, "
+                        "and the save kept that",
+                  o.ref, nameOf(actor));
+        } else if (o.kind == LeftOver::Kind::Placed) {
             if (!isDead(actor)) {
                 scriptEnable(actor, false);
                 scriptDelete(actor);
@@ -619,6 +698,37 @@ void onPlaced(NetId id, std::uint32_t ref) {
     g_placed[ref] = m.baseForm;
     saveLeftOvers();
     LOG_I(Sync, "npc {:08X} (net id {}): our copy is {:08X}, placed from record {:08X}", m.refForm, id, ref, m.baseForm);
+}
+
+// The host's companion (Dogmeat, a follower) can't be talked to or commanded on a guest's
+// PC: its dialogue and orders belong to the host's game. Once blocked, it stays so until the
+// session ends, also while the host is away from it.
+void holdTalk(RE::Actor* actor, std::uint32_t ref, const std::string& name, bool companion) {
+    if (!companion || g_companionTalk || g_talkBlocked.count(ref)) return;
+    const bool sent = scriptBlockTalk(actor, true);
+    if (!sent) {
+        static int refusedLogs = 0;
+        if (refusedLogs++ < 10)
+            LOG_W(Sync, "npc {:08X} ({}): the host's companion; blocking talk to it was REFUSED", ref, name);
+        return;
+    }
+    g_talkBlocked[ref] = placeableBase(actor);
+    saveLeftOvers();
+    LOG_I(Sync, "npc {:08X} ({}): the host's companion; nobody here can talk to it or command it for the session", ref,
+          name);
+}
+
+// Events that start, stop or change a walk: MoveStart, MoveStop, ToWalkForward,
+// ToTrotFastForward, ToRunForward ... (creatures' gaits; people's too).
+bool isMoveEvent(const std::string& name) {
+    const char* n = name.c_str();
+    if (_stricmp(n, "MoveStart") == 0 || _stricmp(n, "MoveStop") == 0) return true;
+    if (name.size() < 4 || _strnicmp(n, "To", 2) != 0) return false;
+    for (const char* dir : {"Forward", "Backward", "Left", "Right"}) {
+        const std::size_t len = std::strlen(dir);
+        if (name.size() > len && _stricmp(n + name.size() - len, dir) == 0) return true;
+    }
+    return false;
 }
 
 // First sight of one of the host's actors: which of our references is it?
@@ -790,6 +900,7 @@ void apply(const std::vector<View>& views) {
             m.met = true;
             m.missingWhy = nullptr;
         }
+        holdTalk(actor, m.localRef, m.name, (s.flags & ActorFlags::kCompanion) != 0);
         m.worstGap = (std::max)(m.worstGap, gap);
         m.target = s;
         m.targetAt = now;
@@ -916,8 +1027,9 @@ void apply(const std::vector<View>& views) {
         if (!g_mirrors.empty()) {
             lines.push_back(std::format("npcs (guest): the host sends {} actors; {} follow the host here, {} are not "
                                         "loaded in our game, {} are dead on the host; {} copies placed by us, {} of "
-                                        "our own game's actors hidden",
-                                        g_mirrors.size(), shown, missing, dead, g_placed.size(), g_hidden.size()));
+                                        "our own game's actors hidden; {} companions of the host closed to talk",
+                                        g_mirrors.size(), shown, missing, dead, g_placed.size(), g_hidden.size(),
+                                        g_talkBlocked.size()));
             LOG_D(Sync, "{}", lines.back());
         }
         publishDebug(std::move(lines));
@@ -950,9 +1062,43 @@ void playEvent(NetId id, const std::string& name) {
     auto* actor = m.localRef ? loadedActor(m.localRef) : nullptr;
     if (!actor || isDead(actor)) return;
     bool taken = false;
+    const char* fixedBy = nullptr;
     {
         anim_spy::Origin origin("the host's npc event");
-        taken = actor->NotifyAnimationGraphImpl(RE::BSFixedString(name.c_str()));
+        const RE::BSFixedString event(name.c_str());
+        taken = actor->NotifyAnimationGraphImpl(event);
+        // Our copy's graph is in another state than the host's (it missed a MoveStart while
+        // it was not ours yet, or sat in an idle the host's had left), so it refuses the
+        // host's next gait change and plays the wrong walk, or none (Dogmeat, Dec 20 test:
+        // 40% of the host's ToTrotForward / ToRunForward / MoveStop refused). A move event
+        // is tried again after a MoveStart, and then once more after a reset to the default
+        // state (at most every 2 s).
+        if (!taken && g_gaitFix && isMoveEvent(name)) {
+            const bool stop = _stricmp(name.c_str(), "MoveStop") == 0;
+            if (!stop && actor->NotifyAnimationGraphImpl(RE::BSFixedString("MoveStart"))) {
+                taken = actor->NotifyAnimationGraphImpl(event);
+                if (taken) fixedBy = "MoveStart first";
+            }
+            const auto now = clock::now();
+            if (!taken && now - m.resetAt > std::chrono::seconds(2)) {
+                m.resetAt = now;
+                actor->NotifyAnimationGraphImpl(RE::BSFixedString("returnToDefault"));
+                if (stop) {
+                    taken = true;  // the default state is standing still
+                    fixedBy = "returnToDefault";
+                } else {
+                    actor->NotifyAnimationGraphImpl(RE::BSFixedString("MoveStart"));
+                    taken = actor->NotifyAnimationGraphImpl(event);
+                    if (taken) fixedBy = "returnToDefault and MoveStart first";
+                }
+            }
+        }
+    }
+    if (fixedBy) {
+        ++m.gaitFixes;
+        if (m.gaitFixLogs++ < 20)
+            LOG_D(Sync, "npc {:08X} ({}): the host's '{}' was refused by our copy; taken after {} ({} such so far)",
+                  m.refForm, m.name, name, fixedBy, m.gaitFixes);
     }
     if (taken) ++m.eventsTaken;
     if (m.eventLogs < 40) {
@@ -1033,7 +1179,15 @@ void clear() {
             LOG_I(Sync, "npcs: {:08X} is shown again (session over)", id);
         }
     }
-    const bool changed = !g_hidden.empty() || !g_placed.empty();
+    for (const auto& [id, base] : g_talkBlocked) {
+        auto* form = RE::TESForm::GetFormByID(id);
+        if (auto* actor = form ? form->As<RE::Actor>() : nullptr) {
+            scriptBlockTalk(actor, false);
+            LOG_I(Sync, "npcs: {:08X} can be talked to again (session over)", id);
+        }
+    }
+    const bool changed = !g_hidden.empty() || !g_placed.empty() || !g_talkBlocked.empty();
+    g_talkBlocked.clear();
     g_hidden.clear();
     g_placed.clear();  // what is left are bodies, which stay
     g_localSeen.clear();
