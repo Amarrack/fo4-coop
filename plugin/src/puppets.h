@@ -278,6 +278,9 @@ bool placeActor(std::uint32_t baseForm, std::function<void(std::uint32_t)> done)
 bool scriptEnable(RE::TESObjectREFR* ref, bool on);
 bool scriptDelete(RE::TESObjectREFR* ref);
 bool scriptRestrain(RE::Actor* actor, bool on);
+// ObjectReference.BlockActivation(on, on): while on, nobody can talk to it or use it here
+// and no prompt shows (the host's companions on a guest's PC, npcs.cpp).
+bool scriptBlockTalk(RE::TESObjectREFR* ref, bool on);
 // Actor.StartCombat(target, abPreferredTarget = true): the enemy turns on this target.
 bool scriptStartCombat(RE::Actor* enemy, RE::Actor* target);
 // Loose objects (objects.h). Angles are degrees, as the game's scripts take them.
