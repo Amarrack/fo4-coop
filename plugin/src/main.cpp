@@ -10,6 +10,7 @@
 #include "xp.h"
 #include "triggers.h"
 #include "destruction.h"
+#include "radio.h"
 #include "furniture.h"
 #include "load_watch.h"
 #include "coop_service.h"
@@ -135,6 +136,9 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::destruction::configure(settings);
             wp::plugin::destruction::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::destruction::onFrame(); });
+            wp::plugin::radio::configure(settings);
+            wp::plugin::radio::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::radio::onFrame(); });
             wp::plugin::furniture::configure(settings);
             wp::plugin::furniture::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::furniture::frame(); });

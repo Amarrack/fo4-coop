@@ -157,7 +157,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] ⬜ Exact time and weather for everyone (one clock, one sky)
 - [ ] ⬜ Party sleep and wait: lying in a bed is the yes
 - [ ] 🧪 Quest stage and objective mirroring: a stage, objective or completion in any player's game is done in every game, and each game pays its own player the quest's XP and rewards; late joiners catch up (PR 28)
-- [ ] ⬜ Synced radio: same song at the same moment (proposed for Phase 2)
+- [ ] 🧪 Synced radio: same song at the same moment: host picks each radio line, guests play it and start the scene over to be in step (PR to come, protocol 24)
 
 ### Combat and effects
 

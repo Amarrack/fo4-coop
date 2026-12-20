@@ -650,6 +650,10 @@ bool HostSession::sendCollected(std::uint32_t item, bool before) {
     return true;
 }
 
+void HostSession::sendRadio(const RadioLine& line) {
+    if (line.scene && line.topic) broadcast(line);
+}
+
 bool HostSession::noteQuest(const QuestProgress& q) {
     const auto key = std::make_tuple(q.quest, static_cast<std::uint8_t>(q.what), q.value);
     auto it = questHeard_.find(key);
