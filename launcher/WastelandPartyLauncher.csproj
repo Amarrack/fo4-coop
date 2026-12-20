@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- .NET Framework 4.8 ships with Windows 10 and 11, so players need no runtime. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>7.3</LangVersion>
+    <AssemblyName>WastelandPartyLauncher</AssemblyName>
+    <RootNamespace>WastelandParty.Launcher</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Version>0.1.0</Version>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <Nullable>disable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Net.Http" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+    <Reference Include="System.Web.Extensions" />
+  </ItemGroup>
+  <!-- WastelandParty's own files ride inside the launcher so it can install and update the
+       mod by itself. CI stages them in installer\stage before building the launcher. -->
+  <ItemGroup Condition="Exists('..\installer\stage\Data')">
+    <EmbeddedResource Include="..\installer\stage\Data\**\*" LogicalName="payload/Data/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+  <ItemGroup Condition="Exists('..\installer\stage\version.txt')">
+    <EmbeddedResource Include="..\installer\stage\version.txt" LogicalName="payload/version" />
+  </ItemGroup>
+  <ItemGroup Condition="Exists('..\installer\stage\build.txt')">
+    <EmbeddedResource Include="..\installer\stage\build.txt" LogicalName="payload/build" />
+  </ItemGroup>
+</Project>

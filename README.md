@@ -44,6 +44,26 @@ xmake build WastelandParty
 Set `XSE_FO4_MODS_PATH` to your Mod Organizer 2 `mods` folder (or `XSE_FO4_GAME_PATH`
 to the game folder) and xmake copies the DLL there.
 
+## Launcher
+
+`launcher/` is `WastelandPartyLauncher.exe` (C#, .NET Framework 4.8, so players need no
+runtime). It is the only way test builds ship (CI artifact `WastelandPartyLauncher`); the
+old Inno Setup installer in `installer/` is no longer built. Put it anywhere and run it. It:
+
+1. finds the game and reads its version from `Fallout4.exe`;
+2. checks F4SE (`f4se_1_11_240.dll`), Address Library (`version-1-11-240-*.bin`) and
+   High FPS Physics Fix (0.8.20+ for 1.11.240). Their authors only allow downloads from
+   Nexus, so for each missing one it opens the Nexus page and shows step-by-step install
+   directions, with an "Install from my Downloads" shortcut that unpacks the file the
+   player downloaded. It never downloads, bundles or mirrors them;
+3. carries its own copy of WastelandParty (CI embeds `installer/stage/Data`) and installs
+   it whenever the game's copy is a different build; a public `GitHubRepo` in
+   `%LOCALAPPDATA%\WastelandParty\launcher.json` adds release updates later;
+4. enables `WastelandParty.esl` and starts the game through `f4se_loader.exe`.
+
+Log: `%LOCALAPPDATA%\WastelandParty\launcher.log`. Build: `dotnet build launcher -c Release`
+(run after CI's staging step to embed the mod).
+
 ## In-game test
 
 Requirements: Steam Fallout 4 1.11.240, F4SE 0.7.9, Address Library for F4SE Plugins.
