@@ -33,6 +33,8 @@ std::array<Slot, kSlots> g_slots;
 std::size_t              g_used = 0;
 std::atomic<bool>        g_enabled{true};
 bool                     g_blur = true;
+bool                     g_showWorld = true;
+std::chrono::steady_clock::time_point g_nextProbe{};
 std::vector<std::string> g_names;
 bool                     g_installed = false;
 bool                     g_lastRunning = false;
@@ -85,11 +87,31 @@ RE::IMenu* aliveMenu(RE::UI* ui, const std::string& name) {
     return it != ui->menuMap.end() ? it->second.menu.get() : nullptr;
 }
 
+// Dec 20 second test: with the Esc menu open the world went on in Nick's game (the other
+// player's stand-in moved, game clock 1.00x, ~145 frames a second) but the screen looked
+// paused. The Esc menu has its own "hide the 3D world" switch; it is turned off here, and
+// what the engine says about menus and drawing is logged every second the menu is open.
+void escMenuFrame(RE::UI* ui, RE::PauseMenu* menu) {
+    const bool hid = menu->hideScreen3D;
+    if (hid && g_showWorld) menu->hideScreen3D = false;
+    const auto now = std::chrono::steady_clock::now();
+    if (now < g_nextProbe) return;
+    g_nextProbe = now + std::chrono::seconds(1);
+    auto* main = RE::Main::GetSingleton();
+    LOG_I(Core,
+          "menus: Esc menu open: UI menu mode {}, freeze frame backdrop {}, freeze frame pause {}; game in menu "
+          "mode {}, drawing a menu backdrop {}, freeze time {}; the menu hid the 3D world {}{}",
+          ui->menuMode, ui->freezeFrameMenuBG, ui->freezeFramePause, main ? int(main->inMenuMode) : -1,
+          main ? int(main->renderingMenuBG) : -1, main ? int(main->freezeTime) : -1, hid ? 1 : 0,
+          hid && g_showWorld ? " (turned off)" : "");
+}
+
 }  // namespace
 
 void configure(const Settings& s) {
     g_enabled = s.menusRun;
     g_blur = s.menusRunBlur;
+    g_showWorld = s.menusRunShowWorld;
     g_names.clear();
     for (const auto& n : s.menusRunList) {
         // Dec 20 test: with the world running the Pip-Boy showed an empty screen, stayed half
@@ -155,9 +177,11 @@ void onFrame() {
             slot.open = true;
             slot.openedAt = std::chrono::steady_clock::now();
             slot.framesOpen = 0;
+            g_nextProbe = slot.openedAt;
         } else if (onStack) {
             ++slot.framesOpen;
-        } else if (slot.open) {
+        }
+        if (onStack && running && slot.name == "PauseMenu") escMenuFrame(ui, static_cast<RE::PauseMenu*>(menu)); else if (slot.open) {
             slot.open = false;
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
                                                                                    slot.openedAt).count();
