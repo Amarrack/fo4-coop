@@ -693,6 +693,7 @@ TEST_CASE("loose objects: moves, rest and gone reach everyone, owned by whoever 
     can.pos = {100, -200, 30.5f};
     can.angle = {0.5f, -0.25f, 3.0f};
     can.vel = {120, 0, -300};
+    can.count = 50;
     host.sendObjects({can}, false);
     pump();
     REQUIRE(aGot.moves.size() == 1);
@@ -704,6 +705,7 @@ TEST_CASE("loose objects: moves, rest and gone reach everyone, owned by whoever 
     CHECK(aGot.moves[0].angle.x == doctest::Approx(0.5f).epsilon(0.01));
     CHECK(aGot.moves[0].angle.y == doctest::Approx(6.2832f - 0.25f).epsilon(0.01));  // wrapped into 0..2pi
     CHECK(aGot.moves[0].vel.z == doctest::Approx(-300).epsilon(0.01));
+    CHECK(aGot.moves[0].count == 50);  // a dropped pile keeps its size
 
     // A guest's object: the host hears it, stamps the owner, and passes it on.
     can.owner = 3;  // whatever a guest claims
@@ -1166,6 +1168,75 @@ TEST_CASE("joining: the host hears who was turned away and why") {
     CHECK(guest.failure().empty());
 }
 
+TEST_CASE("collected: a magazine or bobblehead anyone finds reaches every player once, also who joins later") {
+    std::vector<Collected> hostGot, aGot, bGot, cGot;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb, cCb;
+    hostCb.onCollected = [&](const Collected& g) { hostGot.push_back(g); };
+    aCb.onCollected = [&](const Collected& g) { aGot.push_back(g); };
+    bCb.onCollected = [&](const Collected& g) { bGot.push_back(g); };
+    cCb.onCollected = [&](const Collected& g) { cGot.push_back(g); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb), c(*cNet, cfg("C", 7), cCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    const std::uint32_t grognak = 0x001D2471u, strength = 0x00178B63u, luck = 0x00178B5Au;
+    // The host's save had the Luck bobblehead before anyone joined.
+    CHECK(host.sendCollected(luck, true));
+    CHECK_FALSE(host.sendCollected(luck));   // once only
+    CHECK_FALSE(host.sendCollected(0));
+    a.join("host");
+    b.join("host");
+    pump();
+    REQUIRE(aGot.size() == 1);
+    CHECK((aGot[0] == Collected{kNoPlayer, luck}));
+    REQUIRE(bGot.size() == 1);
+
+    a.sendCollected(grognak);                // a guest reads a magazine
+    pump();
+    REQUIRE(hostGot.size() == 1);
+    CHECK((hostGot[0] == Collected{a.playerId(), grognak}));
+    CHECK(aGot.size() == 1);                 // not back to the one who found it
+    REQUIRE(bGot.size() == 2);
+    CHECK((bGot[1] == Collected{a.playerId(), grognak}));
+
+    b.sendCollected(grognak);                // the other guest's own copy: the party has it
+    pump();
+    CHECK(hostGot.size() == 1);
+    CHECK(aGot.size() == 1);
+
+    host.sendCollected(strength);            // the host finds a bobblehead
+    pump();
+    REQUIRE(aGot.size() == 2);
+    CHECK((aGot[1] == Collected{kHostPlayer, strength}));
+    CHECK(hostGot.size() == 1);
+
+    // Who joins later gets everything, in order.
+    c.join("host");
+    pump();
+    REQUIRE(cGot.size() == 3);
+    CHECK((cGot[0] == Collected{kNoPlayer, luck}));
+    CHECK((cGot[1] == Collected{a.playerId(), grognak}));
+    CHECK((cGot[2] == Collected{kHostPlayer, strength}));
+    CHECK(host.collected().size() == 3);
+
+    const auto back = decode(encode(Collected{3, strength}));
+    REQUIRE(back.has_value());
+    CHECK((std::get<Collected>(*back) == Collected{3, strength}));
+    CHECK(isReliable(Collected{}));
+}
+
 TEST_CASE("containers: what one player takes or puts in reaches everyone else, also who joins later") {
     std::vector<ContainerChange> hostHeard, aHeard, bHeard, cHeard;
     auto hub = makeLoopbackHub();
@@ -1291,4 +1362,172 @@ TEST_CASE("containers: the host's contents of a container reach every guest") {
     pump();
     REQUIRE(aHolds.size() == 3);
     CHECK(aHolds[2].from == a.playerId());
+}
+
+TEST_CASE("doors and fridges: what one player opens or closes reaches everyone else, also who joins later") {
+    std::vector<OpenState> hostHeard, aHeard, bHeard, cHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb, cCb;
+    hostCb.onOpenState = [&](const OpenState& o) { hostHeard.push_back(o); };
+    aCb.onOpenState = [&](const OpenState& o) { aHeard.push_back(o); };
+    bCb.onOpenState = [&](const OpenState& o) { bHeard.push_back(o); };
+    cCb.onOpenState = [&](const OpenState& o) { cHeard.push_back(o); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb), c(*cNet, cfg("C", 7), cCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    const std::uint32_t fridge = 0x0001F2A4u, door = 0x0002B0C1u;
+    a.sendOpenState(fridge, true);           // a guest opens the fridge
+    pump();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK((hostHeard[0] == OpenState{a.playerId(), fridge, true}));
+    CHECK(aHeard.empty());                   // not back to the one who did it
+    REQUIRE(bHeard.size() == 1);
+    CHECK((bHeard[0] == OpenState{a.playerId(), fridge, true}));
+
+    host.sendOpenState(door, true);          // the host opens a door
+    a.sendOpenState(fridge, false);          // the guest closes the fridge again
+    a.sendOpenState(0, true);                // nothing: not sent
+    pump();
+    CHECK(hostHeard.size() == 2);
+    REQUIRE(aHeard.size() == 1);
+    CHECK((aHeard[0] == OpenState{kHostPlayer, door, true}));
+    CHECK(bHeard.size() == 3);
+
+    // Who joins later hears how things stand now: the door open, the fridge closed.
+    c.join("host");
+    pump();
+    REQUIRE(cHeard.size() == 2);
+    const bool doorOpen = std::any_of(cHeard.begin(), cHeard.end(),
+                                      [&](const OpenState& o) { return o == OpenState{kNoPlayer, door, true}; });
+    const bool fridgeShut = std::any_of(cHeard.begin(), cHeard.end(),
+                                        [&](const OpenState& o) { return o == OpenState{kNoPlayer, fridge, false}; });
+    CHECK(doorOpen);
+    CHECK(fridgeShut);
+
+    const auto back = decode(encode(OpenState{3, door, true}));
+    REQUIRE(back.has_value());
+    CHECK((std::get<OpenState>(*back) == OpenState{3, door, true}));
+    CHECK(isReliable(OpenState{}));
+}
+
+TEST_CASE("triggers: a guest walking into a trigger box is told to the host only, as that guest") {
+    std::vector<TriggerEnter> hostHeard;
+    int otherGuestHeard = 0;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb;
+    hostCb.onTrigger = [&](const TriggerEnter& t) { hostHeard.push_back(t); };
+    bCb.onTrigger = [&](const TriggerEnter&) { ++otherGuestHeard; };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    const std::uint32_t roachTrigger = 0x0001D4F2u;
+    a.sendTrigger(roachTrigger, 1);
+    a.sendTrigger(0, 1);              // no trigger: not sent
+    a.sendTrigger(roachTrigger, 2);   // no such slot: not sent
+    pump();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK((hostHeard[0] == TriggerEnter{a.playerId(), roachTrigger, 1}));
+    CHECK(otherGuestHeard == 0);      // only the host's game runs it
+
+    const auto back = decode(encode(TriggerEnter{3, roachTrigger, 0}));
+    REQUIRE(back.has_value());
+    CHECK((std::get<TriggerEnter>(*back) == TriggerEnter{3, roachTrigger, 0}));
+    CHECK(isReliable(TriggerEnter{}));
+}
+
+TEST_CASE("destruction: a barrel one player sees burn or blow up does so for everyone, also who joins later") {
+    std::vector<Destruction> hostHeard, aHeard, bHeard, cHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb, cCb;
+    hostCb.onDestruction = [&](const Destruction& d) { hostHeard.push_back(d); };
+    aCb.onDestruction = [&](const Destruction& d) { aHeard.push_back(d); };
+    bCb.onDestruction = [&](const Destruction& d) { bHeard.push_back(d); };
+    cCb.onDestruction = [&](const Destruction& d) { cHeard.push_back(d); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb), c(*cNet, cfg("C", 7), cCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    const std::uint32_t barrel = 0x0001A2B3u, car = 0x0003C4D5u;
+    a.sendDestruction(barrel, 1);            // a guest shot the barrel: it burns
+    pump();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK((hostHeard[0] == Destruction{a.playerId(), barrel, 1}));
+    CHECK(aHeard.empty());                   // not back to the one who saw it
+    REQUIRE(bHeard.size() == 1);
+    CHECK((bHeard[0] == Destruction{a.playerId(), barrel, 1}));
+
+    // Both games burn it down; the guest that already heard stage 1 from A says it too: no news.
+    b.sendDestruction(barrel, 1);
+    host.sendDestruction(barrel, 1);
+    a.sendDestruction(0, 2);                 // nothing: not sent
+    a.sendDestruction(car, 0);               // nothing: whole is not news
+    pump();
+    CHECK(hostHeard.size() == 1);
+    CHECK(aHeard.empty());
+    CHECK(bHeard.size() == 1);
+
+    host.sendDestruction(barrel, 2);         // it blows up in the host's game first
+    host.sendDestruction(car, 1);
+    pump();
+    REQUIRE(aHeard.size() == 2);
+    CHECK((aHeard[0] == Destruction{kHostPlayer, barrel, 2}));
+    CHECK(bHeard.size() == 3);
+
+    // Who joins later hears how far each is broken now.
+    c.join("host");
+    pump();
+    REQUIRE(cHeard.size() == 2);
+    CHECK(std::any_of(cHeard.begin(), cHeard.end(), [&](const Destruction& d) { return d == Destruction{kNoPlayer, barrel, 2}; }));
+    CHECK(std::any_of(cHeard.begin(), cHeard.end(), [&](const Destruction& d) { return d == Destruction{kNoPlayer, car, 1}; }));
+
+    const auto back = decode(encode(Destruction{3, car, 4}));
+    REQUIRE(back.has_value());
+    CHECK((std::get<Destruction>(*back) == Destruction{3, car, 4}));
+    CHECK(isReliable(Destruction{}));
 }

@@ -71,6 +71,17 @@ struct SessionCallbacks {
     // Everything a container holds in another player's game: the host's (the truth for a
     // guest), or a guest's where the host's game has not loaded the container.
     std::function<void(const ContainerContents&)>        onContents;
+    // A magazine or bobblehead another player collected (or, on joining, one the party had
+    // already): give our own character what it gives. Each record is told once.
+    std::function<void(const Collected&)>                onCollected;
+    // Another player opened or closed a door, a fridge, a box lid... (see OpenState).
+    std::function<void(const OpenState&)>                onOpenState;
+    // Host only: a guest's character walked into a trigger box of the world; the host's
+    // game is to run it (see TriggerEnter in messages.h).
+    std::function<void(const TriggerEnter&)>             onTrigger;
+    // Something breakable reached a destruction stage in another player's game (see
+    // Destruction): a barrel caught fire, blew up...
+    std::function<void(const Destruction&)>              onDestruction;
     // Shots other players' games (and, on a guest, the host's NPCs) fired and where they
     // landed; each one is delivered once.
     std::function<void(const std::vector<Shot>&, const std::vector<ShotImpact>&)> onShots;
@@ -167,7 +178,16 @@ public:
     void sendContainer(std::uint32_t container, std::uint32_t item, std::int32_t count);
     // Everything a container holds, for every guest: of our own world (`from` left empty:
     // the host's is the truth), or a guest's word we keep and pass on (`from` = that guest).
+    // Something breakable near our own character reached destruction stage `stage`.
+    void sendDestruction(std::uint32_t ref, std::uint8_t stage);
     void sendContents(ContainerContents contents);
+    // Our own character collected a magazine or a bobblehead (`before`: our save had it
+    // before the session). Every guest gets it, and every guest who joins later. False
+    // when the party already has it.
+    bool sendCollected(std::uint32_t item, bool before = false);
+    const std::vector<Collected>& collected() const { return collected_; }
+    // Our own character opened (`open`) or closed a door, a fridge, a box lid...
+    void sendOpenState(std::uint32_t ref, bool open);
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
     // names a shooter we don't simulate is left out.
@@ -271,6 +291,16 @@ private:
     // and item: told to whoever joins later.
     std::map<std::pair<std::uint32_t, std::uint32_t>, std::int32_t> containers_;
     void noteContainer(const ContainerChange& c);
+    // Magazines and bobbleheads the party collected, in order, and their records.
+    std::vector<Collected>            collected_;
+    std::unordered_set<std::uint32_t> collectedIds_;
+    // What was last opened or closed by a player, per reference: told to whoever joins later.
+    std::unordered_map<std::uint32_t, bool> openStates_;
+    void noteOpenState(const OpenState& o);
+    // How far each breakable thing is broken (highest stage heard): told to whoever joins later.
+    std::unordered_map<std::uint32_t, std::uint8_t> destruction_;
+    // False when the stage is no news (we already had it or a higher one).
+    bool noteDestruction(const Destruction& d);
     std::unordered_set<PlayerId> down_;   // players whose character is down
     bool              wipeAsked_ = false; // onWipe was called and not answered yet
     std::uint16_t     respawns_ = 0;
@@ -306,11 +336,19 @@ public:
     // `owner`: whose object it was (kNoPlayer = ours); a copy of someone else's that we
     // picked up is reported with its owner, so the owner removes the original.
     void sendObjectGone(std::uint32_t ref, PlayerId owner = kNoPlayer);
+    // Our character walked into a trigger box; the host's game runs it (TriggerEnter).
+    void sendTrigger(std::uint32_t trigger, std::uint8_t slot);
     // We put `count` of an item into a container of the world (below zero: took it out).
     void sendContainer(std::uint32_t container, std::uint32_t item, std::int32_t count);
     // What a container holds in our game, for the host: only useful where the host's game
     // has not loaded it.
+    // Something breakable near our own character reached destruction stage `stage`.
+    void sendDestruction(std::uint32_t ref, std::uint8_t stage);
     void sendContents(ContainerContents contents);
+    // Our own character collected a magazine or a bobblehead: the host passes it on.
+    void sendCollected(std::uint32_t item);
+    // Our own character opened (`open`) or closed a door, a fridge, a box lid...
+    void sendOpenState(std::uint32_t ref, bool open);
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
     // names a shooter we don't simulate is left out.
