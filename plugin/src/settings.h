@@ -55,6 +55,7 @@ struct Settings {
     std::vector<std::string> menusRunList = {"PauseMenu", "ContainerMenu", "BarterMenu",
                                              "ExamineMenu", "CookingMenu", "BookMenu", "LevelUpMenu",
                                              "MessageBoxMenu", "FavoritesMenu", "TerminalMenu"};
+    bool                     menusRunShowWorld = true;  // Esc menu: its "hide the 3D world" switch is turned off
     bool                     menusRunPipboy = false;  // experimental: the Pip-Boy too (Dec 20 test: empty screen, stuck)
     bool                     menusRunBlur = false;  // 1 = keep the blurred backdrop (a still picture: the world looks paused)
     // One-off animations: the events our player's graph accepts are replayed on the
