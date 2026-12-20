@@ -4,6 +4,7 @@
 #include "anim_events.h"
 #include "anim_spy.h"
 #include "containers.h"
+#include "doors.h"
 
 #include <algorithm>
 #include <atomic>
@@ -116,6 +117,7 @@ void CoopService::configure(const Settings& s) {
     aggro::configure(s);
     objects::configure(s);
     containers::configure(s);
+    doors::configure(s);
     world_sync::configure(s);
     party_life::configure(s);
 }
@@ -140,6 +142,7 @@ void CoopService::start(const Settings& s) {
     aggro::configure(s);
     objects::configure(s);
     containers::configure(s);
+    doors::configure(s);
     world_sync::configure(s);
     party_life::configure(s);
     {
@@ -651,6 +654,7 @@ void CoopService::Impl::run(std::stop_token stop) {
     // What another player took out of or put into a container (see containers.h).
     cb.onContainer = [](const ContainerChange& c) { main_thread::post([c] { containers::apply(c); }); };
     cb.onContents = [](const ContainerContents& c) { main_thread::post([c] { containers::applyContents(c); }); };
+    cb.onOpenState = [](const OpenState& o) { main_thread::post([o] { doors::apply(o); }); };
     // Guest: the host's sky and clock (see world_sync.h).
     cb.onWorld = [](const WorldState& w) { main_thread::post([w] { world_sync::apply(w); }); };
     // Dying in co-op: who is down, stimpaks, respawns (see party_life.h).
@@ -939,6 +943,11 @@ void CoopService::Impl::run(std::stop_token stop) {
                 if (host) host->sendContents(std::move(c));
                 else guest->sendContents(std::move(c));
             }
+            // Doors, fridges and lids our own character opened or closed.
+            for (const auto& d : doors::take()) {
+                if (host) host->sendOpenState(d.ref, d.open);
+                else guest->sendOpenState(d.ref, d.open);
+            }
         }
         if (objects::enabled() && inSession && ownPlayer != kNoPlayer) {
             if (tick >= nextObjectRead) {
@@ -1204,6 +1213,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         aggro::clear();
         objects::clear();
         containers::clear();
+        doors::clear();
         world_sync::sessionEnded();
         party_life::sessionEnded();
     });

@@ -180,6 +180,12 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         holds->from = peer.id;            // a player speaks for its own game only
         if (cb_.onContents) cb_.onContents(*holds);
         broadcast(*holds, peer.id);
+    } else if (auto* door = std::get_if<OpenState>(&*msg)) {
+        if (!door->ref) return;
+        door->player = peer.id;           // a player speaks for itself only
+        noteOpenState(*door);
+        if (cb_.onOpenState) cb_.onOpenState(*door);
+        broadcast(*door, peer.id);
     } else if (auto* box = std::get_if<ContainerChange>(&*msg)) {
         if (!box->container || !box->item || !box->count) return;
         box->player = peer.id;            // a player speaks for itself only
@@ -361,6 +367,9 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
     // What was taken out of and put into the world's containers before this player came.
     for (const auto& [key, count] : containers_)
         if (count != 0) sendTo(peer, ContainerChange{kNoPlayer, key.first, key.second, count});
+
+    // Doors, fridges and lids players opened (or closed again) before this player came.
+    for (const auto& [ref, open] : openStates_) sendTo(peer, OpenState{kNoPlayer, ref, open});
 }
 
 void HostSession::onLeave(ConnId conn) {
@@ -585,6 +594,17 @@ void HostSession::sendContents(ContainerContents contents) {
 
 void HostSession::noteContainer(const ContainerChange& c) {
     if (containers_.size() < 20000 || containers_.count({c.container, c.item})) containers_[{c.container, c.item}] += c.count;
+}
+
+void HostSession::noteOpenState(const OpenState& o) {
+    if (openStates_.size() < 20000 || openStates_.count(o.ref)) openStates_[o.ref] = o.open;
+}
+
+void HostSession::sendOpenState(std::uint32_t ref, bool open) {
+    if (!ref) return;
+    const OpenState o{kHostPlayer, ref, open};
+    noteOpenState(o);
+    broadcast(o);
 }
 
 void HostSession::sendContainer(std::uint32_t container, std::uint32_t item, std::int32_t count) {

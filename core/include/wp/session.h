@@ -71,6 +71,8 @@ struct SessionCallbacks {
     // Everything a container holds in another player's game: the host's (the truth for a
     // guest), or a guest's where the host's game has not loaded the container.
     std::function<void(const ContainerContents&)>        onContents;
+    // Another player opened or closed a door, a fridge, a box lid... (see OpenState).
+    std::function<void(const OpenState&)>                onOpenState;
     // Shots other players' games (and, on a guest, the host's NPCs) fired and where they
     // landed; each one is delivered once.
     std::function<void(const std::vector<Shot>&, const std::vector<ShotImpact>&)> onShots;
@@ -168,6 +170,8 @@ public:
     // Everything a container holds, for every guest: of our own world (`from` left empty:
     // the host's is the truth), or a guest's word we keep and pass on (`from` = that guest).
     void sendContents(ContainerContents contents);
+    // Our own character opened (`open`) or closed a door, a fridge, a box lid...
+    void sendOpenState(std::uint32_t ref, bool open);
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
     // names a shooter we don't simulate is left out.
@@ -271,6 +275,9 @@ private:
     // and item: told to whoever joins later.
     std::map<std::pair<std::uint32_t, std::uint32_t>, std::int32_t> containers_;
     void noteContainer(const ContainerChange& c);
+    // What was last opened or closed by a player, per reference: told to whoever joins later.
+    std::unordered_map<std::uint32_t, bool> openStates_;
+    void noteOpenState(const OpenState& o);
     std::unordered_set<PlayerId> down_;   // players whose character is down
     bool              wipeAsked_ = false; // onWipe was called and not answered yet
     std::uint16_t     respawns_ = 0;
@@ -311,6 +318,8 @@ public:
     // What a container holds in our game, for the host: only useful where the host's game
     // has not loaded it.
     void sendContents(ContainerContents contents);
+    // Our own character opened (`open`) or closed a door, a fridge, a box lid...
+    void sendOpenState(std::uint32_t ref, bool open);
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
     // names a shooter we don't simulate is left out.
