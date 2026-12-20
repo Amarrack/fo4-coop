@@ -239,6 +239,7 @@ struct Encoder {
             w.writeQuantized(o.vel.y, -kMaxSpeed, kMaxSpeed, 14);
             w.writeQuantized(o.vel.z, -kMaxSpeed, kMaxSpeed, 14);
             w.writeU16(o.count);
+            w.writeU8(o.itemOf);
         }
     }
     void operator()(const ObjectMoves& m) { putObjects(MsgType::ObjectMoves, m.objects); }
@@ -564,6 +565,7 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
                 o.vel.y = r.readQuantized(-kMaxSpeed, kMaxSpeed, 14);
                 o.vel.z = r.readQuantized(-kMaxSpeed, kMaxSpeed, 14);
                 o.count = r.readU16();
+                o.itemOf = r.readU8();
                 if (!std::isfinite(o.pos.x) || !std::isfinite(o.pos.y) || !std::isfinite(o.pos.z)) return std::nullopt;
                 objects.push_back(o);
             }

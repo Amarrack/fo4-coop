@@ -11,7 +11,9 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 18;  // 18: Dec 20 merge of collectibles, doors, XP, dropped items,
+inline constexpr std::uint16_t kProtocolVersion = 19;  // 19: ObjectState.itemOf (a copy of someone's dropped item moved
+                                                      // by another player names the dropper's id, not the mover's copy)
+                                                      // 18: Dec 20 merge of collectibles, doors, XP, dropped items,
                                                       // triggers, carried bodies, menus, destruction, furniture
 
 enum class MsgType : std::uint8_t {
@@ -210,6 +212,12 @@ struct ObjectState {
     // How many of the item lie there as one pile (a dropped stack of 50 rounds is one
     // reference holding 50). 0 = not known / one.
     std::uint16_t count = 0;
+    // Whose id `ref` is, when it is not the sender's own: the sender moves its copy of an
+    // item another player dropped, and names that player's item (their id), so nobody takes
+    // the sender's copy for a new item of the sender's and places another one (Dec 20 test:
+    // the host carried its copy of the guest's dropped food, the guest then saw two).
+    // kNoPlayer = the sender's own id.
+    PlayerId      itemOf = kNoPlayer;
     bool operator==(const ObjectState&) const = default;
 };
 inline constexpr std::size_t kMaxBatchObjects = 32;
