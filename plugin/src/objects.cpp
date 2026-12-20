@@ -132,6 +132,37 @@ int           g_carryLogs = 0;
 
 std::uint64_t key(PlayerId owner, std::uint32_t ref) { return (static_cast<std::uint64_t>(owner) << 32) | ref; }
 
+// Dropped items are logged at Info, not under the shared move-log budget (Dec 20 test: the
+// host's ".38 Round" drop left no line, the tires had used that budget up).
+int g_dropLogs = 0;
+constexpr int kDropLogs = 300;
+
+// How many of the item one reference holds (a dropped pile of ammo is one reference with a
+// count). The game's ExtraCount keeps it as a 16-bit number right after the 0x18-byte
+// BSExtraData header. 1 when there is none or it can't be read.
+std::uint16_t stackOf(RE::TESObjectREFR* ref) {
+    if (!ref || !ref->extraList) return 1;
+    const auto* extra = ref->extraList->GetByType(RE::EXTRA_DATA_TYPE::kCount);
+    if (!extra) return 1;
+    std::int16_t n = 1;
+    if (!rtti::copyBytes(reinterpret_cast<const char*>(extra) + 0x18, &n, sizeof(n))) return 1;
+    return n > 1 ? static_cast<std::uint16_t>(n) : std::uint16_t{1};
+}
+
+// Make a copy we placed hold that many, like the pile it copies. False when it can't.
+bool setStack(RE::TESObjectREFR* ref, std::uint16_t count) {
+    if (!ref || count <= 1) return true;
+    static const bool known = [] {
+        const auto id = RE::ID::ExtraDataList::SetCount;
+        const bool ok = crash_log::knowsId(id.id()) && rtti::inGameImage(id.address());
+        if (!ok) LOG_W(Sync, "objects: the Address Library has no item count call (id {}); copies of dropped piles hold 1", id.id());
+        return ok;
+    }();
+    if (!known || !ref->extraList) return false;
+    ref->extraList->SetCount(static_cast<std::int16_t>((std::min)(count, std::uint16_t{32767})));
+    return stackOf(ref) == count;
+}
+
 // The kinds of thing physics throws around: items and movable statics.
 bool looseKind(const RE::TESForm* base) {
     using F = RE::ENUM_FORM_ID;
@@ -260,6 +291,7 @@ ObjectState stateOf(std::uint32_t id, const Tracked& t) {
     o.pos = {t.pos.x, t.pos.y, t.pos.z};
     o.angle = {t.angle.x, t.angle.y, t.angle.z};
     o.vel = t.vel;
+    if (id >= 0xFF000000u && t.ref) o.count = stackOf(t.ref.get());
     return o;
 }
 
@@ -267,8 +299,30 @@ ObjectState stateOf(std::uint32_t id, const Tracked& t) {
 std::uint32_t resolve(const ObjectState& o, clock::time_point now) {
     const auto k = key(o.owner, o.ref);
     if (const auto it = g_copyOf.find(k); it != g_copyOf.end()) {
-        if (!it->second) g_wanted[k] = o;  // still being placed: remember the newest place
-        return it->second;
+        if (!it->second) {
+            g_wanted[k] = o;  // still being placed: remember the newest place
+            return 0;
+        }
+        // Still the same thing? The game hands out the ids of items made while playing again
+        // once the old one is gone (Dec 20 test: an id that had been a dropped .38 pile was a
+        // bullet 9 s later). A copy that is gone here, or holds another record, belonged to
+        // an earlier item under that id: this one gets a copy of its own.
+        auto* had = RE::TESForm::GetFormByID(it->second);
+        auto* hadRef = had ? had->As<RE::TESObjectREFR>() : nullptr;
+        auto* hadBase = hadRef ? hadRef->GetObjectReference() : nullptr;
+        const bool same = hadRef && hadBase && hadBase->GetFormID() == o.base && !hadRef->IsDeleted() &&
+                          (o.ref < 0xFF000000u || !hadRef->IsDisabled());
+        if (same) return it->second;
+        if (g_dropLogs < kDropLogs) {
+            ++g_dropLogs;
+            LOG_I(Sync, "objects: player {}'s {:08X} ({}) is a new item under an id we knew; our old {:08X} is {}; looking again",
+                  static_cast<int>(o.owner), o.ref, nameOf(o.base), it->second, hadRef ? "something else now" : "gone");
+        }
+        if (const auto t = g_objects.find(it->second); t != g_objects.end() && t->second.copyOf == o.owner &&
+                                                       t->second.copyRef == o.ref)
+            g_objects.erase(t);
+        g_copyOf.erase(it);
+        g_copyTries.erase(k);
     }
     // The same id with the same record behind it is the same object: it was in the save.
     auto* form = RE::TESForm::GetFormByID(o.ref);
@@ -317,6 +371,11 @@ std::uint32_t resolve(const ObjectState& o, clock::time_point now) {
         const auto here = self->GetPosition();
         const float away = std::fabs(here.x - o.pos.x) + std::fabs(here.y - o.pos.y) + std::fabs(here.z - o.pos.z);
         if (away > 120.f * kUnitsPerMeter) {
+            if (g_later.size() < 2000 && !g_later.count(k) && g_dropLogs < kDropLogs) {
+                ++g_dropLogs;
+                LOG_I(Sync, "objects: player {} dropped {:08X} ({}) {:.0f} m from us; a copy is placed when we come near",
+                      static_cast<int>(o.owner), o.ref, nameOf(o.base), away / kUnitsPerMeter);
+            }
             if (g_later.size() < 2000) g_later[k] = o;
             return 0;
         }
@@ -331,19 +390,23 @@ std::uint32_t resolve(const ObjectState& o, clock::time_point now) {
         const RE::NiPoint3 at{o.pos.x, o.pos.y, o.pos.z}, turned{o.angle.x, o.angle.y, o.angle.z};
         if (const auto placed = placeObjectAt(o.base, at, turned)) {
             g_copyOf[k] = placed;
+            g_copyTries.erase(k);
             ++g_copiesPlaced;
             auto& t = g_objects[placed];
             auto* form = RE::TESForm::GetFormByID(placed);
             t.ref = RE::NiPointer<RE::TESObjectREFR>(form ? form->As<RE::TESObjectREFR>() : nullptr);
+            const bool counted = setStack(t.ref.get(), o.count);
             t.base = o.base;
             t.firstSeen = now;
             t.copyOf = o.owner;
             t.copyRef = o.ref;
             t.drivenAt = now;
             t.drivenBy = o.owner;
-            LOG_I(Sync, "objects: player {} dropped {:08X} ({}); our copy is {:08X}, placed by the engine at ({:.0f}, {:.0f}, "
-                        "{:.0f}) in cell {:08X}",
-                  static_cast<int>(o.owner), o.ref, nameOf(o.base), placed, o.pos.x, o.pos.y, o.pos.z, cell->GetFormID());
+            LOG_I(Sync, "objects: player {} dropped {:08X} ({}{}); our copy is {:08X}, placed by the engine at ({:.0f}, {:.0f}, "
+                        "{:.0f}) in cell {:08X}{}{}",
+                  static_cast<int>(o.owner), o.ref, nameOf(o.base), o.count > 1 ? std::format(", {} of them", o.count) : "",
+                  placed, o.pos.x, o.pos.y, o.pos.z, cell->GetFormID(), t.ref && t.ref->Get3D() ? "" : "; no 3D yet",
+                  counted ? "" : "; its count could NOT be set, it holds 1");
             return placed;
         }
         LOG_W(Sync, "objects: the engine placed no copy of player {}'s {:08X} ({}); trying the script call (try {})",
@@ -351,17 +414,20 @@ std::uint32_t resolve(const ObjectState& o, clock::time_point now) {
     }
     g_copyOf[k] = 0;  // being placed
     g_wanted[k] = o;
-    const bool sent = placeObject(o.base, [k, owner = o.owner, theirs = o.ref, base = o.base](std::uint32_t placed) {
+    const bool sent = placeObject(o.base, [k, owner = o.owner, theirs = o.ref, base = o.base, count = o.count](std::uint32_t placed) {
         if (!placed) {
             g_copyOf.erase(k);
             LOG_W(Sync, "objects: placing a copy of player {}'s {:08X} ({}) FAILED", static_cast<int>(owner), theirs, nameOf(base));
             return;
         }
         g_copyOf[k] = placed;
+        g_copyTries.erase(k);
         ++g_copiesPlaced;
         auto& t = g_objects[placed];
         auto* form = RE::TESForm::GetFormByID(placed);
         t.ref = RE::NiPointer<RE::TESObjectREFR>(form ? form->As<RE::TESObjectREFR>() : nullptr);
+        if (!setStack(t.ref.get(), count))
+            LOG_W(Sync, "objects: our copy {:08X} of player {}'s {:08X} holds 1, not {}", placed, static_cast<int>(owner), theirs, count);
         t.base = base;
         t.firstSeen = clock::now();
         t.copyOf = owner;
@@ -558,7 +624,9 @@ Report sample(PlayerId we) {
         const bool driven = (t.drivenAt != clock::time_point{} && now - t.drivenAt < std::chrono::milliseconds(700)) ||
                             now < t.quietUntil;
         // The first three seconds everything settles after its area loads: not news.
-        if (driven || now - t.firstSeen < std::chrono::seconds(3)) {
+        // (An item we just dropped ourselves is not waited for: the others should see it
+        // fall.)
+        if (driven || (now - t.firstSeen < std::chrono::seconds(3) && !t.ourDrop)) {
             t.moving = false;
             continue;
         }
@@ -593,11 +661,17 @@ Report sample(PlayerId we) {
             t.reported = true;
             t.retell = false;
             t.baseline = true;
-            out.rest.push_back(stateOf(id, t));
-            if (g_moveLogs < 80) {
-                ++g_moveLogs;
-                LOG_D(Sync, "objects: {:08X} ({}) was created while playing (dropped); telling the others where it lies", id,
-                      nameOf(t.base));
+            const auto told = stateOf(id, t);
+            out.rest.push_back(told);
+            if (t.ourDrop ? g_dropLogs < kDropLogs : g_moveLogs < 80) {
+                ++(t.ourDrop ? g_dropLogs : g_moveLogs);
+                if (t.ourDrop)
+                    LOG_I(Sync, "objects: we dropped {:08X} ({}{}); telling the others where it lies ({:.0f}, {:.0f}, {:.0f})", id,
+                          nameOf(t.base), told.count > 1 ? std::format(", {} of them", told.count) : "", told.pos.x, told.pos.y,
+                          told.pos.z);
+                else
+                    LOG_D(Sync, "objects: {:08X} ({}) was created while playing (dropped); telling the others where it lies", id,
+                          nameOf(t.base));
             }
             continue;
         }
