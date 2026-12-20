@@ -3,6 +3,7 @@
 #include "anim_drive.h"
 #include "anim_events.h"
 #include "anim_spy.h"
+#include "collectibles.h"
 #include "containers.h"
 
 #include <algorithm>
@@ -116,6 +117,7 @@ void CoopService::configure(const Settings& s) {
     aggro::configure(s);
     objects::configure(s);
     containers::configure(s);
+    collectibles::configure(s);
     world_sync::configure(s);
     party_life::configure(s);
 }
@@ -140,6 +142,7 @@ void CoopService::start(const Settings& s) {
     aggro::configure(s);
     objects::configure(s);
     containers::configure(s);
+    collectibles::configure(s);
     world_sync::configure(s);
     party_life::configure(s);
     {
@@ -651,6 +654,15 @@ void CoopService::Impl::run(std::stop_token stop) {
     // What another player took out of or put into a container (see containers.h).
     cb.onContainer = [](const ContainerChange& c) { main_thread::post([c] { containers::apply(c); }); };
     cb.onContents = [](const ContainerContents& c) { main_thread::post([c] { containers::applyContents(c); }); };
+    // A magazine or bobblehead another player collected: ours too (see collectibles.h).
+    cb.onCollected = [&names](const Collected& g) {
+        std::string who;
+        if (g.player != kNoPlayer) {
+            const auto it = names.find(g.player);
+            who = it != names.end() ? it->second : std::format("Player {}", static_cast<int>(g.player));
+        }
+        main_thread::post([g, who] { collectibles::apply(g, who); });
+    };
     // Guest: the host's sky and clock (see world_sync.h).
     cb.onWorld = [](const WorldState& w) { main_thread::post([w] { world_sync::apply(w); }); };
     // Dying in co-op: who is down, stimpaks, respawns (see party_life.h).
@@ -759,6 +771,7 @@ void CoopService::Impl::run(std::stop_token stop) {
     const auto worldBox = std::make_shared<WorldBox>();
     Tick nextWorldRead = 0, nextLifeLook = 0;
     bool worldSessionTold = false;
+    bool ownCollectionAsked = false;
     bool npcSending = false, npcViewsPosted = false;
     std::uint64_t npcEventsSent = 0, npcSnapshotsSent = 0, npcPacketsSent = 0;
     while (!stop.stop_requested()) {
@@ -938,6 +951,16 @@ void CoopService::Impl::run(std::stop_token stop) {
             for (auto& c : containers::takeContents()) {
                 if (host) host->sendContents(std::move(c));
                 else guest->sendContents(std::move(c));
+            }
+            // Magazines and bobbleheads belong to the party. The host's save counts from
+            // the start: its collection is noted once, for everyone who joins.
+            if (host && !ownCollectionAsked) {
+                ownCollectionAsked = true;
+                main_thread::post([] { collectibles::reportOwn(); });
+            }
+            for (const auto& f : collectibles::take()) {
+                if (host) host->sendCollected(f.item, f.before);
+                else guest->sendCollected(f.item);
             }
         }
         if (objects::enabled() && inSession && ownPlayer != kNoPlayer) {
@@ -1204,6 +1227,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         aggro::clear();
         objects::clear();
         containers::clear();
+        collectibles::clear();
         world_sync::sessionEnded();
         party_life::sessionEnded();
     });

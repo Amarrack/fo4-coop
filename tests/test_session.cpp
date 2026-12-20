@@ -1166,6 +1166,75 @@ TEST_CASE("joining: the host hears who was turned away and why") {
     CHECK(guest.failure().empty());
 }
 
+TEST_CASE("collected: a magazine or bobblehead anyone finds reaches every player once, also who joins later") {
+    std::vector<Collected> hostGot, aGot, bGot, cGot;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb, cCb;
+    hostCb.onCollected = [&](const Collected& g) { hostGot.push_back(g); };
+    aCb.onCollected = [&](const Collected& g) { aGot.push_back(g); };
+    bCb.onCollected = [&](const Collected& g) { bGot.push_back(g); };
+    cCb.onCollected = [&](const Collected& g) { cGot.push_back(g); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb), c(*cNet, cfg("C", 7), cCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    const std::uint32_t grognak = 0x001D2471u, strength = 0x00178B63u, luck = 0x00178B5Au;
+    // The host's save had the Luck bobblehead before anyone joined.
+    CHECK(host.sendCollected(luck, true));
+    CHECK_FALSE(host.sendCollected(luck));   // once only
+    CHECK_FALSE(host.sendCollected(0));
+    a.join("host");
+    b.join("host");
+    pump();
+    REQUIRE(aGot.size() == 1);
+    CHECK((aGot[0] == Collected{kNoPlayer, luck}));
+    REQUIRE(bGot.size() == 1);
+
+    a.sendCollected(grognak);                // a guest reads a magazine
+    pump();
+    REQUIRE(hostGot.size() == 1);
+    CHECK((hostGot[0] == Collected{a.playerId(), grognak}));
+    CHECK(aGot.size() == 1);                 // not back to the one who found it
+    REQUIRE(bGot.size() == 2);
+    CHECK((bGot[1] == Collected{a.playerId(), grognak}));
+
+    b.sendCollected(grognak);                // the other guest's own copy: the party has it
+    pump();
+    CHECK(hostGot.size() == 1);
+    CHECK(aGot.size() == 1);
+
+    host.sendCollected(strength);            // the host finds a bobblehead
+    pump();
+    REQUIRE(aGot.size() == 2);
+    CHECK((aGot[1] == Collected{kHostPlayer, strength}));
+    CHECK(hostGot.size() == 1);
+
+    // Who joins later gets everything, in order.
+    c.join("host");
+    pump();
+    REQUIRE(cGot.size() == 3);
+    CHECK((cGot[0] == Collected{kNoPlayer, luck}));
+    CHECK((cGot[1] == Collected{a.playerId(), grognak}));
+    CHECK((cGot[2] == Collected{kHostPlayer, strength}));
+    CHECK(host.collected().size() == 3);
+
+    const auto back = decode(encode(Collected{3, strength}));
+    REQUIRE(back.has_value());
+    CHECK((std::get<Collected>(*back) == Collected{3, strength}));
+    CHECK(isReliable(Collected{}));
+}
+
 TEST_CASE("containers: what one player takes or puts in reaches everyone else, also who joins later") {
     std::vector<ContainerChange> hostHeard, aHeard, bHeard, cHeard;
     auto hub = makeLoopbackHub();

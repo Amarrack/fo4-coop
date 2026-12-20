@@ -128,6 +128,8 @@ struct Settings {
     bool                     reviveInstant = true;   // a healed player's "down" timer is cut short instead of waited out
     bool                     syncContainers = true;  // what a player takes from or puts into a world container is done on every PC
     bool                     containerTruth = true;  // ... and a guest's containers are made to hold what the host's hold
+    bool                     shareCollectibles = true;   // a magazine or bobblehead anyone collects is given to every player
+    bool                     collectibleFallback = true; // ... and its perk or stat is given directly when the item alone did not
     bool                     npcCleanup = true;      // after a load: undo what a save kept from a session (copies, hidden actors)
     // Who enemies attack (host): see wp/threat.h. Percentages and seconds as in the INI.
     bool                     aggroRules = true;      // the host works out each enemy's target by the threat rules

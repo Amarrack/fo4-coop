@@ -11,7 +11,7 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 15;
+inline constexpr std::uint16_t kProtocolVersion = 16;
 
 enum class MsgType : std::uint8_t {
     Hello = 1,
@@ -47,6 +47,7 @@ enum class MsgType : std::uint8_t {
     PlayerArea,
     ContainerChange,
     ContainerContents,
+    Collected,
 };
 
 enum class RejectReason : std::uint8_t {
@@ -387,12 +388,23 @@ struct ContainerContents {
     bool                       operator==(const ContainerContents&) const = default;
 };
 
+// A magazine or a bobblehead someone collected: what it gives (a magazine's perk, a
+// bobblehead's bonus) is given to every player, each in their own game. The host keeps the
+// list for the whole session, starting with what its own save already has, and tells it to
+// whoever joins later. Each record counts once per session. `player` is who found it (the
+// host fills it in for guests); kNoPlayer = the host's save had it before the session.
+struct Collected {
+    PlayerId      player = kNoPlayer;
+    std::uint32_t item = 0;   // the magazine's (BOOK) or bobblehead's (MISC) record
+    bool          operator==(const Collected&) const = default;
+};
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat,
                              ActorSnapshot, OwnershipChange, InteractRequest, InteractResult,
                              HitEvent, Chat, Appearance, Equipment, Ping, Pong, AnimEvent,
                              NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves, ObjectRest, ObjectGone,
                              Shots, WorldState, PlayerLife, StimpakRequest, StimpakUsed, RespawnRequest,
-                             PartyRespawn, PlayerArea, ContainerChange, ContainerContents>;
+                             PartyRespawn, PlayerArea, ContainerChange, ContainerContents, Collected>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

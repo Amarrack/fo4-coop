@@ -180,6 +180,19 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         holds->from = peer.id;            // a player speaks for its own game only
         if (cb_.onContents) cb_.onContents(*holds);
         broadcast(*holds, peer.id);
+    } else if (auto* got = std::get_if<Collected>(&*msg)) {
+        if (!got->item) return;
+        got->player = peer.id;            // a player speaks for itself only
+        if (!collectedIds_.insert(got->item).second) {
+            log(LogLevel::Debug, std::format("host: player {} collected {:08X}, which the party already has",
+                                             static_cast<int>(peer.id), got->item));
+            return;
+        }
+        collected_.push_back(*got);
+        log(LogLevel::Info, std::format("host: player {} collected {:08X}; everyone gets it ({} for the party so far)",
+                                        static_cast<int>(peer.id), got->item, collected_.size()));
+        if (cb_.onCollected) cb_.onCollected(*got);
+        broadcast(*got, peer.id);
     } else if (auto* box = std::get_if<ContainerChange>(&*msg)) {
         if (!box->container || !box->item || !box->count) return;
         box->player = peer.id;            // a player speaks for itself only
@@ -361,6 +374,9 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
     // What was taken out of and put into the world's containers before this player came.
     for (const auto& [key, count] : containers_)
         if (count != 0) sendTo(peer, ContainerChange{kNoPlayer, key.first, key.second, count});
+
+    // Every magazine and bobblehead the party has: the newcomer gets what they give too.
+    for (const auto& got : collected_) sendTo(peer, got);
 }
 
 void HostSession::onLeave(ConnId conn) {
@@ -581,6 +597,14 @@ void HostSession::sendContents(ContainerContents contents) {
     if (!contents.container) return;
     if (contents.from == kNoPlayer) contents.from = kHostPlayer;
     broadcast(contents);
+}
+
+bool HostSession::sendCollected(std::uint32_t item, bool before) {
+    if (!item || !collectedIds_.insert(item).second) return false;
+    const Collected got{before ? kNoPlayer : kHostPlayer, item};
+    collected_.push_back(got);
+    broadcast(got);
+    return true;
 }
 
 void HostSession::noteContainer(const ContainerChange& c) {

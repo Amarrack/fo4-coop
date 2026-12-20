@@ -147,6 +147,8 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "revive_instant") s.reviveInstant = toBool(val);
         else if (key == "sync_containers") s.syncContainers = toBool(val);
         else if (key == "container_truth") s.containerTruth = toBool(val);
+        else if (key == "share_collectibles") s.shareCollectibles = toBool(val);
+        else if (key == "collectible_fallback") s.collectibleFallback = toBool(val);
         else if (key == "aggro_rules") s.aggroRules = toBool(val);
         else if (key == "aggro_order") s.aggroOrder = toBool(val);
         else if (key == "aggro_sight") s.aggroSight = toBool(val);

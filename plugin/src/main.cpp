@@ -3,6 +3,7 @@
 #include <format>
 #include <string>
 
+#include "collectibles.h"
 #include "containers.h"
 #include "coop_service.h"
 #include "diag.h"
@@ -100,6 +101,9 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::containers::configure(settings);
             wp::plugin::containers::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::containers::onFrame(); });
+            wp::plugin::collectibles::configure(settings);
+            wp::plugin::collectibles::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::collectibles::onFrame(); });
             wp::plugin::main_thread::everyFrame([] {
                 std::vector<RE::Actor*> standIns;
                 for (const auto& s : wp::plugin::Puppets::get().standIns()) standIns.push_back(s.actor);
