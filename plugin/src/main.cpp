@@ -23,6 +23,7 @@
 #include "wp/messages.h"
 #include "main_thread.h"
 #include "menu_pause.h"
+#include "vats.h"
 #include "npcs.h"
 #include "overlay.h"
 #include "puppets.h"
@@ -110,6 +111,8 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::screen_fx::install(settings);
             wp::plugin::menu_pause::configure(settings);
             wp::plugin::main_thread::everyFrame([] { wp::plugin::menu_pause::onFrame(); });
+            wp::plugin::vats::configure(settings);
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::vats::onFrame(); });
             wp::plugin::shots::install(settings);
             wp::plugin::party_hits::install(settings);
             wp::plugin::containers::configure(settings);

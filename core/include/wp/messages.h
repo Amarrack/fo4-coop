@@ -12,7 +12,7 @@
 namespace wp {
 
 inline constexpr std::uint16_t kProtocolVersion = 22;  // 22: QuestProgress (quest stages, objectives and completions shared)
-                                                      // 21: (taken by the face tint branch)
+                                                       // 21: skin tone, body tint and face tint layers in Appearance
                                                       // 20: Dec 20 merge of PRs 18-23 (itemOf + trigger box broadcast)
                                                       // 19: ObjectState.itemOf (a copy of someone's dropped item moved
                                                       // by another player names the dropper's id, not the mover's copy)
@@ -285,6 +285,20 @@ struct BoneSlider {
     float         t[9] = {};  // position, rotation, scale (x, y, z each)
 };
 
+inline constexpr std::size_t kMaxTintLayers = 128;
+
+// One face tint layer from character creation (skin tone, lipstick, brows, scars ...).
+// `id` names the race's tint template entry; `type` is BGSCharacterTint::EntryType
+// (0 mask, 1 palette, 2 texture). Palette layers also carry a colour.
+struct TintLayer {
+    std::uint8_t  type = 0;
+    std::uint16_t id = 0;
+    std::uint8_t  value = 0;    // strength, 0..100
+    std::uint32_t color = 0;    // palette only: packed colour as the game keeps it
+    std::uint16_t swatch = 0;   // palette only: which swatch was picked
+    bool operator==(const TintLayer&) const = default;
+};
+
 struct Appearance {
     NetId                      avatar = kInvalidNetId;
     bool                       female = false;
@@ -298,6 +312,8 @@ struct Appearance {
     std::vector<float>         regionSliders;
     std::vector<std::pair<std::uint32_t, float>> morphSliders;
     std::vector<BoneSlider>    boneSliders;
+    std::uint8_t               bodyTint[4] = {};  // body skin colour, RGBA (all 0 = unknown)
+    std::vector<TintLayer>     tints;             // face tint layers, skin tone included
     std::uint32_t              revision = 0;     // local bookkeeping, not sent
 };
 
