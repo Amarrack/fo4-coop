@@ -143,7 +143,9 @@ int           g_carryLogs = 0;
 constexpr std::uint32_t kBodyBase = 0;
 std::atomic<bool> g_bodyOn{true};
 std::atomic<int>  g_bodyMove{0};   // 0 auto, 1 glide, 2 place
-bool              g_glideFails = false;  // auto: gliding was seen not to move a body
+// auto: gliding was seen not to move a body. Both PCs saw that in both Dec 20 tests, so auto
+// puts bodies from the start (body_move = glide still tries gliding).
+bool              g_glideFails = true;
 struct Body {
     RE::NiPointer<RE::TESObjectREFR> ref;
     // We carry it, or carried it and it is still settling: ours to report.
@@ -212,11 +214,26 @@ std::string bodyName(RE::TESObjectREFR* ref) {
 // Now the reference goes to the spot itself, a little above it (a lying body's centre bone
 // is a hand's width off the ground, the reference sits on the ground), and is not moved
 // again while it has no 3D.
-bool putBody(RE::Actor* actor, Body& b, const RE::NiPoint3& want, clock::time_point now) {
+// Second Dec 20 test (guest log): SetPosition did not move the raider's ragdoll at all (it
+// lay 1.8 m off after both tries, and the guest saw it where it was). The game's MoveTo
+// moves a dead actor's ragdoll with it (as the console's "moveto player" does), so a body
+// is put with MoveTo, at an offset from our own character. `reload`: also switched off and
+// on, which loads it anew where its reference is, for a body that still lies elsewhere.
+bool putBody(RE::Actor* actor, Body& b, const RE::NiPoint3& want, clock::time_point now, bool reload = false) {
     if (!actor->Get3D()) return false;
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    if (!player) return false;
     b.placedAt = now;
+    if (reload) {
+        g_bodyCalls += 3;
+        scriptSetPosition(actor, want.x, want.y, want.z + 15.f);
+        scriptEnable(actor, false);
+        b.reloaded = true;
+        return scriptEnable(actor, true);
+    }
     ++g_bodyCalls;
-    return scriptSetPosition(actor, want.x, want.y, want.z + 15.f);
+    const auto at = player->GetPosition();
+    return scriptMoveNear(actor, player, want.x - at.x, want.y - at.y, want.z + 15.f - at.z);
 }
 
 std::uint64_t key(PlayerId owner, std::uint32_t ref) { return (static_cast<std::uint64_t>(owner) << 32) | ref; }
@@ -757,16 +774,24 @@ Report sample(PlayerId we) {
         if (b.restCheck && now >= b.restAt) {
             const RE::NiPoint3 want{b.restPos.x, b.restPos.y, b.restPos.z};
             const float off = gapOf(want, p);
-            if (off > kUnitsPerMeter && b.restTries < 2 && g_place) {
+            if (off > kUnitsPerMeter && b.restTries < 3 && g_place) {
                 ++b.restTries;
-                b.restAt = now + std::chrono::milliseconds(900);
-                putBody(actor, b, want, now);
+                b.restAt = now + std::chrono::milliseconds(b.restTries >= 2 ? 2500 : 900);
+                // The last tries load it anew at the spot.
+                const bool reload = b.restTries >= 2;
+                putBody(actor, b, want, now, reload);
                 if (g_bodyLogs < 60) {
                     ++g_bodyLogs;
-                    LOG_I(Sync, "objects: {} ({:08X}) lies {:.1f} m from where its mover put it down; put there again (try {})",
-                          bodyName(actor), id, off / kUnitsPerMeter, b.restTries);
+                    LOG_I(Sync, "objects: {} ({:08X}) lies {:.1f} m from where its mover put it down; put there again (try {}{})",
+                          bodyName(actor), id, off / kUnitsPerMeter, b.restTries, reload ? ", switched off and on there" : "");
                 }
             } else {
+                if (b.restTries > 0 && g_bodyLogs < 60) {
+                    ++g_bodyLogs;
+                    LOG_I(Sync, "objects: {} ({:08X}) lies {:.1f} m from where its mover put it down after {} tries{}",
+                          bodyName(actor), id, off / kUnitsPerMeter, b.restTries,
+                          off > kUnitsPerMeter ? "; left there" : "; close enough");
+                }
                 b.restCheck = false;
             }
         }
@@ -1351,7 +1376,7 @@ void clear() {
     for (auto& [id, b] : g_bodies)
         if (b.glided && b.ref && !b.ref->IsDeleted()) scriptStopTranslation(b.ref.get());
     g_bodies.clear();
-    g_glideFails = false;
+    g_glideFails = true;
     g_sessionAt = {};
     g_lastCell = nullptr;
     g_objects.clear();
@@ -1371,8 +1396,10 @@ namespace {
 // The loaded references of the world (ids from the game's files, enabled, with 3D) within
 // `meters` of our own character (and of other players' stand-ins with `aroundOthers`)
 // that `want` picks, at most `limit` of them.
+// `madeToo`: also references the game created while playing (FF ids).
 template <class Want>
-std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyRefs(float meters, bool aroundOthers, std::size_t limit, Want want) {
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyRefs(float meters, bool aroundOthers, std::size_t limit, Want want,
+                                                         bool madeToo = false) {
     std::vector<RE::NiPointer<RE::TESObjectREFR>> out;
     auto* player = RE::PlayerCharacter::GetSingleton();
     if (g_cellProblem || !player || !player->parentCell) return out;
@@ -1400,7 +1427,9 @@ std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyRefs(float meters, bool arou
         }
         for (const auto& r : cell->references) {
             auto* ref = r.get();
-            if (!ref || ref->GetFormID() >= 0xFF000000u || ref->IsDeleted() || ref->IsDisabled() || !ref->Get3D()) continue;
+            if (!ref || (!madeToo && ref->GetFormID() >= 0xFF000000u) || ref->IsDeleted() || ref->IsDisabled() ||
+                !ref->Get3D())
+                continue;
             auto* base = ref->GetObjectReference();
             if (!base || !want(ref, base)) continue;
             const auto p = ref->GetPosition();
@@ -1421,6 +1450,19 @@ std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyRefs(float meters, bool arou
 std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyContainers(float meters) {
     return nearbyRefs(meters, true, 400,
                       [](RE::TESObjectREFR*, RE::TESBoundObject* base) { return base->Is(RE::ENUM_FORM_ID::kCONT); });
+}
+
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyBodies(float meters) {
+    std::vector<RE::Actor*> standIns;
+    for (const auto& s : Puppets::get().standIns()) standIns.push_back(s.actor);
+    return nearbyRefs(
+        meters, true, 200,
+        [&standIns](RE::TESObjectREFR* ref, RE::TESBoundObject*) {
+            auto* actor = ref->As<RE::Actor>();
+            return actor && actor->lifeState == 2 && actor != RE::PlayerCharacter::GetSingleton() &&
+                   std::find(standIns.begin(), standIns.end(), actor) == standIns.end();
+        },
+        true);
 }
 
 std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyBreakables(float meters) {

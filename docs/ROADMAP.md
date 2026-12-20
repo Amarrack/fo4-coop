@@ -99,8 +99,8 @@ desync, and the desync detector logs nothing it could not correct.
 - [x] ✅ Loose objects: items knocked around or thrown move the same for everyone
 - [ ] 🧪 Carried objects held still stay in the carrier's hands
 - [ ] 🧪 Dropped items (ammo piles and gear) seen by everyone (PR 5)
-- [ ] 🧪 Carried bodies synced like items (PR 7)
-- [ ] 🧪 Container looting shared, host's contents are the truth
+- [ ] 🧪 Carried bodies synced like items (PR 7; Dec 20 test: the guest's body didn't move, now moved with MoveTo, protocol 23)
+- [ ] 🧪 Container looting shared, host's contents are the truth; bodies too (protocol 23: Dec 20 test showed the guest's raider still had its own Knuckles)
 - [ ] ⬜ Container and corpse locks: one player at a time
 - [ ] 🧪 Doors, fridges and lids open and close for everyone (PR 3)
 - [ ] 🧪 Magazines and bobbleheads shared by the whole party, late joiners too (PR 2; the design table puts this in Phase 3)

@@ -14,6 +14,7 @@
 
 #include "crash_log.h"
 #include "intro_skip.h"
+#include "npcs.h"
 #include "objects.h"
 #include "rtti_peek.h"
 
@@ -28,6 +29,7 @@ std::mutex                     g_mtx;      // g_out, g_outHolds, g_touched
 std::vector<ContainerChange>   g_out;
 std::vector<ContainerContents> g_outHolds;
 std::vector<std::uint32_t>     g_touched;  // containers our own character just took from or put into
+std::vector<ContainerChange>   g_outMade;  // moves with a holder the game created while playing: ids to translate
 std::atomic<std::uint64_t>   g_seen{0}, g_sent{0}, g_skippedTemp{0};
 
 // Game thread only.
@@ -46,6 +48,13 @@ std::unordered_set<std::uint32_t>                    g_everTouched; // container
 std::unordered_set<std::uint32_t>                    g_heardHost;   // guest: containers the host's own game has spoken for
 std::unordered_map<std::uint32_t, clock::time_point> g_firstSeen;   // guest: when a container first came near us
 std::uint64_t     g_wordKept = 0, g_wordIgnored = 0;
+// Bodies (dead actors) are looted like containers. Dec 20 test: the host looted a raider and
+// the guest still saw "Knuckles" on its own body of it: each game had rolled the raider's
+// gear itself, and only what the host took out was done on the guest. Now the host's body
+// holds the truth, as a container's does. A body the host's game created while playing
+// has another id on each PC: the host's id goes over the wire, npcs translates.
+std::unordered_map<std::uint32_t, clock::time_point> g_bodySeen;    // host: when a body was first seen dead
+std::uint64_t     g_bodiesTold = 0, g_bodiesUnknown = 0;
 std::uint64_t     g_toldCount = 0, g_truthGot = 0, g_truthSame = 0, g_truthFixed = 0, g_unread = 0, g_emptyUntold = 0;
 int               g_truthLogs = 0;
 
@@ -82,12 +91,14 @@ public:
         const auto other = took ? e.oldContainerFormID : e.newContainerFormID;
         if (other == kPlayerRef) return RE::BSEventNotifyControl::kContinue;
         ++g_seen;
-        // A holder the game created while playing has another id in every game.
+        std::scoped_lock lock(g_mtx);
+        // A holder the game created while playing has another id in every game: a body of
+        // an actor the host's game spawned is translated on the game thread (onFrame).
         if (other >= 0xFF000000u) {
-            ++g_skippedTemp;
+            if (g_outMade.size() < 512) g_outMade.push_back({kNoPlayer, other, e.baseObjectFormID, took ? -e.itemCount : e.itemCount});
+            if (g_touched.size() < 512) g_touched.push_back(other);
             return RE::BSEventNotifyControl::kContinue;
         }
-        std::scoped_lock lock(g_mtx);
         if (g_out.size() < 512) g_out.push_back({kNoPlayer, other, e.baseObjectFormID, took ? -e.itemCount : e.itemCount});
         if (g_touched.size() < 512) g_touched.push_back(other);
         return RE::BSEventNotifyControl::kContinue;
@@ -227,6 +238,34 @@ void tellContents(clock::time_point now) {
         if (g_outHolds.size() < 256) g_outHolds.push_back({id, std::move(items), kNoPlayer});
     }
     g_unread += static_cast<std::uint64_t>(unread);
+    if (!host) return;
+    // Bodies: told by the host only (its game runs every actor), once the body has lain
+    // dead for two seconds (what it drops as it dies is on the ground by then).
+    for (const auto& r : objects::nearbyBodies(60.f)) {
+        const auto id = r->GetFormID();
+        const auto seen = g_bodySeen.try_emplace(id, now).first;
+        if (now - seen->second < std::chrono::seconds(2)) continue;
+        std::vector<ContainerItem> items;
+        if (!readContents(r.get(), items)) continue;
+        const auto h = hashOf(items);
+        const auto told = g_told.find(id);
+        if (told != g_told.end() && told->second == h) continue;
+        if (sent >= 16) continue;
+        ++sent;
+        ++g_toldCount;
+        ++g_bodiesTold;
+        const bool again = told != g_told.end();
+        g_told[id] = h;
+        if (g_truthLogs < 400) {
+            ++g_truthLogs;
+            std::int32_t total = 0;
+            for (const auto& it : items) total += it.count;
+            LOG_I(Sync, "containers: the body {:08X} ({}) holds {} kinds of items, {} in all{}; telling the others", id,
+                  nameOfRef(r.get()), items.size(), total, again ? " (it changed)" : "");
+        }
+        std::scoped_lock lock(g_mtx);
+        if (g_outHolds.size() < 256) g_outHolds.push_back({id, std::move(items), kNoPlayer});
+    }
 }
 
 // Makes our own container hold what another game's holds: on a guest the host's, or
@@ -239,9 +278,18 @@ bool makeEqual(const ContainerContents& c, clock::time_point now) {
     auto* form = RE::TESForm::GetFormByID(c.container);
     auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
     if (!ref || ref->IsDeleted() || !ref->Get3D()) return false;
+    // A body: only once that actor is dead in our game too (else its gear would be taken
+    // off a living one).
+    auto* actor = ref->As<RE::Actor>();
+    if (actor && actor->lifeState != 1 && actor->lifeState != 2) return false;
     const auto target = consoleId(c.container);
     std::vector<ContainerItem> ours;
     if (!readContents(ref, ours)) {
+        if (actor) {
+            LOG_W(Sync, "containers: {:08X} ({}) is dead here but our game has no item list for it; left as it is",
+                  c.container, nameOfRef(ref));
+            return true;
+        }
         // The game has built no item list for it. A few looks later it is emptied and
         // filled by hand (the console calls make the list).
         if (++g_noList[c.container] < 3) return false;
@@ -333,9 +381,24 @@ std::vector<ContainerChange> take() {
     return out;
 }
 
-void apply(const ContainerChange& c) {
-    if (!g_on || !c.container || !c.item || !c.count) return;
+void apply(const ContainerChange& in) {
+    if (!g_on || !in.container || !in.item || !in.count) return;
     ++g_got;
+    // The host's id of a body its game created while playing: ours of it.
+    ContainerChange c = in;
+    if (c.container >= 0xFF000000u) {
+        c.container = npcs::ourIdOf(in.container, g_host);
+        if (!c.container) {
+            ++g_bodiesUnknown;
+            if (g_logs < 300) {
+                ++g_logs;
+                LOG_I(Sync, "containers: player {} {} {} x{} the host's {:08X}, which is no actor of ours; nothing done here",
+                      static_cast<int>(in.player), in.count < 0 ? "took" : "put", nameOf(in.item),
+                      in.count < 0 ? -in.count : in.count, in.container);
+            }
+            return;
+        }
+    }
     g_everTouched.insert(c.container);
     if (doNow(c, false)) return;
     // Not loaded here. If another game's word about it is kept, that word changes with it.
@@ -366,9 +429,18 @@ std::vector<ContainerContents> takeContents() {
     return out;
 }
 
-void applyContents(const ContainerContents& c) {
-    if (!g_on || !g_truthOn || !c.container) return;
+void applyContents(const ContainerContents& in) {
+    if (!g_on || !g_truthOn || !in.container) return;
     ++g_truthGot;
+    // The host's id of a body its game created while playing: ours of it.
+    ContainerContents c = in;
+    if (c.container >= 0xFF000000u) {
+        c.container = npcs::ourIdOf(in.container, g_host);
+        if (!c.container) {
+            ++g_bodiesUnknown;
+            return;
+        }
+    }
     g_everTouched.insert(c.container);  // someone has been at it: an empty reading is real from now on
     const auto now = clock::now();
     noteTouched(now);
@@ -415,6 +487,26 @@ void onFrame() {
     if (!g_on || !g_active) return;
     const auto now = clock::now();
     // Once a second, what the containers around the players hold.
+    // Our own moves with a holder the game created while playing: the host's id of it, if
+    // it is an actor npcs knows (a body); anything else has no id the others know.
+    {
+        std::vector<ContainerChange> made;
+        {
+            std::scoped_lock lock(g_mtx);
+            made.swap(g_outMade);
+        }
+        for (auto c : made) {
+            auto* form = RE::TESForm::GetFormByID(c.container);
+            const auto hostId = form && form->As<RE::Actor>() ? npcs::hostIdOf(c.container, g_host) : 0u;
+            if (!hostId) {
+                ++g_skippedTemp;
+                continue;
+            }
+            c.container = hostId;
+            std::scoped_lock lock(g_mtx);
+            if (g_out.size() < 512) g_out.push_back(c);
+        }
+    }
     if (g_truthOn && now - g_scanAt > std::chrono::seconds(1)) {
         g_scanAt = now;
         tellContents(now);
@@ -450,11 +542,12 @@ void onFrame() {
         g_summaryAt = now;
         LOG_D(Sync, "containers: so far {} moves between us and a container seen ({} sent, {} skipped because the holder was "
                     "created while playing); {} heard from others, {} done here ({} of them after the container loaded), {} "
-                    "waiting for {} containers to load. The host's word: {} told by us ({} looks found no rolled item list, {} empty untouched ones not told), "
-                    "{} heard, {} already the same, {} made the same, {} waiting; as the host {} guests' words kept, {} not needed",
+                    "waiting for {} containers to load. The host's word: {} told by us ({} of them bodies; {} looks found no rolled item list, {} empty untouched ones not told), "
+                    "{} heard, {} already the same, {} made the same, {} waiting; as the host {} guests' words kept, {} not needed; "
+                    "{} words about a body we have no actor for",
               g_seen.load(), g_sent.load(), g_skippedTemp.load(), g_got, g_applied, g_late, g_waitingCount, g_waiting.size(),
-              g_toldCount, g_unread, g_emptyUntold, g_truthGot, g_truthSame, g_truthFixed, g_truth.size(), g_wordKept,
-              g_wordIgnored);
+              g_toldCount, g_bodiesTold, g_unread, g_emptyUntold, g_truthGot, g_truthSame, g_truthFixed, g_truth.size(), g_wordKept,
+              g_wordIgnored, g_bodiesUnknown);
     }
 }
 
@@ -470,8 +563,10 @@ void clear() {  // game thread (posted by the session when it ends)
     g_everTouched.clear();
     g_heardHost.clear();
     g_firstSeen.clear();
+    g_bodySeen.clear();
     std::scoped_lock lock(g_mtx);
     g_out.clear();
+    g_outMade.clear();
     g_outHolds.clear();
     g_touched.clear();
 }
