@@ -4,6 +4,7 @@
 #include "anim_events.h"
 #include "anim_spy.h"
 #include "collectibles.h"
+#include "quests.h"
 #include "containers.h"
 #include "doors.h"
 #include "xp.h"
@@ -126,6 +127,7 @@ void CoopService::configure(const Settings& s) {
     objects::configure(s);
     containers::configure(s);
     collectibles::configure(s);
+    quests::configure(s);
     doors::configure(s);
     xp::configure(s);
     destruction::configure(s);
@@ -156,6 +158,7 @@ void CoopService::start(const Settings& s) {
     objects::configure(s);
     containers::configure(s);
     collectibles::configure(s);
+    quests::configure(s);
     doors::configure(s);
     xp::configure(s);
     destruction::configure(s);
@@ -688,6 +691,15 @@ void CoopService::Impl::run(std::stop_token stop) {
         main_thread::post([g, who] { collectibles::apply(g, who); });
     };
     cb.onOpenState = [](const OpenState& o) { main_thread::post([o] { doors::apply(o); }); };
+    // A quest moved on in another player's game: ours does the same (see quests.h).
+    cb.onQuest = [&names](const QuestProgress& q) {
+        std::string who;
+        if (q.player != kNoPlayer && !q.late) {
+            const auto it = names.find(q.player);
+            who = it != names.end() ? it->second : std::format("Player {}", static_cast<int>(q.player));
+        }
+        main_thread::post([q, who] { quests::apply(q, who); });
+    };
     // Host: a guest walked into a trigger box (an ambush ...); our game runs it. Guest:
     // the host's game ran one; ours runs it too (triggers.h).
     const bool hosting = settings.mode == "host";
@@ -1009,6 +1021,11 @@ void CoopService::Impl::run(std::stop_token stop) {
                 if (host) host->sendCollected(f.item, f.before);
                 else guest->sendCollected(f.item);
             }
+            // Quest stages, objectives and completions of our own game: the party's.
+            for (const auto& c : quests::take()) {
+                if (host) host->sendQuest(c.quest, c.what, c.value);
+                else guest->sendQuest(c.quest, c.what, c.value);
+            }
             // Doors, fridges and lids our own character opened or closed.
             for (const auto& d : doors::take()) {
                 if (host) host->sendOpenState(d.ref, d.open);
@@ -1297,6 +1314,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         objects::clear();
         containers::clear();
         collectibles::clear();
+        quests::clear();
         doors::clear();
         xp::clear();
         triggers::clear();

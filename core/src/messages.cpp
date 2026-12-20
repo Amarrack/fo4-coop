@@ -304,6 +304,14 @@ struct Encoder {
         w.writeU8(m.player);
         w.writeU32(m.item);
     }
+    void operator()(const QuestProgress& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::QuestProgress));
+        w.writeU8(m.player);
+        w.writeU32(m.quest);
+        w.writeU8(static_cast<std::uint8_t>(m.what));
+        w.writeU16(m.value);
+        w.writeU8(m.late ? 1 : 0);
+    }
     void operator()(const OpenState& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::OpenState));
         w.writeU8(m.player);
@@ -655,6 +663,17 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             Collected m;
             m.player = r.readU8();
             m.item = r.readU32();
+            out = m;
+            break;
+        }
+        case MsgType::QuestProgress: {
+            QuestProgress m;
+            m.player = r.readU8();
+            m.quest = r.readU32();
+            m.what = static_cast<QuestChange>(r.readU8());
+            m.value = r.readU16();
+            m.late = r.readU8() != 0;
+            if (!validQuestChange(m.what)) return std::nullopt;
             out = m;
             break;
         }

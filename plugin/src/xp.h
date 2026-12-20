@@ -14,8 +14,8 @@
 // dead flag (ActorFlags::kPartyKill). Kills by anything else (a companion, a turret,
 // another NPC) pay nobody, as in the game alone.
 //
-// Not shared: quest, location, lock, hacking and crafting XP. Each PC runs its own
-// quests and finds its own places, so sharing those would pay twice. Kills outside a
+// Not shared here: location, lock, hacking and crafting XP (each PC finds its own places).
+// Quest XP is shared by quests.h: every game sets the same stages and pays its own player. Kills outside a
 // guest's loaded area (farther than npc_range) aren't paid to that guest.
 // INI xp_share.
 #include <cstdint>
