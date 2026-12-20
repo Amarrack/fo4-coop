@@ -10,6 +10,7 @@
 #include "xp.h"
 #include "triggers.h"
 #include "destruction.h"
+#include "radio.h"
 #include "furniture.h"
 #include "difficulty.h"
 
@@ -131,6 +132,7 @@ void CoopService::configure(const Settings& s) {
     doors::configure(s);
     xp::configure(s);
     destruction::configure(s);
+    radio::configure(s);
     furniture::configure(s);
     difficulty::configure(s);
     world_sync::configure(s);
@@ -162,6 +164,7 @@ void CoopService::start(const Settings& s) {
     doors::configure(s);
     xp::configure(s);
     destruction::configure(s);
+    radio::configure(s);
     furniture::configure(s);
     difficulty::configure(s);
     world_sync::configure(s);
@@ -711,6 +714,8 @@ void CoopService::Impl::run(std::stop_token stop) {
     };
     // Barrels, cars... another player's game saw burn or blow up (see destruction.h).
     cb.onDestruction = [](const Destruction& d) { main_thread::post([d] { destruction::apply(d); }); };
+    // Guest: a radio line started in the host's game; ours plays the same, in step (radio.h).
+    cb.onRadio = [](const RadioLine& r) { main_thread::post([r] { radio::apply(r); }); };
     // Guest: the host's sky and clock (see world_sync.h).
     cb.onWorld = [](const WorldState& w) { main_thread::post([w] { world_sync::apply(w); }); };
     // Dying in co-op: who is down, stimpaks, respawns (see party_life.h).
@@ -1042,6 +1047,10 @@ void CoopService::Impl::run(std::stop_token stop) {
             for (const auto& r : triggers::takeRan())
                 host->sendTriggerRan(r.trigger, r.slot, static_cast<PlayerId>(r.who));
         }
+        // Radio lines our game started: as the host, every guest's radio plays them too.
+        radio::setRole(!host && inSession, host && inSession);
+        if (host && inSession)
+            for (const auto& r : radio::take()) host->sendRadio(r);
         // Breakable things around our own character that burnt or blew up in our game.
         if (inSession && ownPlayer != kNoPlayer) {
             for (const auto& d : destruction::take()) {
@@ -1319,6 +1328,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         xp::clear();
         triggers::clear();
         destruction::clear();
+        radio::clear();
         world_sync::sessionEnded();
         difficulty::sessionEnded();
         party_life::sessionEnded();
