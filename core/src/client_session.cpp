@@ -164,6 +164,8 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (cb_.onContents) cb_.onContents(*holds);
     } else if (auto* got = std::get_if<Collected>(&*msg)) {
         if (got->player != id_ && got->item && cb_.onCollected) cb_.onCollected(*got);
+    } else if (auto* quest = std::get_if<QuestProgress>(&*msg)) {
+        if (quest->player != id_ && quest->quest && cb_.onQuest) cb_.onQuest(*quest);
     } else if (auto* door = std::get_if<OpenState>(&*msg)) {
         if (door->player != id_ && cb_.onOpenState) cb_.onOpenState(*door);
     } else if (auto* broke = std::get_if<Destruction>(&*msg)) {
@@ -315,6 +317,9 @@ void ClientSession::sendContents(ContainerContents contents) {
 
 void ClientSession::sendCollected(std::uint32_t item) {
     if (state_ == State::InSession && item) send(Collected{id_, item});
+}
+void ClientSession::sendQuest(std::uint32_t quest, QuestChange what, std::uint16_t value) {
+    if (state_ == State::InSession && quest && validQuestChange(what)) send(QuestProgress{id_, quest, what, value, false});
 }
 void ClientSession::sendOpenState(std::uint32_t ref, bool open) {
     if (state_ == State::InSession && ref) send(OpenState{id_, ref, open});

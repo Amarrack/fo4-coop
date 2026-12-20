@@ -9,6 +9,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -20,6 +21,11 @@
 #include "wp/transport.h"
 
 namespace wp {
+
+// The same quest change heard again this soon is an echo (each game's copy of a chain of
+// stages reports it), not news.
+inline constexpr Tick kQuestRepeatTicks = kTickRate * 10;
+inline constexpr std::size_t kMaxQuestRecord = 5000;
 
 struct SessionConfig {
     std::string   gameVersion = "1.11.240";
@@ -76,6 +82,9 @@ struct SessionCallbacks {
     std::function<void(const Collected&)>                onCollected;
     // Another player opened or closed a door, a fridge, a box lid... (see OpenState).
     std::function<void(const OpenState&)>                onOpenState;
+    // A quest moved on in another player's game (or, on joining, earlier this session:
+    // `late`): our game does the same to its own copy (see QuestProgress).
+    std::function<void(const QuestProgress&)>            onQuest;
     // Host: a guest's character walked into a trigger box of the world; the host's game
     // is to run it. Guest: the host's game ran a trigger box; ours runs it too (see
     // TriggerEnter in messages.h).
@@ -190,6 +199,10 @@ public:
     // when the party already has it.
     bool sendCollected(std::uint32_t item, bool before = false);
     const std::vector<Collected>& collected() const { return collected_; }
+    // A quest moved on in our own game. Every guest's game does the same, and every guest
+    // who joins later. False when it is no news (the same change was passed on a moment ago).
+    bool sendQuest(std::uint32_t quest, QuestChange what, std::uint16_t value);
+    const std::vector<QuestProgress>& quests() const { return quests_; }
     // Our own character opened (`open`) or closed a door, a fridge, a box lid...
     void sendOpenState(std::uint32_t ref, bool open);
     // Shots our own actors fired and where they landed. Each shot gets its number written
@@ -298,6 +311,11 @@ private:
     // Magazines and bobbleheads the party collected, in order, and their records.
     std::vector<Collected>            collected_;
     std::unordered_set<std::uint32_t> collectedIds_;
+    // Quest progress this session, in order (told to whoever joins later), and when each
+    // change was last passed on: the same one again within kQuestRepeatTicks is an echo.
+    std::vector<QuestProgress>        quests_;
+    std::map<std::tuple<std::uint32_t, std::uint8_t, std::uint16_t>, Tick> questHeard_;
+    bool noteQuest(const QuestProgress& q);
     // What was last opened or closed by a player, per reference: told to whoever joins later.
     std::unordered_map<std::uint32_t, bool> openStates_;
     void noteOpenState(const OpenState& o);
@@ -351,6 +369,8 @@ public:
     void sendContents(ContainerContents contents);
     // Our own character collected a magazine or a bobblehead: the host passes it on.
     void sendCollected(std::uint32_t item);
+    // A quest moved on in our own game: the host passes it on.
+    void sendQuest(std::uint32_t quest, QuestChange what, std::uint16_t value);
     // Our own character opened (`open`) or closed a door, a fridge, a box lid...
     void sendOpenState(std::uint32_t ref, bool open);
     // Shots our own actors fired and where they landed. Each shot gets its number written

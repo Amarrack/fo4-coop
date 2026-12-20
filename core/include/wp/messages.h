@@ -11,7 +11,9 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 20;  // 20: Dec 20 merge of PRs 18-23 (itemOf + trigger box broadcast)
+inline constexpr std::uint16_t kProtocolVersion = 22;  // 22: QuestProgress (quest stages, objectives and completions shared)
+                                                       // 21: skin tone, body tint and face tint layers in Appearance
+                                                      // 20: Dec 20 merge of PRs 18-23 (itemOf + trigger box broadcast)
                                                       // 19: ObjectState.itemOf (a copy of someone's dropped item moved
                                                       // by another player names the dropper's id, not the mover's copy)
                                                       // 19: the host tells guests every trigger box it ran
@@ -56,6 +58,7 @@ enum class MsgType : std::uint8_t {
     OpenState,
     TriggerEnter,
     Destruction = 60,  // fixed number: other branches add types after ContainerContents
+    QuestProgress = 61,  // fixed number, for the same reason
 };
 
 enum class RejectReason : std::uint8_t {
@@ -282,6 +285,20 @@ struct BoneSlider {
     float         t[9] = {};  // position, rotation, scale (x, y, z each)
 };
 
+inline constexpr std::size_t kMaxTintLayers = 128;
+
+// One face tint layer from character creation (skin tone, lipstick, brows, scars ...).
+// `id` names the race's tint template entry; `type` is BGSCharacterTint::EntryType
+// (0 mask, 1 palette, 2 texture). Palette layers also carry a colour.
+struct TintLayer {
+    std::uint8_t  type = 0;
+    std::uint16_t id = 0;
+    std::uint8_t  value = 0;    // strength, 0..100
+    std::uint32_t color = 0;    // palette only: packed colour as the game keeps it
+    std::uint16_t swatch = 0;   // palette only: which swatch was picked
+    bool operator==(const TintLayer&) const = default;
+};
+
 struct Appearance {
     NetId                      avatar = kInvalidNetId;
     bool                       female = false;
@@ -295,6 +312,8 @@ struct Appearance {
     std::vector<float>         regionSliders;
     std::vector<std::pair<std::uint32_t, float>> morphSliders;
     std::vector<BoneSlider>    boneSliders;
+    std::uint8_t               bodyTint[4] = {};  // body skin colour, RGBA (all 0 = unknown)
+    std::vector<TintLayer>     tints;             // face tint layers, skin tone included
     std::uint32_t              revision = 0;     // local bookkeeping, not sent
 };
 
@@ -460,12 +479,41 @@ struct Destruction {
     bool          operator==(const Destruction&) const = default;
 };
 
+// Quest progress is the party's, not one player's (Nick, Dec 20: "if a quest completes for
+// one player it completes for all and they each get the XP and any rewards").
+// A quest moved on in one player's game: a stage was set, an objective was shown, done or
+// failed, or the quest was completed. Every other game does the same to its own copy of
+// the quest, with its own character, so each game runs the stage's script and pays its own
+// player the quest's XP, items and caps. The host is the referee: it keeps the record of
+// the session, passes each change on once (the same change heard again within a few
+// seconds, as every game's copy of a chain of stages reports it, is dropped) and tells it
+// to whoever joins later (`late`). `player` is who made it happen (the host fills it in for
+// guests).
+enum class QuestChange : std::uint8_t {
+    Stage = 1,          // `value` = the stage number
+    ObjectiveShown,     // `value` = the objective's index
+    ObjectiveDone,
+    ObjectiveFailed,
+    Completed,          // the quest as a whole (value unused)
+};
+struct QuestProgress {
+    PlayerId      player = kNoPlayer;
+    std::uint32_t quest = 0;    // the quest's record (QUST)
+    QuestChange   what = QuestChange::Stage;
+    std::uint16_t value = 0;
+    bool          late = false; // told to someone who joined after it happened
+    bool          operator==(const QuestProgress&) const = default;
+};
+inline bool validQuestChange(QuestChange c) {
+    return c >= QuestChange::Stage && c <= QuestChange::Completed;
+}
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat, ActorSnapshot,
                              OwnershipChange, InteractRequest, InteractResult, HitEvent, Chat, Appearance,
                              Equipment, Ping, Pong, AnimEvent, NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves,
                              ObjectRest, ObjectGone, Shots, WorldState, PlayerLife, StimpakRequest,
                              StimpakUsed, RespawnRequest, PartyRespawn, PlayerArea, ContainerChange,
-                             ContainerContents, Collected, OpenState, TriggerEnter, Destruction>;
+                             ContainerContents, Collected, OpenState, TriggerEnter, Destruction, QuestProgress>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

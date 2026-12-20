@@ -82,6 +82,13 @@ void readInto(Settings& s, const std::string& path) {
             else if (key == "menus_run_pipboy") s.menusRunPipboy = toBool(val);
             continue;
         }
+        if (key.starts_with("vats_")) {
+            if (key == "vats_realtime") s.vatsRealtime = toBool(val);
+            else if (key == "vats_settings") s.vatsSettings = splitList(val);
+            else if (key == "vats_time_guard") s.vatsTimeGuard = toBool(val);
+            else if (key == "vats_probe") s.vatsProbe = toBool(val);
+            continue;
+        }
         if (key == "intro_skip_radio") {
             s.introSkipRadio = toBool(val);
             continue;
@@ -189,6 +196,10 @@ void readInto(Settings& s, const std::string& path) {
         // of the chain above starts with "log_", which the last link below catches).
         if (key == "aggro_rules") s.aggroRules = toBool(val);
         else if (key == "force_difficulty") s.forceDifficulty = toBool(val);
+        else if (key == "quest_sync") s.questSync = toBool(val);
+        else if (key == "quest_objectives") s.questObjectives = toBool(val);
+        else if (key == "quest_catch_up") s.questCatchUp = toBool(val);
+        else if (key == "quest_skip") s.questSkip = splitList(val);
         else if (key == "restore_difficulty") s.restoreDifficulty = toBool(val);
         else if (key == "aggro_order") s.aggroOrder = toBool(val);
         else if (key == "aggro_sight") s.aggroSight = toBool(val);

@@ -1,6 +1,7 @@
 #include "looks.h"
 #include "diag.h"
 
+#include <cstring>
 #include <format>
 #include <memory>
 
@@ -25,6 +26,34 @@ T* gameNew(Args&&... args) {
     return mem ? std::construct_at(static_cast<T*>(mem), std::forward<Args>(args)...) : nullptr;
 }
 
+namespace Tint = RE::BGSCharacterTint;
+
+std::size_t tintCount(const Tint::Entries* e) { return e ? e->entriesA.size() : 0; }
+
+// The race's tint template entry (skin tone, lipstick, a scar ...) with this unique id.
+const Tint::Template::Entry* findTintTemplate(const RE::TESRace* race, bool female, std::uint16_t id) {
+    auto* face = race ? race->faceRelatedData[female ? 1 : 0] : nullptr;
+    auto* groups = face ? face->tintingTemplate : nullptr;
+    if (!groups) return nullptr;
+    for (auto* g : groups->groups)
+        if (g)
+            for (auto* te : g->entries)
+                if (te && te->uniqueID == id) return te;
+    return nullptr;
+}
+
+// A tint layer object of the game's own kind (its vtable), on the game's heap so the game
+// can free it with the base NPC's other face data.
+template <class T>
+T* newTintEntry() {
+    void* mem = RE::malloc(sizeof(T));
+    if (!mem) return nullptr;
+    std::memset(mem, 0, sizeof(T));
+    auto* e = static_cast<T*>(mem);
+    REX::EMPLACE_VTABLE<T>(e);
+    return e;
+}
+
 // Runtime FormIDs for stand-in bases, far above the ones the game hands out.
 std::uint32_t g_nextFormID = 0xFFF00000;
 
@@ -36,12 +65,15 @@ std::string describeBase(const RE::TESNPC* npc) {
     return std::format(
         "{:08X} race {:08X} skin {:08X} class {:08X} combat style {:08X} voice {:08X} outfit {:08X} "
         "head parts {} face NPC {:08X} head data {} flags {:08X} template flags {:04X} template {:08X} (type {}) "
-        "height {:.2f} packages list {:08X} from file {}",
+        "height {:.2f} packages list {:08X} tints {} body tint {:02X}{:02X}{:02X}{:02X} from file {}",
         npc->GetFormID(), idOf(npc->formRace), idOf(npc->formSkin), idOf(npc->cl), idOf(npc->combatStyle),
         idOf(npc->voiceType), idOf(npc->defOutfit), static_cast<int>(npc->numHeadParts), idOf(npc->faceNPC),
         npc->headRelatedData != nullptr, npc->actorData.actorBaseFlags.underlying(),
         npc->actorData.templateUseFlags.underlying(), idOf(tmpl), tmpl ? static_cast<int>(tmpl->GetFormType()) : -1,
-        npc->height, idOf(npc->defaultPackList), npc->GetFile(0) != nullptr);
+        npc->height, idOf(npc->defaultPackList), tintCount(npc->tintingData),
+        static_cast<std::uint8_t>(npc->bodyTintColorR), static_cast<std::uint8_t>(npc->bodyTintColorG),
+        static_cast<std::uint8_t>(npc->bodyTintColorB), static_cast<std::uint8_t>(npc->bodyTintColorA),
+        npc->GetFile(0) != nullptr);
 }
 
 bool canWearOnStandIn(const RE::TESForm* item) {
@@ -83,6 +115,33 @@ Appearance readAppearance(RE::PlayerCharacter* player) {
                                    t.rotation.z, t.scale.x,    t.scale.y,    t.scale.z};
             std::copy(std::begin(vals), std::end(vals), s.t);
             a.boneSliders.push_back(s);
+        }
+
+    // Skin colour. The face's skin tone, makeup, brows and scars are tint layers; the body
+    // has one colour of its own. Without them a stand-in shows the template's light skin.
+    a.bodyTint[0] = static_cast<std::uint8_t>(npc->bodyTintColorR);
+    a.bodyTint[1] = static_cast<std::uint8_t>(npc->bodyTintColorG);
+    a.bodyTint[2] = static_cast<std::uint8_t>(npc->bodyTintColorB);
+    a.bodyTint[3] = static_cast<std::uint8_t>(npc->bodyTintColorA);
+    if (!a.faceDetails && player->complexion) a.faceDetails = player->complexion->GetFormID();
+    // The player keeps a tint list of its own next to the base NPC's; use whichever has layers,
+    // the player's first (that is the one character creation edits).
+    const Tint::Entries* tints = player->tintingData;
+    if (!tintCount(tints)) tints = npc->tintingData;
+    if (tints)
+        for (auto* e : tints->entriesA) {
+            if (!e || a.tints.size() >= kMaxTintLayers) continue;
+            TintLayer t;
+            const auto type = e->GetType();
+            t.type = static_cast<std::uint8_t>(type);
+            t.id = e->idLink;
+            t.value = e->tintingValue;
+            if (type == Tint::EntryType::kPalette) {
+                auto* pe = static_cast<const Tint::PaletteEntry*>(e);
+                t.color = pe->tintingColor;
+                t.swatch = pe->swatchID;
+            }
+            a.tints.push_back(t);
         }
     return a;
 }
@@ -185,8 +244,53 @@ void applyLook(RE::TESNPC* npc, const Appearance& look, const std::vector<std::s
         }
         npc->facialBoneRegionSliderValues = bones;
     }
-    // Skin tone and makeup (tint layers) still come from the template; next step.
+    if (want("skin")) {
+        if (look.bodyTint[0] || look.bodyTint[1] || look.bodyTint[2] || look.bodyTint[3]) {
+            LOG_D(Looks, "step: body tint {:02X}{:02X}{:02X}{:02X}", look.bodyTint[0], look.bodyTint[1],
+                  look.bodyTint[2], look.bodyTint[3]);
+            npc->bodyTintColorR = static_cast<std::int8_t>(look.bodyTint[0]);
+            npc->bodyTintColorG = static_cast<std::int8_t>(look.bodyTint[1]);
+            npc->bodyTintColorB = static_cast<std::int8_t>(look.bodyTint[2]);
+            npc->bodyTintColorA = static_cast<std::int8_t>(look.bodyTint[3]);
+        }
+        // Each layer points at the race's template entry for it, so layers are matched by id
+        // against the stand-in's own race and sex; one the race doesn't know is left out.
+        if (look.tints.empty()) return;
+        auto* entries = gameNew<Tint::Entries>();
+        std::size_t missing = 0;
+        for (const auto& t : look.tints) {
+            const auto* tmpl = findTintTemplate(npc->formRace, look.female, t.id);
+            if (!tmpl) {
+                ++missing;
+                continue;
+            }
+            Tint::Entry* e = nullptr;
+            switch (static_cast<Tint::EntryType>(t.type)) {
+                case Tint::EntryType::kPalette: {
+                    auto* pe = newTintEntry<Tint::PaletteEntry>();
+                    if (pe) {
+                        pe->tintingColor = t.color;
+                        pe->swatchID = t.swatch;
+                    }
+                    e = pe;
+                    break;
+                }
+                case Tint::EntryType::kMask: e = newTintEntry<Tint::MaskEntry>(); break;
+                case Tint::EntryType::kTexture: e = newTintEntry<Tint::TextureSetEntry>(); break;
+                default: ++missing; continue;
+            }
+            if (!e) continue;
+            // The header types this as an Entry*, but it holds the template entry.
+            e->templateEntry = reinterpret_cast<Tint::Entry*>(const_cast<Tint::Template::Entry*>(tmpl));
+            e->idLink = t.id;
+            e->tintingValue = t.value;
+            entries->entriesA.push_back(e);
+        }
+        LOG_D(Looks, "step: {} face tint layers ({} not found in the race's template)", entries->entriesA.size(),
+              missing);
+        npc->tintingData = entries;  // the old list may be the template's: leave it alone
     }
+}
 
 RE::TESNPC* makeStandInBase(RE::TESNPC* tmpl, const Appearance* look, const std::vector<std::string>& partList) {
     if (!tmpl) return nullptr;

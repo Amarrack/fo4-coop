@@ -111,6 +111,10 @@ TEST_CASE("Appearance and Equipment round-trip") {
     b.key = 42;
     b.t[8] = 1.5f;
     a.boneSliders.push_back(b);
+    a.bodyTint[0] = 0x5A;
+    a.bodyTint[3] = 0xFF;
+    a.tints.push_back({1, 0x0C12, 80, 0xFF3A2410, 7});
+    a.tints.push_back({0, 0x0201, 35, 0, 0});
     auto back = decode(encode(a));
     REQUIRE(back);
     auto* got = std::get_if<Appearance>(&*back);
@@ -123,6 +127,11 @@ TEST_CASE("Appearance and Equipment round-trip") {
     CHECK(got->morphSliders[1].second == doctest::Approx(-1.0f));
     REQUIRE(got->boneSliders.size() == 1);
     CHECK(got->boneSliders[0].t[8] == doctest::Approx(1.5f));
+    CHECK(got->bodyTint[0] == 0x5A);
+    CHECK(got->bodyTint[3] == 0xFF);
+    REQUIRE(got->tints.size() == 2);
+    CHECK(got->tints[0] == a.tints[0]);
+    CHECK(got->tints[1] == a.tints[1]);
     CHECK(isReliable(a));
 
     Equipment e;

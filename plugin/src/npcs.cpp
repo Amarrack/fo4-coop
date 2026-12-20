@@ -23,6 +23,7 @@
 #include "shots.h"
 #include "triggers.h"
 #include "wp/interpolation.h"
+#include "quests.h"
 #include "xp.h"
 
 namespace wp::plugin::npcs {
@@ -1268,6 +1269,7 @@ std::vector<std::string> debugLines() {
     }
     for (auto& line : aggro::debugLines()) lines.push_back(std::move(line));
     for (auto& line : xp::debugLines()) lines.push_back(std::move(line));
+    for (auto& line : quests::debugLines()) lines.push_back(std::move(line));
     for (auto& line : objects::debugLines()) lines.push_back(std::move(line));
     for (auto& line : triggers::debugLines()) lines.push_back(std::move(line));
     return lines;

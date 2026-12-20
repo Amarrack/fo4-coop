@@ -193,6 +193,21 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
                                         static_cast<int>(peer.id), got->item, collected_.size()));
         if (cb_.onCollected) cb_.onCollected(*got);
         broadcast(*got, peer.id);
+    } else if (auto* quest = std::get_if<QuestProgress>(&*msg)) {
+        if (!quest->quest || !validQuestChange(quest->what)) return;
+        quest->player = peer.id;          // a player speaks for itself only
+        quest->late = false;
+        if (!noteQuest(*quest)) {
+            log(LogLevel::Debug, std::format("host: player {} quest {:08X} change {} {}: passed on a moment ago",
+                                             static_cast<int>(peer.id), quest->quest, static_cast<int>(quest->what),
+                                             quest->value));
+            return;
+        }
+        log(LogLevel::Info, std::format("host: player {} quest {:08X} change {} {}; every player's game does the same",
+                                        static_cast<int>(peer.id), quest->quest, static_cast<int>(quest->what),
+                                        quest->value));
+        if (cb_.onQuest) cb_.onQuest(*quest);
+        broadcast(*quest, peer.id);
     } else if (auto* door = std::get_if<OpenState>(&*msg)) {
         if (!door->ref) return;
         door->player = peer.id;           // a player speaks for itself only
@@ -396,6 +411,11 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
 
     // Every magazine and bobblehead the party has: the newcomer gets what they give too.
     for (const auto& got : collected_) sendTo(peer, got);
+    // How the party's quests moved on this session: the newcomer's game catches up.
+    for (auto q : quests_) {
+        q.late = true;
+        sendTo(peer, q);
+    }
     // Doors, fridges and lids players opened (or closed again) before this player came.
     for (const auto& [ref, open] : openStates_) sendTo(peer, OpenState{kNoPlayer, ref, open});
     // Barrels, cars... that burnt or blew up before this player came.
@@ -627,6 +647,23 @@ bool HostSession::sendCollected(std::uint32_t item, bool before) {
     const Collected got{before ? kNoPlayer : kHostPlayer, item};
     collected_.push_back(got);
     broadcast(got);
+    return true;
+}
+
+bool HostSession::noteQuest(const QuestProgress& q) {
+    const auto key = std::make_tuple(q.quest, static_cast<std::uint8_t>(q.what), q.value);
+    auto it = questHeard_.find(key);
+    if (it != questHeard_.end() && now_ - it->second < kQuestRepeatTicks) return false;
+    questHeard_[key] = now_;
+    if (quests_.size() < kMaxQuestRecord) quests_.push_back(q);
+    return true;
+}
+
+bool HostSession::sendQuest(std::uint32_t quest, QuestChange what, std::uint16_t value) {
+    if (!quest || !validQuestChange(what)) return false;
+    const QuestProgress q{kHostPlayer, quest, what, value, false};
+    if (!noteQuest(q)) return false;
+    broadcast(q);
     return true;
 }
 

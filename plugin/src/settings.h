@@ -58,6 +58,11 @@ struct Settings {
     bool                     menusRunShowWorld = true;  // Esc menu: its "hide the 3D world" switch is turned off
     bool                     menusRunPipboy = false;  // experimental: the Pip-Boy too (Dec 20 test: empty screen, stuck)
     bool                     menusRunBlur = false;  // 1 = keep the blurred backdrop (a still picture: the world looks paused)
+    // Co-op VATS, Fallout 76 style (vats.h): in a session VATS never slows the world.
+    bool                     vatsRealtime = true;
+    std::vector<std::string> vatsSettings = {"fVATSTimeMultTargetSelect=1.0", "fVATSPlayerDamageMult=1.0"};
+    bool                     vatsTimeGuard = true;  // put the game clock back to x1 while VATS is open
+    bool                     vatsProbe = true;      // "vats:" log lines while VATS is open
     // One-off animations: the events our player's graph accepts are replayed on the
     // stand-ins elsewhere. animEventSkip: names never sent.
     bool                     animEvents = true;
@@ -89,7 +94,7 @@ struct Settings {
     std::string              standinTemplate = "player";
     bool                     syncLooks = true;    // experimental: face, hair and body on the ESL stand-ins (on since the fifth Steam test)
     // Which parts of the look to copy, for narrowing down problems:
-    // sex, race, headparts, colors, body, morphs, bones (or all).
+    // sex, race, headparts, colors, body, morphs, bones, skin (or all).
     std::vector<std::string> lookParts = {"all"};
     bool                     syncGear = true;     // equipped armor, clothes and weapons
     bool                     syncMods = true;     // and the parts attached to weapons, the engine's way (on since the fifth Steam test)
@@ -149,6 +154,10 @@ struct Settings {
     bool                     containerTruth = true;  // ... and a guest's containers are made to hold what the host's hold
     bool                     shareCollectibles = true;   // a magazine or bobblehead anyone collects is given to every player
     bool                     collectibleFallback = true; // ... and its perk or stat is given directly when the item alone did not
+    bool                     questSync = true;       // quest stages, objectives and completions are the party's (quests.h)
+    bool                     questObjectives = true; // ... objectives too, not only stages
+    bool                     questCatchUp = true;    // ... and a late joiner's game catches up on this session's changes
+    std::vector<std::string> questSkip = {"MQ101*", "COM*", "Followers"};  // editor IDs never shared; * = starts with
     bool                     syncDoors = true;       // doors, fridges and lids a player opens or closes do the same on every PC
     bool                     syncDestruction = true; // barrels, cars... that burn or blow up in one game do so in every game
     bool                     forceDifficulty = true;   // a guest's game plays on the host's difficulty (Survival included) for the session

@@ -24,7 +24,7 @@ item goes in brackets after it.
 | 1. MVP: walk and fight together | Two friends clear Concord | 2 players, 2 PCs, 30 minutes in Concord, no crash, no visible desync | 🔨 In progress |
 | 2. A real session | Four players, a long session | 2 hours, 4 players, survives one forced disconnect | 🔨 A few items built early |
 | 3. Play the story | Quests and dialogue together | Main quest through Diamond City, no console commands | ⬜ |
-| 4. Fallout-specific systems | VATS, settlements, power armor, Vertibirds | Public beta on Nexus Mods | ⬜ |
+| 4. Fallout-specific systems | VATS, settlements, power armor, Vertibirds | Public beta on Nexus Mods | 🔨 VATS started |
 
 ---
 
@@ -68,7 +68,7 @@ desync, and the desync detector logs nothing it could not correct.
 
 - [x] ✅ Stand-ins in the player's live gear and weapons
 - [x] ✅ Stand-ins move with real animations (walk, run, sneak, jump, attacks)
-- [ ] ⬜ Stand-ins show the player's own face and body (Nick: near the very end)
+- [ ] 🔨 Stand-ins show the player's own face and body: head parts, morphs, bones, hair colour (built); skin tone, face tint layers and body skin colour (protocol 21, untested) (Nick: near the very end)
 - [ ] 🧪 Stand-ins never act like NPCs: no AI fights, no chatter, no talking to them
 - [ ] 🧪 Areas: a stand-in disappears when its player goes into another interior and comes back with them
 - [ ] 🔨 Stay together: area tracking is built; the rule that keeps the party in the host's area is not
@@ -84,7 +84,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] 🧪 Enemies hit other players: a hit on a stand-in reaches that player
 - [ ] 🧪 Enemies the host's game spawns appear for guests
 - [ ] 🧪 Threat rules: who each enemy attacks (damage, distance, sight, taunt, stealth)
-- [ ] 🔨 Guest world suppression: guest-only spawns are hidden and ambush triggers run on the host (PR 6); guest AI and quest scripts still run
+- [ ] 🔨 Guest world suppression: guest-only spawns are hidden and ambush triggers run on the host (PR 6); guest AI and quest scripts still run (what a guest's quest scripts change is shared with the party, PR 28)
 - [ ] 🔨 Host-rolled loot: containers show the host's contents; leveled and legendary spawns are not rolled by the host yet
 - [ ] 🔨 Weapon fire seen by everyone: a shot probe logs projectiles; shots are not sent yet
 - [ ] 🔨 Grenades and explosions: burning and exploding barrels and cars (PR 9); thrown grenades, molotovs and missiles not yet
@@ -120,7 +120,7 @@ desync, and the desync detector logs nothing it could not correct.
 
 - [ ] 🧪 Escape menu, Pip-Boy and other menus keep the world running (PR 8)
 - [ ] ⬜ Alt-tab and loading screens don't pause the session
-- [ ] ⬜ No slow motion: VATS, Jet, Overdrive and kill cams
+- [ ] 🔨 No slow motion: VATS, Jet, Overdrive and kill cams (VATS and its kill cams built in PR 27; Jet and Overdrive not yet)
 
 ---
 
@@ -156,7 +156,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] ⬜ Teleport to party (cooldown; not in combat or Survival)
 - [ ] ⬜ Exact time and weather for everyone (one clock, one sky)
 - [ ] ⬜ Party sleep and wait: lying in a bed is the yes
-- [ ] ⬜ Quest stage and objective mirroring
+- [ ] 🧪 Quest stage and objective mirroring: a stage, objective or completion in any player's game is done in every game, and each game pays its own player the quest's XP and rewards; late joiners catch up (PR 28)
 - [ ] ⬜ Synced radio: same song at the same moment (proposed for Phase 2)
 
 ### Combat and effects
@@ -191,7 +191,7 @@ desync, and the desync detector logs nothing it could not correct.
 **Delivers:** quests, dialogue and companions shared by the party.
 **Gate:** the group completes the main quest through Diamond City without console commands.
 
-- [ ] ⬜ Host quest sync, guests credited for quest objectives
+- [ ] 🔨 Host quest sync, guests credited for quest objectives: stages, objectives, completions and rewards shared (PR 28); still missing: reward only for players nearby, quest failure, major-choice vote, holding guests' own quest scripts
 - [ ] ⬜ Dialogue lock: one talker at a time, major-choice vote (host breaks a tie)
 - [ ] ⬜ NPC voice lines heard by nearby players
 - [ ] ⬜ Shared quest log: partners' tracked quests and markers, quest-item carrier
@@ -207,12 +207,12 @@ desync, and the desync detector logs nothing it could not correct.
 
 ---
 
-## Phase 4: Fallout-specific systems ⬜
+## Phase 4: Fallout-specific systems 🔨
 
 **Delivers:** the big Fallout systems, and a public release.
 **Gate:** public beta on Nexus Mods.
 
-- [ ] ⬜ Co-op VATS without slow motion (Fallout 76 style)
+- [ ] 🔨 Co-op VATS without slow motion (Fallout 76 style): step 1 built, untested (PR 27): no slowdown while picking targets, full damage taken in VATS, game clock held at x1 during shot playback, `vats:` log probe. Still to do: fire on the trigger without the cinematic playback camera; AP drain while locked on
 - [ ] ⬜ Shared settlements and Workshop mode, two players building at once, shared build limit
 - [ ] ⬜ Settlement simulation: settlers, happiness, supply lines, production, power
 - [ ] ⬜ Workshop attack and defense alerts for everyone
