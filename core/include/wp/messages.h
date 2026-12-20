@@ -202,6 +202,9 @@ struct ObjectState {
     Vec3          pos;
     Vec3          angle;
     Vec3          vel;                 // units per second, for the receiver's glide
+    // How many of the item lie there as one pile (a dropped stack of 50 rounds is one
+    // reference holding 50). 0 = not known / one.
+    std::uint16_t count = 0;
     bool operator==(const ObjectState&) const = default;
 };
 inline constexpr std::size_t kMaxBatchObjects = 32;

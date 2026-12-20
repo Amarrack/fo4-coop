@@ -693,6 +693,7 @@ TEST_CASE("loose objects: moves, rest and gone reach everyone, owned by whoever 
     can.pos = {100, -200, 30.5f};
     can.angle = {0.5f, -0.25f, 3.0f};
     can.vel = {120, 0, -300};
+    can.count = 50;
     host.sendObjects({can}, false);
     pump();
     REQUIRE(aGot.moves.size() == 1);
@@ -704,6 +705,7 @@ TEST_CASE("loose objects: moves, rest and gone reach everyone, owned by whoever 
     CHECK(aGot.moves[0].angle.x == doctest::Approx(0.5f).epsilon(0.01));
     CHECK(aGot.moves[0].angle.y == doctest::Approx(6.2832f - 0.25f).epsilon(0.01));  // wrapped into 0..2pi
     CHECK(aGot.moves[0].vel.z == doctest::Approx(-300).epsilon(0.01));
+    CHECK(aGot.moves[0].count == 50);  // a dropped pile keeps its size
 
     // A guest's object: the host hears it, stamps the owner, and passes it on.
     can.owner = 3;  // whatever a guest claims
