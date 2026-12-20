@@ -476,14 +476,13 @@ struct Mirror {
     clock::time_point enableAt{};
     int               weaponTicks = 0, weaponTries = 0;
     int               events = 0, eventsTaken = 0, eventLogs = 0;
-    int               gaitFixes = 0, gaitFixLogs = 0;  // refused move events taken after all (npc_gait_fix)
-    clock::time_point resetAt{};                       // last returnToDefault sent for that
-    // The host's last walk change (MoveStart, ToTrotForward, MoveStop ...) and whether our
-    // copy took it. While it did not and the host's actor still moves, it is tried again.
-    std::string       lastGait;
-    bool              lastGaitTaken = true;
-    clock::time_point gaitRetryAt{}, gaitLogAt{};
-    int               gaitRetries = 0, gaitLogs = 0;
+    // Walk changes (npc_gait_fix). wantGait: the host's last one (MoveStart, ToTrotForward,
+    // MoveStop ...); ourGait: the last one our copy took ("" = standing, after a reset).
+    // While they differ, wantGait is sent again every frame until our graph takes it.
+    std::string       wantGait, ourGait;
+    clock::time_point wantSince{}, gaitLogAt{};
+    int               framesTried = 0;
+    int               gaitCaught = 0, gaitMissed = 0, gaitLogs = 0;
     float             firstGap = 0.f;        // how far our copy was when we first took it over, meters
     float             worstGap = 0.f;        // worst distance found before a placement since the last state line
     clock::time_point stateAt{};
@@ -751,47 +750,46 @@ std::string gaitValues(RE::Actor* actor) {
                        state, walkRun, static_cast<int>(actor->DoGetSitSleepState()));
 }
 
-// Dogmeat still slid on a guest's screen after the retry in playEvent (Dec 20, second
-// test): a refused walk change is only tried when the next host event comes. So while the
-// host's actor moves and our copy has not taken the host's last walk change, it is tried
-// again every half second (MoveStart first); once every 2 s a line says what our copy's
-// graph shows, for the first minute of movement (npc_gait_fix).
-void keepGait(RE::Actor* actor, Mirror& m, const ActorState& s, clock::time_point now) {
-    if (!g_gaitFix || m.lastGait.empty()) return;
+// Our copy follows the host's walk changes (Dogmeat, Dec 20). A dog's graph takes a gait
+// change only at some moments of its step, so a host event replayed once is often refused
+// (40% in the first test). The game itself keeps sending such a change until the graph
+// takes it; so do we: every frame, for up to 3 s (frame()). Forcing the graph back to its
+// default state to make it take one (the second build) made it worse: the reset stops the
+// legs, and the copy slid in a standing pose.
+bool isStop(const std::string& gait) { return _stricmp(gait.c_str(), "MoveStop") == 0; }
+
+void chaseGait(RE::Actor* actor, Mirror& m, clock::time_point now) {
+    if (m.wantGait.empty() || m.wantGait == m.ourGait) return;
+    if (now - m.wantSince > std::chrono::seconds(3)) {
+        ++m.gaitMissed;
+        if (m.gaitLogs++ < 40)
+            LOG_D(Sync, "npc {:08X} ({}): our copy did not take the host's '{}' in 3 s ({} frames; ours last took '{}'); {}",
+                  m.refForm, m.name, m.wantGait, m.framesTried, m.ourGait, gaitValues(actor));
+        m.ourGait = m.wantGait;  // stop sending; the next host change starts again
+        return;
+    }
+    ++m.framesTried;
+    anim_spy::Origin origin("the host's npc event");
+    // From standing a walk change needs a MoveStart first.
+    if (!isStop(m.wantGait) && (m.ourGait.empty() || isStop(m.ourGait)) && _stricmp(m.wantGait.c_str(), "MoveStart") != 0) {
+        if (actor->NotifyAnimationGraphImpl(RE::BSFixedString("MoveStart"))) m.ourGait = "MoveStart";
+    }
+    if (actor->NotifyAnimationGraphImpl(RE::BSFixedString(m.wantGait.c_str()))) {
+        m.ourGait = m.wantGait;
+        ++m.gaitCaught;
+        if (m.gaitLogs++ < 40)
+            LOG_D(Sync, "npc {:08X} ({}): our copy took the host's '{}' after {} frames ({} caught up so far)", m.refForm,
+                  m.name, m.wantGait, m.framesTried, m.gaitCaught);
+    }
+}
+
+void logGait(RE::Actor* actor, Mirror& m, const ActorState& s, clock::time_point now) {
     const float speed = std::hypot(s.vel.x, s.vel.y);
-    const bool moving = speed > 40.f;
-    const bool stop = _stricmp(m.lastGait.c_str(), "MoveStop") == 0;
-    if (!m.lastGaitTaken && moving != stop && now >= m.gaitRetryAt) {
-        m.gaitRetryAt = now + std::chrono::milliseconds(500);
-        ++m.gaitRetries;
-        bool taken = false;
-        {
-            anim_spy::Origin origin("the host's npc event");
-            if (!stop) actor->NotifyAnimationGraphImpl(RE::BSFixedString("MoveStart"));
-            taken = actor->NotifyAnimationGraphImpl(RE::BSFixedString(m.lastGait.c_str()));
-            if (!taken && m.gaitRetries % 4 == 0) {  // every 2 s: from the default state
-                actor->NotifyAnimationGraphImpl(RE::BSFixedString("returnToDefault"));
-                if (stop) {
-                    taken = true;
-                } else {
-                    actor->NotifyAnimationGraphImpl(RE::BSFixedString("MoveStart"));
-                    taken = actor->NotifyAnimationGraphImpl(RE::BSFixedString(m.lastGait.c_str()));
-                }
-            }
-        }
-        m.lastGaitTaken = taken;
-        if (m.gaitLogs < 40) {
-            ++m.gaitLogs;
-            LOG_D(Sync, "npc {:08X} ({}): the host's '{}' tried again (host speed {:.0f}, try {}): {}; {}", m.refForm,
-                  m.name, m.lastGait, speed, m.gaitRetries, taken ? "taken" : "NOT taken", gaitValues(actor));
-        }
-    }
-    if (moving && now - m.gaitLogAt > std::chrono::seconds(2) && m.gaitLogs < 40) {
-        m.gaitLogAt = now;
-        ++m.gaitLogs;
-        LOG_D(Sync, "npc {:08X} ({}) gait: host speed {:.0f}, host's last walk change '{}' ({} by ours); ours: {}",
-              m.refForm, m.name, speed, m.lastGait, m.lastGaitTaken ? "taken" : "NOT taken", gaitValues(actor));
-    }
+    if (speed < 40.f || now - m.gaitLogAt < std::chrono::seconds(2) || m.gaitLogs >= 40) return;
+    m.gaitLogAt = now;
+    ++m.gaitLogs;
+    LOG_D(Sync, "npc {:08X} ({}) gait: host speed {:.0f}, host's walk change '{}', ours took '{}'; ours: {}", m.refForm,
+          m.name, speed, m.wantGait, m.ourGait, gaitValues(actor));
 }
 
 // First sight of one of the host's actors: which of our references is it?
@@ -1020,7 +1018,7 @@ void apply(const std::vector<View>& views) {
                 LOG_D(Sync, "npc {:08X} ({}): restrained by script (npc_restrain): {}", v.refForm, m.name,
                       sent ? "call sent" : "call REFUSED");
             }
-            keepGait(actor, m, s, now);
+            logGait(actor, m, s, now);
             const bool wantDrawn = (s.flags & ActorFlags::kWeaponDrawn) != 0;
             anim_drive::setWeaponWant(actor, wantDrawn);
             if (actor->GetWeaponMagicDrawn() == wantDrawn) {
@@ -1114,6 +1112,7 @@ void frame() {
         const auto& s = m.target;
         actor->SetPosition(RE::NiPoint3(s.pos.x + s.vel.x * dt, s.pos.y + s.vel.y * dt, s.pos.z + s.vel.z * dt), true);
         actor->SetHeading(s.yaw);
+        if (g_gaitFix && g_events && m.driven == actor) chaseGait(actor, m, now);
     }
 }
 
@@ -1126,47 +1125,18 @@ void playEvent(NetId id, const std::string& name) {
     auto* actor = m.localRef ? loadedActor(m.localRef) : nullptr;
     if (!actor || isDead(actor)) return;
     bool taken = false;
-    const char* fixedBy = nullptr;
     {
         anim_spy::Origin origin("the host's npc event");
-        const RE::BSFixedString event(name.c_str());
-        taken = actor->NotifyAnimationGraphImpl(event);
-        // Our copy's graph is in another state than the host's (it missed a MoveStart while
-        // it was not ours yet, or sat in an idle the host's had left), so it refuses the
-        // host's next gait change and plays the wrong walk, or none (Dogmeat, Dec 20 test:
-        // 40% of the host's ToTrotForward / ToRunForward / MoveStop refused). A move event
-        // is tried again after a MoveStart, and then once more after a reset to the default
-        // state (at most every 2 s).
-        if (!taken && g_gaitFix && isMoveEvent(name)) {
-            const bool stop = _stricmp(name.c_str(), "MoveStop") == 0;
-            if (!stop && actor->NotifyAnimationGraphImpl(RE::BSFixedString("MoveStart"))) {
-                taken = actor->NotifyAnimationGraphImpl(event);
-                if (taken) fixedBy = "MoveStart first";
-            }
-            const auto now = clock::now();
-            if (!taken && now - m.resetAt > std::chrono::seconds(2)) {
-                m.resetAt = now;
-                actor->NotifyAnimationGraphImpl(RE::BSFixedString("returnToDefault"));
-                if (stop) {
-                    taken = true;  // the default state is standing still
-                    fixedBy = "returnToDefault";
-                } else {
-                    actor->NotifyAnimationGraphImpl(RE::BSFixedString("MoveStart"));
-                    taken = actor->NotifyAnimationGraphImpl(event);
-                    if (taken) fixedBy = "returnToDefault and MoveStart first";
-                }
-            }
-        }
-    }
-    if (fixedBy) {
-        ++m.gaitFixes;
-        if (m.gaitFixLogs++ < 20)
-            LOG_D(Sync, "npc {:08X} ({}): the host's '{}' was refused by our copy; taken after {} ({} such so far)",
-                  m.refForm, m.name, name, fixedBy, m.gaitFixes);
+        taken = actor->NotifyAnimationGraphImpl(RE::BSFixedString(name.c_str()));
     }
     if (isMoveEvent(name)) {
-        m.lastGait = name;
-        m.lastGaitTaken = taken;
+        m.wantGait = name;
+        m.wantSince = clock::now();
+        m.framesTried = 0;
+        if (taken || !g_gaitFix) m.ourGait = name;  // else frame() keeps sending it
+    } else if (taken && _stricmp(name.c_str(), "returnToDefault") == 0) {
+        m.ourGait.clear();  // standing again, as the host's is
+        m.wantGait.clear();
     }
     if (taken) ++m.eventsTaken;
     if (m.eventLogs < 40) {
