@@ -55,8 +55,12 @@ struct Settings {
     std::vector<std::string> menusRunList = {"PauseMenu", "ContainerMenu", "BarterMenu",
                                              "ExamineMenu", "CookingMenu", "BookMenu", "LevelUpMenu",
                                              "MessageBoxMenu", "FavoritesMenu", "TerminalMenu"};
-    bool                     menusRunShowWorld = true;  // Esc menu: its "hide the 3D world" switch is turned off
-    bool                     menusRunPipboy = false;  // experimental: the Pip-Boy too (Dec 20 test: empty screen, stuck)
+    // menus_run_show_world is gone: the switch it wrote sits elsewhere on game 1.11 and the
+    // write corrupted the Esc menu (Dec 20 crash on closing it). The key is read and ignored.
+    bool                     menusRunLockControls = true;  // no walking/looking/shooting while such a menu is open
+    // The Pip-Boy opens and closes paused, as in the game; once it is up the world runs.
+    bool                     menusRunPipboy = true;
+    int                      menusRunPipboyDelayMs = 250;  // how long after it opens the world starts again
     bool                     menusRunBlur = false;  // 1 = keep the blurred backdrop (a still picture: the world looks paused)
     // Co-op VATS, Fallout 76 style (vats.h): in a session VATS never slows the world.
     bool                     vatsRealtime = true;
