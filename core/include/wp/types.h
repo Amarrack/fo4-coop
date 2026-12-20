@@ -59,10 +59,10 @@ inline constexpr std::uint8_t kTeleported   = 1 << 3;  // don't blend from the p
 inline constexpr std::uint8_t kInMenu       = 1 << 4;
 inline constexpr std::uint8_t kDowned       = 1 << 5;
 inline constexpr std::uint8_t kDead         = 1 << 6;  // NPCs: dead on its owner's machine
+inline constexpr std::uint8_t kPartyKill    = 1 << 7;  // NPCs, with kDead: a player of the party killed it
 // NPCs: one of the host's companions (Dogmeat, a follower). Guests can't talk to it or
 // command it. Shares its bit with kInMenu, which only players use.
 inline constexpr std::uint8_t kCompanion    = 1 << 4;
-inline constexpr std::uint8_t kPartyKill    = 1 << 7;  // NPCs, with kDead: a player of the party killed it
 }  // namespace ActorFlags
 
 }  // namespace wp
