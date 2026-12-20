@@ -17,6 +17,7 @@
 #include "anim_events.h"
 #include "anim_spy.h"
 #include "crash_log.h"
+#include "furniture.h"
 #include "intro_skip.h"
 #include "looks.h"
 #include "main_thread.h"
@@ -626,7 +627,7 @@ void Puppets::frame() {
     if (moveMode_ != MoveMode::Teleport) return;
     const auto now = std::chrono::steady_clock::now();
     for (auto& [id, p] : puppets_) {
-        if (!p.haveFrameTarget || p.pending) continue;
+        if (!p.haveFrameTarget || p.pending || p.seatRef) continue;
         auto ref = p.handle.get();
         auto* actor = ref ? ref->As<RE::Actor>() : nullptr;
         if (!actor || actor->IsDisabled()) continue;
@@ -935,6 +936,7 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
                 p.attempts = 0;
                 p.cooldown = 0;
             }
+            p.seatUse = 0;
             continue;
         }
         if (p.away) {
@@ -942,6 +944,21 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
             p.attempts = 0;
             p.cooldown = 0;
             LOG_I(Spawn, "avatar {} ('{}') is in our area again ({:08X}): placing its stand-in here", s.id, p.name, ourArea);
+        }
+        // Our copy of the furniture its player is using: kept off-limits here (furniture_lock),
+        // and its stand-in is put into it (sync_furniture).
+        {
+            auto* ours = (s.furniture && (furniture::syncOn() || furniture::lockOn()))
+                             ? furniture::findOurs(s.furniture, s.furnitureBase, s.pos)
+                             : nullptr;
+            p.seatUse = ours ? ours->GetFormID() : 0;
+            if (s.furniture && !ours && p.seatMissing != s.furniture) {
+                p.seatMissing = s.furniture;
+                LOG_W(Sync, "furniture: avatar {} ('{}') uses {:08X} (record {:08X}), which our game doesn't have loaded "
+                            "near there: its stand-in stays standing and nothing is blocked",
+                      s.id, p.name, s.furniture, s.furnitureBase);
+            }
+            if (!s.furniture) p.seatMissing = 0;
         }
         if (!p.handle && !p.pending && p.attempts == 0) {
             spawn(s.id, view);
@@ -1016,10 +1033,12 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
             logState(actor, s, p.animWrites, p.following, p.eventsPlayed, p.eventsRefused);
             p.animWrites = 0;
         }
-        trackDrift(actor, p, s);
-        move(actor, p, s);
-        straighten(actor, p.tiltLogs);
-        animate(actor, p, s);
+        if (!seat(actor, p, s)) {  // in furniture, the game places and animates it
+            trackDrift(actor, p, s);
+            move(actor, p, s);
+            straighten(actor, p.tiltLogs);
+            animate(actor, p, s);
+        }
         keepPeace(actor, p, s.id);
         if (standinVulnerable_ && measureDamage_.load(std::memory_order_relaxed)) trackDamage(actor, p, s.id);
         // Gear goes on only once the body has loaded and settled for two seconds: equipping
@@ -1056,6 +1075,12 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
         }
         std::scoped_lock lock(debugMtx_);
         debugLines_ = std::move(lines);
+    }
+    {
+        std::vector<furniture::User> users;
+        for (const auto& [id, p] : puppets_)
+            if (p.seatUse && seen.contains(id)) users.push_back({id, p.seatUse, p.name});
+        furniture::setUsers(users);
     }
     for (auto it = puppets_.begin(); it != puppets_.end();) {
         if (seen.contains(it->first)) {
@@ -1723,6 +1748,86 @@ void Puppets::remove(Puppet& p) {
     p.jobs.clear();
     p.jobRunning = false;
     p.pathRunning = false;
+    p.seatRef = 0;
+    p.seatGaveUp = 0;
+    p.seatWait = 0;
+    p.seatTries = 0;
+    p.seatCheck = false;
+}
+
+// Furniture (furniture.h). True while the stand-in is in furniture (or being put in):
+// then the game places and animates it, and nothing of ours may move it.
+bool Puppets::seat(RE::Actor* actor, Puppet& p, const ActorState& s) {
+    const std::uint32_t want = furniture::syncOn() && p.seatGaveUp != p.seatUse ? p.seatUse : 0;
+    if (!p.seatUse) p.seatGaveUp = 0;
+    if (p.seatWait > 0) {
+        --p.seatWait;
+        return p.seatRef != 0;
+    }
+    if (want != p.seatRef && p.seatRef) {
+        // Its player got up (or moved to another piece): moving an NPC onto itself is the
+        // one call known to get it out of furniture. Then its movement is copied again.
+        const bool sent = scriptMoveTo(actor, actor);
+        LOG_I(Sync, "furniture: avatar {} ('{}') got up from {:08X}; its stand-in is taken out ({})", s.id, p.name,
+              p.seatRef, sent ? "call sent" : "call NOT sent");
+        p.seatRef = 0;
+        p.seatCheck = false;
+        p.seatWait = kTickRate / 4;
+        // Movement and animation start again from nothing.
+        p.animMoving = -1;
+        p.gait = -1;
+        p.sprintOn = -1;
+        p.weaponWant = -1;
+        p.sneakWant = -1;
+        return false;
+    }
+    if (!want) {
+        p.seatTries = 0;
+        return false;
+    }
+    if (want != p.seatRef) {
+        auto* form = RE::TESForm::GetFormByID(want);
+        auto* target = form ? form->As<RE::TESObjectREFR>() : nullptr;
+        if (!actor->Get3D() || !target) return false;
+        // Nothing of ours drives it while it is in.
+        if (p.driven) anim_drive::release(p.driven);
+        p.driven = nullptr;
+        p.haveFrameTarget = false;
+        const bool sent = scriptSnapInto(actor, target);
+        ++p.seatTries;
+        LOG_I(Sync, "furniture: avatar {} ('{}') uses {:08X} (theirs {:08X}); putting its stand-in into it, try {} ({})",
+              s.id, p.name, want, s.furniture, p.seatTries, sent ? "call sent" : "call NOT sent");
+        p.seatRef = want;
+        p.seatWait = 2 * kTickRate;
+        p.seatCheck = true;
+        return true;
+    }
+    if (p.seatCheck) {
+        p.seatCheck = false;
+        const auto state = static_cast<int>(actor->DoGetSitSleepState());
+        auto* form = RE::TESForm::GetFormByID(want);
+        auto* target = form ? form->As<RE::TESObjectREFR>() : nullptr;
+        const auto at = actor->GetPosition();
+        const auto fp = target ? target->GetPosition() : at;
+        const float meters = std::hypot(at.x - fp.x, at.y - fp.y) / 70.f;
+        if (state != 0) {
+            LOG_I(Sync, "furniture: avatar {}'s stand-in is in {:08X} (sit state {}, {:.1f} m from its centre)", s.id, want,
+                  state, meters);
+        } else if (p.seatTries < 3) {
+            LOG_W(Sync, "furniture: avatar {}'s stand-in did NOT go into {:08X} (sit state 0, {:.1f} m from it); trying again",
+                  s.id, want, meters);
+            p.seatRef = 0;  // the next update puts it in again
+            return true;
+        } else {
+            LOG_W(Sync, "furniture: avatar {}'s stand-in did NOT go into {:08X} after {} tries (is someone else on it "
+                        "here?); it stays standing where its player is",
+                  s.id, want, p.seatTries);
+            p.seatGaveUp = want;
+            p.seatRef = 0;
+            return false;
+        }
+    }
+    return true;
 }
 
 // Desync log: a stand-in that stays far from where its player is.
@@ -1751,6 +1856,7 @@ void Puppets::trackDrift(RE::Actor* actor, Puppet& p, const ActorState& s) {
 }
 
 void Puppets::clear() {
+    furniture::clear();
     for (auto& [id, p] : puppets_) remove(p);
     puppets_.clear();
     anim_drive::releaseAll();
@@ -1763,8 +1869,13 @@ void Puppets::clear() {
 namespace wp::plugin {
 
 std::vector<std::string> Puppets::debugLines() const {
-    std::scoped_lock lock(debugMtx_);
-    return debugLines_;
+    std::vector<std::string> lines;
+    {
+        std::scoped_lock lock(debugMtx_);
+        lines = debugLines_;
+    }
+    for (auto& line : furniture::debugLines()) lines.push_back(std::move(line));
+    return lines;
 }
 
 bool resetAnimArchetype(RE::Actor* actor) {
@@ -1958,6 +2069,13 @@ bool scriptResetHealthAndLimbs(RE::Actor* actor) { return actor && fire(actor, "
 bool scriptMoveTo(RE::TESObjectREFR* ref, RE::TESObjectREFR* target) {
     // ObjectReference.MoveTo(akTarget, afXOffset, afYOffset, afZOffset, abMatchRotation); every argument given.
     return ref && target && fire(ref, "MoveTo", target, 0.f, 0.f, 0.f, true);
+}
+
+bool scriptBlockActivation(RE::TESObjectREFR* ref, bool blocked, bool hideText) {
+    return ref && fire(ref, "BlockActivation", blocked, hideText);
+}
+bool scriptSnapInto(RE::Actor* actor, RE::TESObjectREFR* furniture) {
+    return actor && furniture && fire(actor, "SnapIntoInteraction", furniture);
 }
 
 bool scriptKill(RE::Actor* actor) {

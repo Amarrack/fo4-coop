@@ -64,6 +64,11 @@ void clear();
 // `meters` of our own character or of another player's stand-in. Game thread. Works with
 // object sync switched off too. (For containers.h.)
 std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyContainers(float meters);
+// The loaded, enabled reference of record `baseForm` nearest to `at`, within `meters`, in
+// our own character's cell and the cells next to it; ids made while playing (FF...) count
+// too. Null when there is none. Game thread. (For furniture.h: a station built in a
+// settlement has another id on every PC.)
+RE::NiPointer<RE::TESObjectREFR> nearestOf(std::uint32_t baseForm, const RE::NiPoint3& at, float meters);
 
 // Lines for the F6 Debug tab and the debug summary. Any thread.
 std::vector<std::string> debugLines();

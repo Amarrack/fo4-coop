@@ -164,6 +164,15 @@ private:
         int   tiltLogs = 0;
         int   combatStops = 0;            // times its own AI started a fight and we called it off
         int   hostileTicks = 0;
+        // Furniture (furniture.h): our copy of what its player is using (0 = none), the one
+        // the stand-in was put into, and the bookkeeping for putting it in.
+        std::uint32_t seatUse = 0;
+        std::uint32_t seatRef = 0;
+        std::uint32_t seatGaveUp = 0;     // put in three times without it taking: left standing there
+        std::uint32_t seatMissing = 0;    // their furniture we have no copy of (logged once)
+        int   seatWait = 0;               // ticks before the next step
+        int   seatTries = 0;
+        bool  seatCheck = false;          // look whether it took once the wait is over
     };
 
     void spawn(NetId id, const RemoteView& view);
@@ -173,6 +182,7 @@ private:
     void trackDrift(RE::Actor* actor, Puppet& p, const ActorState& s);
     void animate(RE::Actor* actor, Puppet& p, const ActorState& s);
     void trackDamage(RE::Actor* actor, Puppet& p, NetId id);
+    bool seat(RE::Actor* actor, Puppet& p, const ActorState& s);
     void keepPeace(RE::Actor* actor, Puppet& p, NetId id);
     void applyGait(RE::Actor* actor, Puppet& p, NetId id, int gait);
     void setSprint(RE::Actor* actor, Puppet& p, NetId id, bool on, const char* why);
@@ -255,6 +265,10 @@ bool scriptNoBleedoutRecovery(RE::Actor* actor, bool on);
 bool scriptResetHealthAndLimbs(RE::Actor* actor);
 // ObjectReference.MoveTo: puts `ref` at `target`, also into another cell or world.
 bool scriptMoveTo(RE::TESObjectREFR* ref, RE::TESObjectREFR* target);
+// ObjectReference.BlockActivation(blocked, hideActivateText): nobody can use it while blocked.
+bool scriptBlockActivation(RE::TESObjectREFR* ref, bool blocked, bool hideText);
+// Actor.SnapIntoInteraction(furniture): the actor is put into the furniture at once.
+bool scriptSnapInto(RE::Actor* actor, RE::TESObjectREFR* furniture);
 
 // More of the game's own script calls, for the modules that run the host's NPCs. Game
 // thread. Each returns whether the call could be sent, not whether it did anything.

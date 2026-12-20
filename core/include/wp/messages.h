@@ -11,7 +11,7 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 15;
+inline constexpr std::uint16_t kProtocolVersion = 17;  // 16: party-shared collectibles (PR 2); 17: furniture in ActorState
 
 enum class MsgType : std::uint8_t {
     Hello = 1,

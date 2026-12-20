@@ -118,6 +118,8 @@ std::optional<ActorState> SnapshotBuffer::sample(double tick, double maxExtrapol
         out.locomotion = a.locomotion;
         out.flags = a.flags;
         out.animBools = a.animBools;
+        out.furniture = a.furniture;
+        out.furnitureBase = a.furnitureBase;
     }
     return out;
 }
