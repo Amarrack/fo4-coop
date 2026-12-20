@@ -11,8 +11,10 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 19;  // 19: ObjectState.itemOf (a copy of someone's dropped item moved
+inline constexpr std::uint16_t kProtocolVersion = 20;  // 20: Dec 20 merge of PRs 18-23 (itemOf + trigger box broadcast)
+                                                      // 19: ObjectState.itemOf (a copy of someone's dropped item moved
                                                       // by another player names the dropper's id, not the mover's copy)
+                                                      // 19: the host tells guests every trigger box it ran
                                                       // 18: Dec 20 merge of collectibles, doors, XP, dropped items,
                                                       // triggers, carried bodies, menus, destruction, furniture
 
@@ -432,6 +434,12 @@ struct OpenState {
 // once, in the host's world, and reaches the guests like the rest of the host's actors.
 // `slot`: where the game's trigger event holds the one who walked in (0 or 1; read from
 // the guest's own event, so the host builds the same). The host fills in `player`.
+// The other way, the host tells every guest each trigger box its game ran (its own
+// character's walk-ins and the guests'): a guest's game runs it too, with its own
+// character, so the creatures waiting in it wake up there as well (a radroach still
+// buried in a guest's game is invisible and can't be killed: sixth Steam test). Those are
+// the same actors as the host's (same ids), so nothing is doubled; anything such a box
+// creates new in a guest's game is hidden there (npc_suppress_local).
 struct TriggerEnter {
     PlayerId      player = kNoPlayer;
     std::uint32_t trigger = 0;     // the trigger box's reference

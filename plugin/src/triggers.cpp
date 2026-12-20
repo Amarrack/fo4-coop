@@ -35,19 +35,27 @@ constexpr float kUnitsPerMeter = 70.f;
 
 using process_t = std::int32_t (*)(void* sink, const void* event, void* source);
 
-std::atomic<bool>      g_on{true}, g_installed{false}, g_guest{false};
+std::atomic<bool>      g_on{true}, g_installed{false}, g_guest{false}, g_host{false};
 std::atomic<process_t> g_origEnter{nullptr}, g_origLeave{nullptr}, g_origLoaded{nullptr}, g_origCell{nullptr};
 std::atomic<std::uintptr_t> g_handler{0};  // the BasicEventHandler object, once one of its parts was called
 std::atomic<void*>          g_enterSource{nullptr};  // the trigger events' source, once one came through
 
-std::mutex           g_mtx;  // g_out, g_debug
+std::mutex           g_mtx;  // g_out, g_ran, g_debug
 std::vector<Entered> g_out;
+std::vector<Ran>     g_ran;  // host: trigger boxes our game ran, for every guest
 std::vector<std::string> g_debug;
 
 // Game thread only.
 std::unordered_set<std::uint32_t>                    g_held;     // guest: triggers our own game never got (enter held back)
 std::unordered_map<std::uint32_t, clock::time_point> g_ranFor;   // host: when a guest's walk-in last ran here
-int g_logs = 0, g_heldCount = 0, g_ownCount = 0, g_ranCount = 0;
+std::unordered_map<std::uint32_t, clock::time_point> g_toldFor;  // host: when we last told the guests about a box
+std::unordered_map<std::uint32_t, clock::time_point> g_wokeFor;  // guest: when the host's run of a box last ran here
+// Guest: right after our game ran one of the host's boxes, the creatures it wakes play
+// their own way out of hiding (out of the ground, out of a wall): our own game's
+// animation events are let through for them meanwhile.
+clock::time_point g_wakeUntil{};
+RE::NiPoint3      g_wakeAt{};
+int g_logs = 0, g_heldCount = 0, g_ownCount = 0, g_ranCount = 0, g_wokeCount = 0;
 
 // The event: two references, the trigger box and the one who walked in. Which one is in
 // which place is told by the player: whichever holds our own character.
@@ -83,9 +91,19 @@ bool othersNear(RE::PlayerCharacter* player) {
 
 void publish() {
     std::scoped_lock lock(g_mtx);
-    g_debug = {std::format("triggers: {} walk-ins of ours sent to the host, {} run by our own game, {} run here for "
-                           "guests",
-                           g_heldCount, g_ownCount, g_ranCount)};
+    g_debug = {std::format("triggers: {} walk-ins of ours sent to the host, {} run by our own game alone, {} run here "
+                           "for guests, {} of the host's runs run here too",
+                           g_heldCount, g_ownCount, g_ranCount, g_wokeCount)};
+}
+
+// Host: every guest's game runs this box too (once per 10 s per box).
+void tellGuests(std::uint32_t trigger, int slot, int who) {
+    const auto now = clock::now();
+    auto& last = g_toldFor[trigger];
+    if (last != clock::time_point{} && now - last < std::chrono::seconds(10)) return;
+    last = now;
+    std::scoped_lock lock(g_mtx);
+    if (g_ran.size() < 64) g_ran.push_back({trigger, static_cast<std::uint8_t>(slot), who});
 }
 
 void noteHandler(void* part, std::uint32_t offset) {
@@ -140,9 +158,13 @@ std::int32_t enterThunk(void* sink, const void* event, void* source) {
                         "host's game hasn't loaded this place)",
                   describe(trigger));
         publish();
-    } else if (slot >= 0 && trigger && g_logs < 200) {
-        ++g_logs;
-        LOG_D(Sync, "triggers: we walked into trigger box {} (place {}); our own game runs it", describe(trigger), slot);
+    } else if (slot >= 0 && trigger) {
+        if (g_host) tellGuests(trigger->GetFormID(), slot, 0);
+        if (g_logs < 200) {
+            ++g_logs;
+            LOG_D(Sync, "triggers: we walked into trigger box {} (place {}); our own game runs it{}", describe(trigger),
+                  slot, g_host ? ", and the guests' games run it too" : "");
+        }
     }
     return g_origEnter.load()(sink, event, source);
 }
@@ -212,7 +234,58 @@ void install() {
     }
 }
 
-void setGuest(bool guest) { g_guest = guest; }
+void setRole(bool guest, bool host) {
+    g_guest = guest;
+    g_host = host;
+}
+
+std::vector<Ran> takeRan() {
+    std::scoped_lock lock(g_mtx);
+    std::vector<Ran> out;
+    out.swap(g_ran);
+    return out;
+}
+
+bool waking(const RE::NiPoint3& where) {
+    if (g_wakeUntil == clock::time_point{} || clock::now() > g_wakeUntil) return false;
+    const float dx = where.x - g_wakeAt.x, dy = where.y - g_wakeAt.y, dz = where.z - g_wakeAt.z;
+    return std::sqrt(dx * dx + dy * dy + dz * dz) < 80.f * kUnitsPerMeter;
+}
+
+void runForHost(std::uint32_t triggerId, std::uint8_t slot, int who) {
+    if (!g_on || slot > 1) return;
+    const auto orig = g_origEnter.load();
+    const auto handler = g_handler.load();
+    auto* form = RE::TESForm::GetFormByID(triggerId);
+    auto* trigger = form ? form->As<RE::TESObjectREFR>() : nullptr;
+    auto* us = RE::PlayerCharacter::GetSingleton();
+    const char* why = nullptr;
+    if (!orig) why = "the trigger hook is not in place";
+    else if (!handler) why = "the game's event object is not known yet";
+    else if (!trigger) why = "no such reference in our game";
+    else if (!us || !us->parentCell) why = "our character is not in the world";
+    else if (!trigger->parentCell || !trigger->parentCell->IsAttached()) why = "our game hasn't loaded that place";
+    if (why) {
+        LOG_D(Sync, "triggers: the host's game ran trigger box {:08X}; not here: {}", triggerId, why);
+        return;
+    }
+    const auto now = clock::now();
+    auto& last = g_wokeFor[triggerId];
+    if (last != clock::time_point{} && now - last < std::chrono::seconds(10)) return;
+    last = now;
+    g_held.erase(triggerId);  // our game hears this walk-in now, so it may hear us leave
+    g_wakeUntil = now + std::chrono::seconds(5);
+    g_wakeAt = trigger->GetPosition();
+    TriggerEvent ev{};
+    ev.refs[slot] = us;
+    ev.refs[1 - slot] = trigger;
+    orig(reinterpret_cast<void*>(handler + kEnterPart), &ev, g_enterSource.load());
+    ++g_wokeCount;
+    publish();
+    LOG_I(Sync, "triggers: the host's game ran trigger box {} ({}); ours runs it too, as if our own character had "
+                "walked in, so what waits in it wakes here as well (the same actors as the host's)",
+          describe(trigger), who == 0 ? "the host walked in" : std::format("player {} walked in", who));
+}
 
 std::vector<Entered> take() {
     std::scoped_lock lock(g_mtx);
@@ -254,6 +327,7 @@ void runForGuest(std::uint32_t triggerId, std::uint8_t slot, int player) {
     // yet; the handler only passes the event on to the trigger's scripts.
     orig(reinterpret_cast<void*>(handler + kEnterPart), &ev, g_enterSource.load());
     ++g_ranCount;
+    tellGuests(triggerId, slot, player);
     publish();
     LOG_I(Sync, "triggers: player {} walked into trigger box {}; our game runs it now, as if our own character had "
                 "walked in (what it starts is ours, and reaches every guest)",
@@ -262,11 +336,16 @@ void runForGuest(std::uint32_t triggerId, std::uint8_t slot, int player) {
 
 void clear() {
     g_guest = false;
+    g_host = false;
     g_held.clear();
     g_ranFor.clear();
+    g_toldFor.clear();
+    g_wokeFor.clear();
+    g_wakeUntil = {};
     {
         std::scoped_lock lock(g_mtx);
         g_out.clear();
+        g_ran.clear();
     }
 }
 

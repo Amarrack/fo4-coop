@@ -472,6 +472,7 @@ struct Mirror {
     int               placeTries = 0;
     clock::time_point placeAt{};
     bool              restrained = false;
+    bool              waking = false;        // just after one of the host's trigger boxes ran here
     int               enableTries = 0;       // our own game still had it switched off (an ambush not started here)
     clock::time_point enableAt{};
     int               weaponTicks = 0, weaponTries = 0;
@@ -854,6 +855,10 @@ void suppressLocalOnly(clock::time_point now) {
     std::vector<RE::NiPoint3> others;
     for (const auto& s : Puppets::get().standIns()) others.push_back(s.actor->GetPosition());
     if (others.empty() || g_mirrors.size() >= g_max.load()) return;
+    // The host also sends what is around our own character (its stand-in of us), so an
+    // actor near us that the host doesn't send isn't in the host's world either: one a
+    // trigger box of the host's created in our game too (triggers.h) is hidden here.
+    others.push_back(here);
     std::unordered_set<std::uint32_t> used;
     bool placing = false;
     for (const auto& [id, m] : g_mirrors) {
@@ -1011,7 +1016,17 @@ void apply(const std::vector<View>& views) {
         if (g_anim) {
             anim_drive::drive(actor, s);
             m.driven = actor;
-            anim_drive::setMirror(actor, g_hold.load());
+            // A creature on its way out of hiding after one of the host's trigger boxes ran
+            // here (triggers.h) plays its own way out: our game's events are let through.
+            const bool waking = triggers::waking(actor->GetPosition());
+            if (waking != m.waking) {
+                m.waking = waking;
+                LOG_D(Sync, "npc {:08X} ({}): {}", v.refForm, m.name,
+                      waking ? "one of the host's trigger boxes just ran here; our game's own animation is let through "
+                               "while it wakes"
+                             : "awake; only the host's animation from now on");
+            }
+            anim_drive::setMirror(actor, g_hold.load() && !waking);
             if (g_restrain && !m.restrained) {
                 m.restrained = true;
                 const bool sent = scriptRestrain(actor, true);

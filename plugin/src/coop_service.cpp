@@ -688,9 +688,14 @@ void CoopService::Impl::run(std::stop_token stop) {
         main_thread::post([g, who] { collectibles::apply(g, who); });
     };
     cb.onOpenState = [](const OpenState& o) { main_thread::post([o] { doors::apply(o); }); };
-    // Host: a guest walked into a trigger box (an ambush ...); our game runs it (triggers.h).
-    cb.onTrigger = [](const TriggerEnter& t) {
-        main_thread::post([t] { triggers::runForGuest(t.trigger, t.slot, static_cast<int>(t.player)); });
+    // Host: a guest walked into a trigger box (an ambush ...); our game runs it. Guest:
+    // the host's game ran one; ours runs it too (triggers.h).
+    const bool hosting = settings.mode == "host";
+    cb.onTrigger = [hosting](const TriggerEnter& t) {
+        main_thread::post([t, hosting] {
+            if (hosting) triggers::runForGuest(t.trigger, t.slot, static_cast<int>(t.player));
+            else triggers::runForHost(t.trigger, t.slot, static_cast<int>(t.player));
+        });
     };
     // Barrels, cars... another player's game saw burn or blow up (see destruction.h).
     cb.onDestruction = [](const Destruction& d) { main_thread::post([d] { destruction::apply(d); }); };
@@ -1011,10 +1016,15 @@ void CoopService::Impl::run(std::stop_token stop) {
             }
         }
         // Trigger boxes our character walked into: the host's game runs them (triggers.h).
-        triggers::setGuest(!host && inSession);
-        if (!host)
+        // And every box the host's game runs, the guests' games run too.
+        triggers::setRole(!host && inSession, host && inSession);
+        if (!host) {
             for (const auto& t : triggers::take())
                 if (inSession) guest->sendTrigger(t.trigger, t.slot);
+        } else {
+            for (const auto& r : triggers::takeRan())
+                host->sendTriggerRan(r.trigger, r.slot, static_cast<PlayerId>(r.who));
+        }
         // Breakable things around our own character that burnt or blew up in our game.
         if (inSession && ownPlayer != kNoPlayer) {
             for (const auto& d : destruction::take()) {
