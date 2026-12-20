@@ -3,7 +3,14 @@
 #include <format>
 #include <string>
 
+#include "collectibles.h"
 #include "containers.h"
+#include "doors.h"
+#include "xp.h"
+#include "triggers.h"
+#include "destruction.h"
+#include "furniture.h"
+#include "load_watch.h"
 #include "coop_service.h"
 #include "diag.h"
 #include "crash_log.h"
@@ -14,6 +21,7 @@
 #include "world_sync.h"
 #include "wp/messages.h"
 #include "main_thread.h"
+#include "menu_pause.h"
 #include "npcs.h"
 #include "overlay.h"
 #include "puppets.h"
@@ -64,6 +72,8 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::crash_log::setDumpMode(settings.crashDump);
             wp::plugin::intro_skip::configure(settings);
             wp::plugin::intro_skip::install();
+            wp::plugin::load_watch::configure(settings);
+            wp::plugin::load_watch::install();
             wp::plugin::crash_log::install();
             // Use the Steam name unless the INI sets one.
             const auto& steamInfo = wp::plugin::steam::probe();
@@ -96,10 +106,29 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::frame_pace::configure(settings);
             wp::plugin::main_thread::everyFrame([] { wp::plugin::frame_pace::onFrame(); });
             wp::plugin::screen_fx::install(settings);
+            wp::plugin::menu_pause::configure(settings);
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::menu_pause::onFrame(); });
             wp::plugin::shots::install(settings);
             wp::plugin::containers::configure(settings);
             wp::plugin::containers::install();
+            wp::plugin::triggers::configure(settings);
+            wp::plugin::triggers::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::containers::onFrame(); });
+            wp::plugin::collectibles::configure(settings);
+            wp::plugin::collectibles::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::collectibles::onFrame(); });
+            wp::plugin::doors::configure(settings);
+            wp::plugin::doors::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::doors::onFrame(); });
+            wp::plugin::xp::configure(settings);
+            wp::plugin::xp::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::xp::onFrame(); });
+            wp::plugin::destruction::configure(settings);
+            wp::plugin::destruction::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::destruction::onFrame(); });
+            wp::plugin::furniture::configure(settings);
+            wp::plugin::furniture::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::furniture::frame(); });
             wp::plugin::main_thread::everyFrame([] {
                 std::vector<RE::Actor*> standIns;
                 for (const auto& s : wp::plugin::Puppets::get().standIns()) standIns.push_back(s.actor);
@@ -114,6 +143,7 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             else wp::plugin::Puppets::get().resetPlayerAnimSoon();  // a new game gets it at the end of the intro skip
             wp::plugin::screen_fx::onGameLoaded(msg->type == F4SE::MessagingInterface::kNewGame);
             wp::plugin::npcs::afterLoad();  // undo what a save kept from an earlier session
+            wp::plugin::main_thread::post([] { wp::plugin::furniture::afterLoad(); });  // ... and furniture it kept blocked
             if (msg->type == F4SE::MessagingInterface::kPostLoadGame)
                 wp::plugin::main_thread::post([] {
                     wp::plugin::world_sync::afterLoad();

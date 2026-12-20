@@ -20,5 +20,8 @@ bool knowsId(std::uint64_t id);
 // logged as a short "EXIT" note instead of a crash report, and no dump file is written.
 // Any thread.
 void noteClosing(const char* why);
+// A minidump of the running game (hang-*.dmp next to the logs) when something seems stuck,
+// e.g. a loading screen that never ends; every thread's stack is in it. Any thread.
+bool writeHangDump(const char* why);
 
 }  // namespace wp::plugin::crash_log
