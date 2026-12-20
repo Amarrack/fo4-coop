@@ -16,7 +16,7 @@ roadmap for what is tested, what is built but untested, and what is left.
 | --- | --- |
 | `core/` | Game-agnostic networking: wire protocol, transports, sessions, ownership, interpolation |
 | `tests/` | Unit tests (doctest) incl. a real UDP handshake |
-| `tools/bot/` | Headless bot that hosts or joins without the game |
+| `tools/bot/` | Retired headless bot (not built or used for testing any more) |
 | `plugin/` | F4SE plugin built on [CommonLibF4](https://github.com/libxse/commonlibf4) |
 | `dist/` | Files that ship in the mod archive |
 
@@ -28,12 +28,8 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-Try a session with bots:
-
-```sh
-./build/tools/bot/wp_bot host --port 27015
-./build/tools/bot/wp_bot join 127.0.0.1:27015 --name Alice
-```
+The old headless bot in `tools/bot/` is retired: testing is done with two real
+players. It is no longer built unless you pass `-DWP_BUILD_TOOLS=ON`.
 
 ## Build the plugin (Windows)
 
@@ -52,18 +48,15 @@ to the game folder) and xmake copies the DLL there.
 
 Requirements: Steam Fallout 4 1.11.240, F4SE 0.7.9, Address Library for F4SE Plugins.
 Set `bAlwaysActive=1` under `[General]` in `Fallout4Custom.ini` so the game keeps
-running when you alt-tab to start the bot.
+running when you alt-tab.
 
 1. Install `WastelandParty.dll` into `Data/F4SE/Plugins/` and copy
    `dist/WastelandParty.ini` next to it (leave `mode = off`).
 2. Launch through F4SE, load a save, press **F6**, and click **Host game**.
-3. Run `wp_bot join 127.0.0.1:27015 --name Bot --pattern tour` (same PC), or with
-   your IP from another PC. The bot announces each pattern in the chat.
-4. A stand-in named "Bot" should appear and move around you; its health shows in
-   the party frames on the left.
-
-Bot options: `--pattern circle|follow|wander|sneak|combat|teleport|tour` and
-`--lag MS --jitter MS --loss PERCENT` for a bad connection.
+3. On the second player's PC, do the same and click **Join game** (Steam invite
+   or your IP).
+4. Each player's stand-in should appear for the other; health shows in the party
+   frames on the left.
 
 The log is `Documents/My Games/Fallout4/F4SE/WastelandParty.log`. It lists which
 animation variables the game has (`anim float ... found/MISSING`) and what the
@@ -72,6 +65,11 @@ game's Steam DLL supports (`co-op steam:` lines).
 `mode = host` or `mode = join` in the INI still starts a session automatically
 when a save loads.
 
-## What's next
+## What's next (Phase 1)
 
-See [docs/ROADMAP.md](docs/ROADMAP.md).
+- Steam lobby, invites and Steam relay transport (shaped by the `co-op steam:` log)
+- Guests switched to the host's difficulty automatically (now a warning)
+- Puppets: equipment and the player's own face (currently a generic settler)
+- Real game version and load-order hash in the handshake
+- NPC snapshots, hit and death events wired to the game
+- Host-assigned ids for runtime-created references

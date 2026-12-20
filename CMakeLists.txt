@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(WP_BUILD_TESTS  "Build unit tests"            ON)
-option(WP_BUILD_TOOLS  "Build the headless bot"      ON)
+option(WP_BUILD_TOOLS  "Build the headless bot (retired, not built by default)" OFF)
 option(WP_BUILD_PLUGIN "Build the F4SE plugin (Windows + CommonLibF4 only)" OFF)
 
 include(FetchContent)
