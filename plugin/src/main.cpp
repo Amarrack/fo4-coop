@@ -140,7 +140,10 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
         case F4SE::MessagingInterface::kPostLoadGame:
         case F4SE::MessagingInterface::kNewGame: {
             if (msg->type == F4SE::MessagingInterface::kNewGame) wp::plugin::intro_skip::onNewGame();
-            else wp::plugin::Puppets::get().resetPlayerAnimSoon();  // a new game gets it at the end of the intro skip
+            else {
+                wp::plugin::Puppets::get().resetPlayerAnimSoon();  // a new game gets it at the end of the intro skip
+                wp::plugin::intro_skip::afterLoad();               // radio stations in an older skipped game
+            }
             wp::plugin::screen_fx::onGameLoaded(msg->type == F4SE::MessagingInterface::kNewGame);
             wp::plugin::npcs::afterLoad();  // undo what a save kept from an earlier session
             wp::plugin::main_thread::post([] { wp::plugin::furniture::afterLoad(); });  // ... and furniture it kept blocked

@@ -81,6 +81,10 @@ void readInto(Settings& s, const std::string& path) {
             else if (key == "menus_run_pipboy") s.menusRunPipboy = toBool(val);
             continue;
         }
+        if (key == "intro_skip_radio") {
+            s.introSkipRadio = toBool(val);
+            continue;
+        }
         // Kept out of the chain below: MSVC refuses an else-if chain nested deeper than this.
         if (companionKey(s, key, val)) continue;
         if (key == "mode") s.mode = val;

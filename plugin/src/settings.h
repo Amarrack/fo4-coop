@@ -208,7 +208,8 @@ struct Settings {
     // Intro skip (see intro_skip.h): new games go from character creation to Sanctuary.
     bool          skipIntro = true;
     bool          introSkipSpecial = true;  // S.P.E.C.I.A.L. menu after the mirror
-    std::string   introSkipCommands = "setstage MQ101SanctuaryHills 1000 | setstage MQ101Vault111 1000 | setstage MQ101PlayerComments 1000 | stopquest MQ101KelloggSequence | stopquest MQ101Radio | stopquest MQ101TVStation | setstage MQ101 1000 | set GameYear to 2287 | player.additem 0001EED7 1 | player.equipitem 0001EED7 | player.additem 00021B3B 1 | player.equipitem 00021B3B | startquest MQ102 | wait 1 | coc SanctuaryExt";
+    bool          introSkipRadio = true;    // turn the radios on in a skipped game (MQ102 stage 15)
+    std::string   introSkipCommands = "setstage MQ101SanctuaryHills 1000 | setstage MQ101Vault111 1000 | setstage MQ101PlayerComments 1000 | stopquest MQ101KelloggSequence | stopquest MQ101Radio | stopquest MQ101TVStation | setstage MQ101 1000 | set GameYear to 2287 | player.additem 0001EED7 1 | player.equipitem 0001EED7 | player.additem 00021B3B 1 | player.equipitem 00021B3B | setstage MQ102 10 | setstage MQ102 15 | wait 1 | coc SanctuaryExt";
 
     // Diagnostics (see diag.h). Levels: trace, debug, info, warn, error, off.
     std::string   logLevel = "debug";   // every category
