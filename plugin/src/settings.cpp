@@ -78,6 +78,7 @@ void readInto(Settings& s, const std::string& path) {
             if (key == "menus_run") s.menusRun = toBool(val);
             else if (key == "menus_run_list") s.menusRunList = splitList(val);
             else if (key == "menus_run_blur") s.menusRunBlur = toBool(val);
+            else if (key == "menus_run_pipboy") s.menusRunPipboy = toBool(val);
             continue;
         }
         // Kept out of the chain below: MSVC refuses an else-if chain nested deeper than this.

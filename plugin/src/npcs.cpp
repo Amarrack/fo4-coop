@@ -641,7 +641,7 @@ void checkLeftOvers() {
             continue;
         }
         if (o.kind == LeftOver::Kind::Talk) {
-            scriptBlockTalk(actor, false);
+            scriptBlockActivation(actor, false, false);
             ++undone;
             LOG_I(Sync, "npcs: {:08X} ({}) can be talked to again: an earlier session blocked it as the host's companion, "
                         "and the save kept that",
@@ -705,7 +705,7 @@ void onPlaced(NetId id, std::uint32_t ref) {
 // session ends, also while the host is away from it.
 void holdTalk(RE::Actor* actor, std::uint32_t ref, const std::string& name, bool companion) {
     if (!companion || g_companionTalk || g_talkBlocked.count(ref)) return;
-    const bool sent = scriptBlockTalk(actor, true);
+    const bool sent = scriptBlockActivation(actor, true, true);
     if (!sent) {
         static int refusedLogs = 0;
         if (refusedLogs++ < 10)
@@ -1182,7 +1182,7 @@ void clear() {
     for (const auto& [id, base] : g_talkBlocked) {
         auto* form = RE::TESForm::GetFormByID(id);
         if (auto* actor = form ? form->As<RE::Actor>() : nullptr) {
-            scriptBlockTalk(actor, false);
+            scriptBlockActivation(actor, false, false);
             LOG_I(Sync, "npcs: {:08X} can be talked to again (session over)", id);
         }
     }

@@ -1,0 +1,236 @@
+# Roadmap and to-do list
+
+Every phase from the [design doc](DESIGN.md#roadmap-and-mvp), with what each one delivers, the test that
+closes it (the gate), and where each item stands. Last updated Dec 20, 2026, at main `a9f12de`
+(protocol 18).
+
+A box is ticked only once the item has worked in a real two-player test. Everything else carries a mark:
+
+| Mark | Meaning |
+| --- | --- |
+| ✅ | Built and seen working in a game test |
+| 🧪 | Built and on `main`, waiting for a game test |
+| 🔨 | Partly built (the note says what is missing) |
+| ⬜ | Not started |
+
+To update this page, change the mark and tick the box in the same edit. The PR or commit that built an
+item goes in brackets after it.
+
+## Overview
+
+| Phase | Goal | Gate | Status |
+| --- | --- | --- | --- |
+| 0. Foundations | Plugin loads, networking core, bot | A bot joins an in-game host and exchanges heartbeats | ✅ Passed Dec 13 |
+| 1. MVP: walk and fight together | Two friends clear Concord | 2 players, 2 PCs, 30 minutes in Concord, no crash, no visible desync | 🔨 In progress |
+| 2. A real session | Four players, a long session | 2 hours, 4 players, survives one forced disconnect | 🔨 A few items built early |
+| 3. Play the story | Quests and dialogue together | Main quest through Diamond City, no console commands | ⬜ |
+| 4. Fallout-specific systems | VATS, settlements, power armor, Vertibirds | Public beta on Nexus Mods | ⬜ |
+
+---
+
+## Phase 0: Foundations ✅
+
+**Delivers:** the base everything else stands on. **Gate:** a bot connects to an in-game host and
+exchanges heartbeats. Passed Dec 13, 2026.
+
+- [x] ✅ CommonLibF4 plugin that loads on 1.11.240 through F4SE 0.7.9
+- [x] ✅ Logging, crash capture with module and offset, report bundle
+- [x] ✅ Game-agnostic networking core (`core/`) with unit tests
+- [x] ✅ Headless bot client (`tools/bot`) with movement patterns and bad-connection options
+- [x] ✅ CI builds the DLL, the ESL and the bot on Windows
+
+---
+
+## Phase 1: MVP, walk and fight together 🔨
+
+**Delivers:** "two friends walk out of Sanctuary and clear Concord together": invite, see each other,
+fight the same raiders, loot the same bodies.
+**Gate:** two players on two PCs clear Concord in a 30-minute session with no crash and no visible
+desync, and the desync detector logs nothing it could not correct.
+
+### Connecting
+
+- [x] ✅ F6 co-op window: host, join, chat, party list, Debug tab
+- [x] ✅ Steam lobby, invites and Steam relay (no port forwarding)
+- [x] ✅ Direct IP fallback (ENet)
+- [ ] ⬜ Co-op screen on the main menu (today the F6 window does this job)
+- [ ] 🔨 Join handshake: the protocol version is checked; the game version and load order are not compared yet
+- [ ] ⬜ Mod-list check on joining, with a warning that names the differences
+- [ ] 🧪 Host's difficulty applied to guests and locked, Survival rules included (PR 12)
+- [ ] ⬜ Host's save sent to joining guests, with a progress bar
+- [ ] ⬜ Character transplant onto the host's world
+- [ ] 🔨 Save hygiene: copies the session made are undone after a load; stand-ins and session flags can still reach a save
+- [x] ✅ Intro skip for new games
+- [ ] 🧪 Frame rate: every PC runs High FPS Physics Fix, co-op refuses to start without it
+- [ ] 🧪 Load-screen watchdog: a stuck loading screen is logged with a dump (PR 12)
+
+### Seeing each other
+
+- [x] ✅ Stand-ins in the player's live gear and weapons
+- [x] ✅ Stand-ins move with real animations (walk, run, sneak, jump, attacks)
+- [ ] ⬜ Stand-ins show the player's own face and body (Nick: near the very end)
+- [ ] 🧪 Stand-ins never act like NPCs: no AI fights, no chatter, no talking to them
+- [ ] 🧪 Areas: a stand-in disappears when its player goes into another interior and comes back with them
+- [ ] 🔨 Stay together: area tracking is built; the rule that keeps the party in the host's area is not
+- [x] ✅ Party frames on the left: names and health
+- [ ] ⬜ Nameplates over heads with distance fade
+- [ ] ⬜ Ping, packet loss and bandwidth in the F6 window
+- [ ] 🔨 Forward lean of a friend's stand-in ("Michael Jackson"): cause unknown, logging added
+
+### NPCs and combat
+
+- [x] ✅ Host-owned NPC movement and animation (Codsworth in sync)
+- [ ] 🧪 Health, deaths and hits on NPCs owned by the host
+- [ ] 🧪 Enemies hit other players: a hit on a stand-in reaches that player
+- [ ] 🧪 Enemies the host's game spawns appear for guests
+- [ ] 🧪 Threat rules: who each enemy attacks (damage, distance, sight, taunt, stealth)
+- [ ] 🔨 Guest world suppression: guest-only spawns are hidden and ambush triggers run on the host (PR 6); guest AI and quest scripts still run
+- [ ] 🔨 Host-rolled loot: containers show the host's contents; leveled and legendary spawns are not rolled by the host yet
+- [ ] 🔨 Weapon fire seen by everyone: a shot probe logs projectiles; shots are not sent yet
+- [ ] 🔨 Grenades and explosions: burning and exploding barrels and cars (PR 9); thrown grenades, molotovs and missiles not yet
+- [ ] ⬜ NPC combat state: stagger, knockdown, crippled limbs, fleeing
+- [ ] ⬜ Desync detector with auto-correct
+- [ ] 🔨 Missing forms: unknown records are logged; skipping them cleanly everywhere is not checked
+- [ ] 🧪 Shared kill XP for the party (PR 4)
+- [ ] 🧪 Companions: guests can't talk to the host's companions; Dogmeat keeps up (PR 11, in the test build)
+
+### The world
+
+- [x] ✅ Loose objects: items knocked around or thrown move the same for everyone
+- [ ] 🧪 Carried objects held still stay in the carrier's hands
+- [ ] 🧪 Dropped items (ammo piles and gear) seen by everyone (PR 5)
+- [ ] 🧪 Carried bodies synced like items (PR 7)
+- [ ] 🧪 Container looting shared, host's contents are the truth
+- [ ] ⬜ Container and corpse locks: one player at a time
+- [ ] 🧪 Doors, fridges and lids open and close for everyone (PR 3)
+- [ ] 🧪 Magazines and bobbleheads shared by the whole party, late joiners too (PR 2; the design table puts this in Phase 3)
+- [x] ✅ Weather from the host
+- [ ] 🔨 Time of day from the host: sent, but the host's time scale read 0 once; needs a check
+
+### Dying and healing
+
+- [x] ✅ Downed instead of dead, for every player including the host
+- [x] ✅ Stimpak revive of a downed partner (key H)
+- [x] ✅ Give up while down (hold H) and respawn at the nearest owned settlement
+- [ ] 🧪 Revive and respawn stand you up at once instead of after 12 seconds
+- [ ] 🧪 Party wipe: everyone respawns at the nearest owned settlement and drops some caps
+- [ ] 🔨 Healing a teammate: the stimpak (key H on a hurt partner) is built; RadAway is not
+
+### Nothing pauses
+
+- [ ] 🧪 Escape menu, Pip-Boy and other menus keep the world running (PR 8)
+- [ ] ⬜ Alt-tab and loading screens don't pause the session
+- [ ] ⬜ No slow motion: VATS, Jet, Overdrive and kill cams
+
+---
+
+## Phase 2: A real session 🔨
+
+**Delivers:** four players, splitting up, fast travel together, reconnecting.
+**Gate:** a 2-hour, 4-player session survives one forced disconnect.
+
+### Session and players
+
+- [ ] ⬜ Four players
+- [ ] ⬜ Reconnect after a disconnect
+- [ ] ⬜ Join-in-progress catch-up for late joiners
+- [ ] ⬜ Drop-in, drop-out guest saves
+- [ ] ⬜ Kick, ban and invite-only lobby
+- [ ] ⬜ Player profile: level, SPECIAL, perks
+- [ ] ⬜ Party frames: downed, activity, distance
+- [ ] ⬜ Chat channels: party, proximity, system
+- [ ] ⬜ Proximity and party voice chat (Steam)
+- [ ] ⬜ Settings menu: keybinds, nameplates, voice, UI scale
+- [ ] 🔨 One-click crash report (the report bundle exists; the button and bug page don't)
+- [ ] ⬜ First-time setup guide in the F6 window
+- [ ] ⬜ Kill feed and combat log
+
+### World and travel
+
+- [ ] ⬜ Areas only a guest has loaded: the guest runs those actors, the host referees
+- [ ] ⬜ Splitting up: one shared copy of every interior
+- [ ] ⬜ NPC ownership handoff for split-up players
+- [ ] ⬜ Party fast travel with a ready check (not on Survival)
+- [ ] ⬜ Shared map discovery and fast travel points
+- [ ] ⬜ Shared map markers and pings, ping wheel
+- [ ] ⬜ Teleport to party (cooldown; not in combat or Survival)
+- [ ] ⬜ Exact time and weather for everyone (one clock, one sky)
+- [ ] ⬜ Party sleep and wait: lying in a bed is the yes
+- [ ] ⬜ Quest stage and objective mirroring
+- [ ] ⬜ Synced radio: same song at the same moment (proposed for Phase 2)
+
+### Combat and effects
+
+- [ ] ⬜ Enemy scaling with party size (Diablo style)
+- [ ] ⬜ Assist XP and kill credit
+- [ ] ⬜ Fair per-player XP and level curve
+- [ ] ⬜ Friendly fire toggle (host)
+- [ ] ⬜ Legendary drops rolled for each player
+- [ ] ⬜ Synced weapon effects, limb damage and ragdolls
+- [ ] ⬜ Placed mines, tripwires, traps and turrets
+- [ ] ⬜ Active effects: chems, poison, fire, radiation on every actor
+- [ ] ⬜ Chems, food and water used on a teammate
+- [ ] ⬜ Crime, bounties and hostility from guest actions
+- [ ] ⬜ Cell resets, respawn timers and corpse cleanup on the host's clock
+
+### Objects and furniture
+
+- [x] ✅ Physics objects (moved up into Phase 1, see above)
+- [ ] 🧪 Destructibles: burning and exploding barrels and cars (PR 9)
+- [ ] 🧪 Crafting stations, chairs and beds: one player at a time, stand-ins use them too (PR 10)
+- [ ] ⬜ Activators: switches, buttons, elevators, lights, alarms
+- [ ] ⬜ Terminals, locks and removed objects
+- [ ] ⬜ Busy indicator for pickpocketing, hacking and lockpicking
+- [ ] ⬜ Player-to-player trading
+- [ ] ⬜ Power armor basics: getting in and out, suit shown on the stand-in (proposed)
+
+---
+
+## Phase 3: Play the story ⬜
+
+**Delivers:** quests, dialogue and companions shared by the party.
+**Gate:** the group completes the main quest through Diamond City without console commands.
+
+- [ ] ⬜ Host quest sync, guests credited for quest objectives
+- [ ] ⬜ Dialogue lock: one talker at a time, major-choice vote (host breaks a tie)
+- [ ] ⬜ NPC voice lines heard by nearby players
+- [ ] ⬜ Shared quest log: partners' tracked quests and markers, quest-item carrier
+- [ ] ⬜ Shared kill credit for quests and bounties
+- [ ] ⬜ Scripted scenes: offer to teleport to the player who was moved
+- [ ] ⬜ Companions: host only, off by default; companion commands for the owner
+- [ ] ⬜ Shared faction and companion reputation
+- [ ] ⬜ Simultaneous vendor trading, synced vendor stock and caps
+- [ ] ⬜ Full Survival rules and Survival alerts on party frames
+- [ ] ⬜ Radiation, chems and addictions on party frames
+- [ ] ⬜ Holotape and terminal sharing
+- [ ] ⬜ Controller support for the co-op window
+
+---
+
+## Phase 4: Fallout-specific systems ⬜
+
+**Delivers:** the big Fallout systems, and a public release.
+**Gate:** public beta on Nexus Mods.
+
+- [ ] ⬜ Co-op VATS without slow motion (Fallout 76 style)
+- [ ] ⬜ Shared settlements and Workshop mode, two players building at once, shared build limit
+- [ ] ⬜ Settlement simulation: settlers, happiness, supply lines, production, power
+- [ ] ⬜ Workshop attack and defense alerts for everyone
+- [ ] ⬜ Co-op crafting with shared workbench junk
+- [ ] ⬜ Party stash: a supply crate in every owned settlement
+- [ ] ⬜ Power armor: damage, fusion cores, paint and mods
+- [ ] ⬜ Shared Vertibird and vehicle rides (one on the minigun)
+- [ ] ⬜ Co-op perk tab
+- [ ] ⬜ Party achievements and session summary
+- [ ] ⬜ Host migration and party leader transfer
+- [ ] ⬜ API for other mods to sync their data
+- [ ] ⬜ Campaign handoff to another player
+- [ ] ⬜ Direct-IP mode for GOG and LAN
+
+---
+
+## Not planned
+
+Declined by Nick, so not on any list: loot rules, emotes, spectating, dialogue spectating, shared perk
+effects, carrying a downed player, photo mode, a caps split, a Survival parts toggle. Purely visual
+details (blood decals, bullet holes, shell casings, ambient sound) are not synced on purpose.
