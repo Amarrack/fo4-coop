@@ -2,11 +2,13 @@
 
 2-4 player co-op for Fallout 4 on PC, as an F4SE plugin. Original code, GPL-3.0-or-later.
 
-Design: [Fallout 4 Co-op Mod: Architecture and Design](https://claude.ai/artifact/4RDHWXiJ2MD4WbGsEKyjfH)
+Design: [docs/DESIGN.md](docs/DESIGN.md) (copy of the Claude Doc [Fallout 4 Co-op Mod: Architecture and Design](https://claude.ai/artifact/4RDHWXiJ2MD4WbGsEKyjfH))
 
-**Status: Phase 0 (foundations).** The networking core, tests and headless bot work.
-The plugin loads into the game and can host or join a session from an INI file, sending
-the player's position. Nothing is drawn in game yet: remote players appear in the log only.
+To-do list: [docs/ROADMAP.md](docs/ROADMAP.md), every phase with what it delivers and where each item stands.
+
+**Status: Phase 1 (walk and fight together).** Two players can join over Steam, see each other in their
+own gear with real animations, fight the same NPCs, share loot and revive each other. See the
+roadmap for what is tested, what is built but untested, and what is left.
 
 ## Layout
 
@@ -70,11 +72,6 @@ game's Steam DLL supports (`co-op steam:` lines).
 `mode = host` or `mode = join` in the INI still starts a session automatically
 when a save loads.
 
-## What's next (Phase 1)
+## What's next
 
-- Steam lobby, invites and Steam relay transport (shaped by the `co-op steam:` log)
-- Guests switched to the host's difficulty automatically (now a warning)
-- Puppets: equipment and the player's own face (currently a generic settler)
-- Real game version and load-order hash in the handshake
-- NPC snapshots, hit and death events wired to the game
-- Host-assigned ids for runtime-created references
+See [docs/ROADMAP.md](docs/ROADMAP.md).
