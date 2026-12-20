@@ -1960,9 +1960,9 @@ bool scriptMoveTo(RE::TESObjectREFR* ref, RE::TESObjectREFR* target) {
     return ref && target && fire(ref, "MoveTo", target, 0.f, 0.f, 0.f, true);
 }
 
-bool scriptKill(RE::Actor* actor) {
+bool scriptKill(RE::Actor* actor, RE::Actor* killer) {
     if (!actor) return false;
-    return fire(actor, "Kill", static_cast<RE::Actor*>(nullptr));
+    return fire(actor, "Kill", killer);
 }
 
 }  // namespace wp::plugin

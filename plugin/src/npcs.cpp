@@ -21,6 +21,7 @@
 #include "puppets.h"
 #include "shots.h"
 #include "wp/interpolation.h"
+#include "xp.h"
 
 namespace wp::plugin::npcs {
 namespace {
@@ -292,6 +293,7 @@ std::vector<Sample> sampleHost(Tick tick) {
         if (actor->IsSneaking()) s.flags |= ActorFlags::kSneaking;
         if (actor->GetWeaponMagicDrawn()) s.flags |= ActorFlags::kWeaponDrawn;
         if (isDead(actor)) s.flags |= ActorFlags::kDead;
+        if ((s.flags & ActorFlags::kDead) && xp::partyKill(c.id)) s.flags |= ActorFlags::kPartyKill;
         if (isDown(actor)) s.flags |= ActorFlags::kDowned;
         s.health = (s.flags & ActorFlags::kDead) ? 0.f : healthOf(actor);
         if (g_anim) sampleGraph(actor, vars, s);
@@ -324,6 +326,7 @@ std::vector<Sample> sampleHost(Tick tick) {
         smp.state.pos = {p.x, p.y, p.z};
         smp.state.yaw = actor->data.angle.z;
         smp.state.flags = ActorFlags::kDead;
+        if (xp::partyKill(id)) smp.state.flags |= ActorFlags::kPartyKill;
         smp.state.health = 0.f;
         sent.lastSent = now;
         out.push_back(std::move(smp));
@@ -381,6 +384,7 @@ struct Mirror {
     RE::Actor*        driven = nullptr;      // handed to anim_drive (kept to release it)
     const char*       missingWhy = nullptr;  // last reason our copy could not be used
     bool              hostDead = false, deadLogged = false, ownDeadLogged = false;
+    bool              partyKill = false;  // the host says one of the party killed it (kill XP for us too)
     int               killTries = 0;
     clock::time_point killAt{};
     bool              ownDeathReported = false;
@@ -711,7 +715,12 @@ void apply(const std::vector<View>& views) {
         m.baseForm = v.baseForm;
         m.seen = true;
         const auto& s = v.state;
+        const bool wasDead = m.hostDead;
         m.hostDead = (s.flags & ActorFlags::kDead) != 0;
+        m.partyKill = m.hostDead && (s.flags & ActorFlags::kPartyKill) != 0;
+        // The host may learn who killed it a moment after it is dead: wait a little before
+        // killing our copy, so it is killed in our player's name when the kill was the party's.
+        if (m.hostDead && !wasDead && m.killTries == 0) m.killAt = (std::max)(m.killAt, now + std::chrono::milliseconds(300));
 
         if (!m.decided) decide(m, v);
         if (!m.localRef) {
@@ -763,9 +772,11 @@ void apply(const std::vector<View>& views) {
             } else if (m.killTries < 3 && now >= m.killAt) {
                 ++m.killTries;
                 m.killAt = now + std::chrono::seconds(2);
-                const bool sent = scriptKill(actor);
-                LOG_I(Sync, "npc {:08X} ({}): dead on the host; killing our copy (try {}): {}", v.refForm, m.name,
-                      m.killTries, sent ? "call sent" : "call REFUSED");
+                auto* credit = xp::creditFor(m.partyKill);
+                const bool sent = scriptKill(actor, credit);
+                LOG_I(Sync, "npc {:08X} ({}): dead on the host{}; killing our copy{} (try {}): {}", v.refForm, m.name,
+                      m.partyKill ? ", killed by the party" : "", credit ? " in our name (kill XP)" : "", m.killTries,
+                      sent ? "call sent" : "call REFUSED");
             } else if (m.killTries >= 3 && now >= m.killAt && !m.deadLogged) {
                 m.deadLogged = true;
                 LOG_W(Sync, "npc {:08X} ({}): dead on the host, but our copy is still alive after 3 tries", v.refForm,
@@ -935,7 +946,8 @@ void applyHit(std::uint32_t refForm, float fraction, NetId attacker) {
     const float after = actor->GetActorValue(*avs->health);
     aggro::noteHit(refForm, attacker, (std::min)(fraction, 1.2f));  // threat for the one who did it
     const bool kill = after <= 0.f && !isDead(actor);
-    const bool sent = kill ? scriptKill(actor) : false;
+    if (kill) xp::notePartyKill(refForm, "a guest's hit");
+    const bool sent = kill ? scriptKill(actor, xp::creditFor(true)) : false;
     if (logs < 200 || kill) {
         ++logs;
         LOG_D(Sync, "npcs: {:08X} ({}) hit by {} for {:.0f} ({:.1f}% of {:.0f}): health {:.0f} -> {:.0f}{}", refForm,
@@ -997,6 +1009,7 @@ std::vector<std::string> debugLines() {
         lines = g_debug;
     }
     for (auto& line : aggro::debugLines()) lines.push_back(std::move(line));
+    for (auto& line : xp::debugLines()) lines.push_back(std::move(line));
     for (auto& line : objects::debugLines()) lines.push_back(std::move(line));
     return lines;
 }

@@ -4,6 +4,7 @@
 #include "anim_events.h"
 #include "anim_spy.h"
 #include "containers.h"
+#include "xp.h"
 
 #include <algorithm>
 #include <atomic>
@@ -116,6 +117,7 @@ void CoopService::configure(const Settings& s) {
     aggro::configure(s);
     objects::configure(s);
     containers::configure(s);
+    xp::configure(s);
     world_sync::configure(s);
     party_life::configure(s);
 }
@@ -140,6 +142,7 @@ void CoopService::start(const Settings& s) {
     aggro::configure(s);
     objects::configure(s);
     containers::configure(s);
+    xp::configure(s);
     world_sync::configure(s);
     party_life::configure(s);
     {
@@ -1204,6 +1207,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         aggro::clear();
         objects::clear();
         containers::clear();
+        xp::clear();
         world_sync::sessionEnded();
         party_life::sessionEnded();
     });
