@@ -7,6 +7,7 @@
 #include "containers.h"
 #include "doors.h"
 #include "xp.h"
+#include "triggers.h"
 #include "coop_service.h"
 #include "diag.h"
 #include "crash_log.h"
@@ -102,6 +103,8 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::shots::install(settings);
             wp::plugin::containers::configure(settings);
             wp::plugin::containers::install();
+            wp::plugin::triggers::configure(settings);
+            wp::plugin::triggers::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::containers::onFrame(); });
             wp::plugin::collectibles::configure(settings);
             wp::plugin::collectibles::install();

@@ -128,6 +128,7 @@ struct Settings {
     bool                     standinSilent = true;   // stand-ins never speak: unaggressive, helping nobody, voice lines cut off
     bool                     reviveInstant = true;   // a healed player's "down" timer is cut short instead of waited out
     bool                     syncContainers = true;  // what a player takes from or puts into a world container is done on every PC
+    bool                     triggerSync = true;     // a guest's walk into a trigger box (ambush, encounter) is run by the host's game only
     bool                     containerTruth = true;  // ... and a guest's containers are made to hold what the host's hold
     bool                     shareCollectibles = true;   // a magazine or bobblehead anyone collects is given to every player
     bool                     collectibleFallback = true; // ... and its perk or stat is given directly when the item alone did not

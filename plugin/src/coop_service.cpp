@@ -7,6 +7,7 @@
 #include "containers.h"
 #include "doors.h"
 #include "xp.h"
+#include "triggers.h"
 
 #include <algorithm>
 #include <atomic>
@@ -670,6 +671,10 @@ void CoopService::Impl::run(std::stop_token stop) {
         main_thread::post([g, who] { collectibles::apply(g, who); });
     };
     cb.onOpenState = [](const OpenState& o) { main_thread::post([o] { doors::apply(o); }); };
+    // Host: a guest walked into a trigger box (an ambush ...); our game runs it (triggers.h).
+    cb.onTrigger = [](const TriggerEnter& t) {
+        main_thread::post([t] { triggers::runForGuest(t.trigger, t.slot, static_cast<int>(t.player)); });
+    };
     // Guest: the host's sky and clock (see world_sync.h).
     cb.onWorld = [](const WorldState& w) { main_thread::post([w] { world_sync::apply(w); }); };
     // Dying in co-op: who is down, stimpaks, respawns (see party_life.h).
@@ -975,6 +980,11 @@ void CoopService::Impl::run(std::stop_token stop) {
                 else guest->sendOpenState(d.ref, d.open);
             }
         }
+        // Trigger boxes our character walked into: the host's game runs them (triggers.h).
+        triggers::setGuest(!host && inSession);
+        if (!host)
+            for (const auto& t : triggers::take())
+                if (inSession) guest->sendTrigger(t.trigger, t.slot);
         if (objects::enabled() && inSession && ownPlayer != kNoPlayer) {
             if (tick >= nextObjectRead) {
                 nextObjectRead = tick + static_cast<Tick>(objects::every());
@@ -1242,6 +1252,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         collectibles::clear();
         doors::clear();
         xp::clear();
+        triggers::clear();
         world_sync::sessionEnded();
         party_life::sessionEnded();
     });

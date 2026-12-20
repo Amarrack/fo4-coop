@@ -294,6 +294,12 @@ struct Encoder {
         w.writeU32(m.ref);
         w.writeU8(m.open ? 1 : 0);
     }
+    void operator()(const TriggerEnter& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::TriggerEnter));
+        w.writeU8(m.player);
+        w.writeU32(m.trigger);
+        w.writeU8(m.slot);
+    }
     void operator()(const ContainerChange& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::ContainerChange));
         w.writeU8(m.player);
@@ -632,6 +638,15 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.player = r.readU8();
             m.ref = r.readU32();
             m.open = r.readU8() != 0;
+            out = m;
+            break;
+        }
+        case MsgType::TriggerEnter: {
+            TriggerEnter m;
+            m.player = r.readU8();
+            m.trigger = r.readU32();
+            m.slot = r.readU8();
+            if (m.slot > 1) return std::nullopt;
             out = m;
             break;
         }

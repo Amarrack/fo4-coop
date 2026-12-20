@@ -205,6 +205,12 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         noteContainer(*box);
         if (cb_.onContainer) cb_.onContainer(*box);
         broadcast(*box, peer.id);
+    } else if (auto* trig = std::get_if<TriggerEnter>(&*msg)) {
+        if (!trig->trigger || trig->slot > 1) return;
+        trig->player = peer.id;           // a player speaks for itself only
+        log(LogLevel::Debug, std::format("host: player {} walked into trigger {:08X}", static_cast<int>(peer.id),
+                                         trig->trigger));
+        if (cb_.onTrigger) cb_.onTrigger(*trig);
     } else if (auto* area = std::get_if<PlayerArea>(&*msg)) {
         setAreaOf(peer.id, area->area);   // a player speaks for itself only
     } else if (auto* life = std::get_if<PlayerLife>(&*msg)) {

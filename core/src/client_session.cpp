@@ -311,6 +311,9 @@ void ClientSession::sendCollected(std::uint32_t item) {
 void ClientSession::sendOpenState(std::uint32_t ref, bool open) {
     if (state_ == State::InSession && ref) send(OpenState{id_, ref, open});
 }
+void ClientSession::sendTrigger(std::uint32_t trigger, std::uint8_t slot) {
+    if (state_ == State::InSession && trigger && slot <= 1) send(TriggerEnter{id_, trigger, slot});
+}
 
 void ClientSession::sendContainer(std::uint32_t container, std::uint32_t item, std::int32_t count) {
     if (state_ == State::InSession && container && item && count) send(ContainerChange{id_, container, item, count});

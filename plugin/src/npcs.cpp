@@ -20,6 +20,7 @@
 #include "main_thread.h"
 #include "puppets.h"
 #include "shots.h"
+#include "triggers.h"
 #include "wp/interpolation.h"
 #include "xp.h"
 
@@ -219,13 +220,22 @@ std::vector<Sample> sampleHost(Tick tick) {
         std::uint32_t id;
         float         score;  // distance, a little shorter for actors already being sent
     };
+    // Around every player, not only the host's own character: a guest who walks ahead
+    // into an ambush the host's game started for them (triggers.h) must get its creatures
+    // even when the host stands further back than npc_range.
+    std::vector<Vec3> centers{{here.x, here.y, here.z}};
+    for (const auto& s : Puppets::get().standIns()) {
+        const auto p = s.actor->GetPosition();
+        centers.push_back({p.x, p.y, p.z});
+    }
     std::vector<Candidate> found;
     int runtime = 0, tooFar = 0;
     for (const auto id : anim_drive::liveActors(1500)) {
         auto* actor = loadedActor(id);
         if (!actor || actor == player || anim_drive::standInBaseOf(actor)) continue;
         const auto p = actor->GetPosition();
-        const float d = distance({here.x, here.y, here.z}, p);
+        float d = distance(centers[0], p);
+        for (std::size_t i = 1; i < centers.size(); ++i) d = (std::min)(d, distance(centers[i], p));
         if (d > g_range.load()) {
             ++tooFar;
             continue;
@@ -349,7 +359,8 @@ std::vector<Sample> sampleHost(Tick tick) {
     }
     if (now - g_hostSummaryAt > std::chrono::seconds(10)) {
         g_hostSummaryAt = now;
-        auto line = std::format("npcs (host): sending {} actors within {:.0f} m", g_sent.size(), range / kUnitsPerMeter);
+        auto line = std::format("npcs (host): sending {} actors within {:.0f} m of any player", g_sent.size(),
+                                range / kUnitsPerMeter);
         if (over) line += std::format("; {} more are near but over the limit of {}", over, limit);
         if (runtime)
             line += std::format("; {} actors created while playing are near and NOT sent (npc_spawned = 0, or no "
@@ -402,6 +413,8 @@ struct Mirror {
     int               placeTries = 0;
     clock::time_point placeAt{};
     bool              restrained = false;
+    int               enableTries = 0;       // our own game still had it switched off (an ambush not started here)
+    clock::time_point enableAt{};
     int               weaponTicks = 0, weaponTries = 0;
     int               events = 0, eventsTaken = 0, eventLogs = 0;
     float             firstGap = 0.f;        // how far our copy was when we first took it over, meters
@@ -728,6 +741,22 @@ void apply(const std::vector<View>& views) {
             m.haveTarget = false;
             continue;
         }
+        // Out in the host's world, still switched off in ours: an ambush or encounter the
+        // host's game started (a guest's walk-in included, see triggers.h), which our game
+        // never did. It is switched on here too, and follows the host's from then on.
+        if (!m.hostDead && g_place) {
+            auto* form = RE::TESForm::GetFormByID(m.localRef);
+            auto* off = form ? form->As<RE::Actor>() : nullptr;
+            if (off && off->IsDisabled() && !isDead(off) && !anim_drive::standInBaseOf(off) && !g_hidden.count(m.localRef) &&
+                m.enableTries < 3 && now >= m.enableAt) {
+                ++m.enableTries;
+                m.enableAt = now + std::chrono::seconds(2);
+                const bool sent = scriptEnable(off, true);
+                LOG_I(Sync, "npc {:08X} ({}): out in the host's world but switched off in ours (an ambush or encounter "
+                            "the host's game started); switching ours on (try {}): {}",
+                      v.refForm, nameOf(off), m.enableTries, sent ? "call sent" : "call REFUSED");
+            }
+        }
         const char* why = nullptr;
         auto* actor = loadedActor(m.localRef, &why);
         if (!actor) {
@@ -1011,6 +1040,7 @@ std::vector<std::string> debugLines() {
     for (auto& line : aggro::debugLines()) lines.push_back(std::move(line));
     for (auto& line : xp::debugLines()) lines.push_back(std::move(line));
     for (auto& line : objects::debugLines()) lines.push_back(std::move(line));
+    for (auto& line : triggers::debugLines()) lines.push_back(std::move(line));
     return lines;
 }
 
