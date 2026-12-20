@@ -180,6 +180,13 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         holds->from = peer.id;            // a player speaks for its own game only
         if (cb_.onContents) cb_.onContents(*holds);
         broadcast(*holds, peer.id);
+    } else if (auto* broke = std::get_if<Destruction>(&*msg)) {
+        if (!broke->ref || !broke->stage) return;
+        broke->player = peer.id;          // a player speaks for itself only
+        // A stage someone already reported (two games saw the same barrel burn) is no news.
+        if (!noteDestruction(*broke)) return;
+        if (cb_.onDestruction) cb_.onDestruction(*broke);
+        broadcast(*broke, peer.id);
     } else if (auto* box = std::get_if<ContainerChange>(&*msg)) {
         if (!box->container || !box->item || !box->count) return;
         box->player = peer.id;            // a player speaks for itself only
@@ -361,6 +368,9 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
     // What was taken out of and put into the world's containers before this player came.
     for (const auto& [key, count] : containers_)
         if (count != 0) sendTo(peer, ContainerChange{kNoPlayer, key.first, key.second, count});
+
+    // Barrels, cars... that burnt or blew up before this player came.
+    for (const auto& [ref, stage] : destruction_) sendTo(peer, Destruction{kNoPlayer, ref, stage});
 }
 
 void HostSession::onLeave(ConnId conn) {
@@ -581,6 +591,24 @@ void HostSession::sendContents(ContainerContents contents) {
     if (!contents.container) return;
     if (contents.from == kNoPlayer) contents.from = kHostPlayer;
     broadcast(contents);
+}
+
+bool HostSession::noteDestruction(const Destruction& d) {
+    auto it = destruction_.find(d.ref);
+    if (it == destruction_.end()) {
+        if (destruction_.size() >= 20000) return true;  // still passed on, just not kept
+        destruction_.emplace(d.ref, d.stage);
+        return true;
+    }
+    if (d.stage <= it->second) return false;
+    it->second = d.stage;
+    return true;
+}
+
+void HostSession::sendDestruction(std::uint32_t ref, std::uint8_t stage) {
+    if (!ref || !stage) return;
+    const Destruction d{kHostPlayer, ref, stage};
+    if (noteDestruction(d)) broadcast(d);
 }
 
 void HostSession::noteContainer(const ContainerChange& c) {

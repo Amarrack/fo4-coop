@@ -1292,3 +1292,69 @@ TEST_CASE("containers: the host's contents of a container reach every guest") {
     REQUIRE(aHolds.size() == 3);
     CHECK(aHolds[2].from == a.playerId());
 }
+
+TEST_CASE("destruction: a barrel one player sees burn or blow up does so for everyone, also who joins later") {
+    std::vector<Destruction> hostHeard, aHeard, bHeard, cHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb, cCb;
+    hostCb.onDestruction = [&](const Destruction& d) { hostHeard.push_back(d); };
+    aCb.onDestruction = [&](const Destruction& d) { aHeard.push_back(d); };
+    bCb.onDestruction = [&](const Destruction& d) { bHeard.push_back(d); };
+    cCb.onDestruction = [&](const Destruction& d) { cHeard.push_back(d); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb), c(*cNet, cfg("C", 7), cCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    const std::uint32_t barrel = 0x0001A2B3u, car = 0x0003C4D5u;
+    a.sendDestruction(barrel, 1);            // a guest shot the barrel: it burns
+    pump();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK((hostHeard[0] == Destruction{a.playerId(), barrel, 1}));
+    CHECK(aHeard.empty());                   // not back to the one who saw it
+    REQUIRE(bHeard.size() == 1);
+    CHECK((bHeard[0] == Destruction{a.playerId(), barrel, 1}));
+
+    // Both games burn it down; the guest that already heard stage 1 from A says it too: no news.
+    b.sendDestruction(barrel, 1);
+    host.sendDestruction(barrel, 1);
+    a.sendDestruction(0, 2);                 // nothing: not sent
+    a.sendDestruction(car, 0);               // nothing: whole is not news
+    pump();
+    CHECK(hostHeard.size() == 1);
+    CHECK(aHeard.empty());
+    CHECK(bHeard.size() == 1);
+
+    host.sendDestruction(barrel, 2);         // it blows up in the host's game first
+    host.sendDestruction(car, 1);
+    pump();
+    REQUIRE(aHeard.size() == 2);
+    CHECK((aHeard[0] == Destruction{kHostPlayer, barrel, 2}));
+    CHECK(bHeard.size() == 3);
+
+    // Who joins later hears how far each is broken now.
+    c.join("host");
+    pump();
+    REQUIRE(cHeard.size() == 2);
+    CHECK(std::any_of(cHeard.begin(), cHeard.end(), [&](const Destruction& d) { return d == Destruction{kNoPlayer, barrel, 2}; }));
+    CHECK(std::any_of(cHeard.begin(), cHeard.end(), [&](const Destruction& d) { return d == Destruction{kNoPlayer, car, 1}; }));
+
+    const auto back = decode(encode(Destruction{3, car, 4}));
+    REQUIRE(back.has_value());
+    CHECK((std::get<Destruction>(*back) == Destruction{3, car, 4}));
+    CHECK(isReliable(Destruction{}));
+}

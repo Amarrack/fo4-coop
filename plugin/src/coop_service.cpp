@@ -4,6 +4,7 @@
 #include "anim_events.h"
 #include "anim_spy.h"
 #include "containers.h"
+#include "destruction.h"
 
 #include <algorithm>
 #include <atomic>
@@ -116,6 +117,7 @@ void CoopService::configure(const Settings& s) {
     aggro::configure(s);
     objects::configure(s);
     containers::configure(s);
+    destruction::configure(s);
     world_sync::configure(s);
     party_life::configure(s);
 }
@@ -140,6 +142,7 @@ void CoopService::start(const Settings& s) {
     aggro::configure(s);
     objects::configure(s);
     containers::configure(s);
+    destruction::configure(s);
     world_sync::configure(s);
     party_life::configure(s);
     {
@@ -651,6 +654,8 @@ void CoopService::Impl::run(std::stop_token stop) {
     // What another player took out of or put into a container (see containers.h).
     cb.onContainer = [](const ContainerChange& c) { main_thread::post([c] { containers::apply(c); }); };
     cb.onContents = [](const ContainerContents& c) { main_thread::post([c] { containers::applyContents(c); }); };
+    // Barrels, cars... another player's game saw burn or blow up (see destruction.h).
+    cb.onDestruction = [](const Destruction& d) { main_thread::post([d] { destruction::apply(d); }); };
     // Guest: the host's sky and clock (see world_sync.h).
     cb.onWorld = [](const WorldState& w) { main_thread::post([w] { world_sync::apply(w); }); };
     // Dying in co-op: who is down, stimpaks, respawns (see party_life.h).
@@ -940,6 +945,13 @@ void CoopService::Impl::run(std::stop_token stop) {
                 else guest->sendContents(std::move(c));
             }
         }
+        // Breakable things around our own character that burnt or blew up in our game.
+        if (inSession && ownPlayer != kNoPlayer) {
+            for (const auto& d : destruction::take()) {
+                if (host) host->sendDestruction(d.ref, d.stage);
+                else guest->sendDestruction(d.ref, d.stage);
+            }
+        }
         if (objects::enabled() && inSession && ownPlayer != kNoPlayer) {
             if (tick >= nextObjectRead) {
                 nextObjectRead = tick + static_cast<Tick>(objects::every());
@@ -1204,6 +1216,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         aggro::clear();
         objects::clear();
         containers::clear();
+        destruction::clear();
         world_sync::sessionEnded();
         party_life::sessionEnded();
     });

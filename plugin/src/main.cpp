@@ -4,6 +4,7 @@
 #include <string>
 
 #include "containers.h"
+#include "destruction.h"
 #include "coop_service.h"
 #include "diag.h"
 #include "crash_log.h"
@@ -100,6 +101,9 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::containers::configure(settings);
             wp::plugin::containers::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::containers::onFrame(); });
+            wp::plugin::destruction::configure(settings);
+            wp::plugin::destruction::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::destruction::onFrame(); });
             wp::plugin::main_thread::everyFrame([] {
                 std::vector<RE::Actor*> standIns;
                 for (const auto& s : wp::plugin::Puppets::get().standIns()) standIns.push_back(s.actor);

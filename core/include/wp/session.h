@@ -71,6 +71,9 @@ struct SessionCallbacks {
     // Everything a container holds in another player's game: the host's (the truth for a
     // guest), or a guest's where the host's game has not loaded the container.
     std::function<void(const ContainerContents&)>        onContents;
+    // Something breakable reached a destruction stage in another player's game (see
+    // Destruction): a barrel caught fire, blew up...
+    std::function<void(const Destruction&)>              onDestruction;
     // Shots other players' games (and, on a guest, the host's NPCs) fired and where they
     // landed; each one is delivered once.
     std::function<void(const std::vector<Shot>&, const std::vector<ShotImpact>&)> onShots;
@@ -167,6 +170,8 @@ public:
     void sendContainer(std::uint32_t container, std::uint32_t item, std::int32_t count);
     // Everything a container holds, for every guest: of our own world (`from` left empty:
     // the host's is the truth), or a guest's word we keep and pass on (`from` = that guest).
+    // Something breakable near our own character reached destruction stage `stage`.
+    void sendDestruction(std::uint32_t ref, std::uint8_t stage);
     void sendContents(ContainerContents contents);
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
@@ -271,6 +276,10 @@ private:
     // and item: told to whoever joins later.
     std::map<std::pair<std::uint32_t, std::uint32_t>, std::int32_t> containers_;
     void noteContainer(const ContainerChange& c);
+    // How far each breakable thing is broken (highest stage heard): told to whoever joins later.
+    std::unordered_map<std::uint32_t, std::uint8_t> destruction_;
+    // False when the stage is no news (we already had it or a higher one).
+    bool noteDestruction(const Destruction& d);
     std::unordered_set<PlayerId> down_;   // players whose character is down
     bool              wipeAsked_ = false; // onWipe was called and not answered yet
     std::uint16_t     respawns_ = 0;
@@ -310,6 +319,8 @@ public:
     void sendContainer(std::uint32_t container, std::uint32_t item, std::int32_t count);
     // What a container holds in our game, for the host: only useful where the host's game
     // has not loaded it.
+    // Something breakable near our own character reached destruction stage `stage`.
+    void sendDestruction(std::uint32_t ref, std::uint8_t stage);
     void sendContents(ContainerContents contents);
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what

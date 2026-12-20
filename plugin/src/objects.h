@@ -64,6 +64,9 @@ void clear();
 // `meters` of our own character or of another player's stand-in. Game thread. Works with
 // object sync switched off too. (For containers.h.)
 std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyContainers(float meters);
+// The things of the world that break in stages (explosive barrels, cars, gas pumps, fusion
+// boxes...) loaded within `meters` of our own character. Game thread. (For destruction.h.)
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyBreakables(float meters);
 
 // Lines for the F6 Debug tab and the debug summary. Any thread.
 std::vector<std::string> debugLines();

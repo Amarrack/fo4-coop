@@ -1898,7 +1898,35 @@ public:
 private:
     std::function<void(bool, bool)> done_;
 };
+
+// An Int answer (GetCurrentDestructionStage), handed to `done` on the game thread.
+class IntCallback final : public RE::BSScript::IStackCallbackFunctor {
+public:
+    explicit IntCallback(std::function<void(bool answered, int value)> done) : done_(std::move(done)) {}
+
+    void operator()(RE::BSScript::Variable result) override {
+        const bool answered = result.is<std::int32_t>();
+        const int value = answered ? static_cast<int>(RE::BSScript::get<std::int32_t>(result)) : 0;
+        main_thread::post([done = done_, answered, value] { done(answered, value); });
+    }
+    void CallQueued() override {}
+    void CallCanceled() override {
+        main_thread::post([done = done_] { done(false, 0); });
+    }
+    void StartMultiDispatch() override {}
+    void EndMultiDispatch() override {}
+
+private:
+    std::function<void(bool, int)> done_;
+};
 }  // namespace
+
+bool scriptDestructionStage(RE::TESObjectREFR* ref, std::function<void(bool answered, int stage)> done) {
+    if (!ref) return false;
+    CallbackPtr cb{new IntCallback(std::move(done))};
+    return callOn(ref, "GetCurrentDestructionStage", cb);
+}
+bool scriptDamageObject(RE::TESObjectREFR* ref, float damage) { return ref && fire(ref, "DamageObject", damage); }
 
 bool scriptHasSight(RE::Actor* viewer, RE::Actor* target, std::function<void(bool answered, bool sees)> done) {
     if (!viewer || !target) return false;

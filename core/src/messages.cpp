@@ -271,6 +271,12 @@ struct Encoder {
         w.writeU8(m.player);
         w.writeU32(m.area);
     }
+    void operator()(const Destruction& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::Destruction));
+        w.writeU8(m.player);
+        w.writeU32(m.ref);
+        w.writeU8(m.stage);
+    }
     void operator()(const ContainerContents& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::ContainerContents));
         w.writeU8(m.from);
@@ -589,6 +595,14 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             PlayerArea m;
             m.player = r.readU8();
             m.area = r.readU32();
+            out = m;
+            break;
+        }
+        case MsgType::Destruction: {
+            Destruction m;
+            m.player = r.readU8();
+            m.ref = r.readU32();
+            m.stage = r.readU8();
             out = m;
             break;
         }
