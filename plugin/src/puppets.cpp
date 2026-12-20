@@ -2110,9 +2110,4 @@ bool scriptSnapInto(RE::Actor* actor, RE::TESObjectREFR* furniture) {
     return actor && furniture && fire(actor, "SnapIntoInteraction", furniture);
 }
 
-bool scriptKill(RE::Actor* actor) {
-    if (!actor) return false;
-    return fire(actor, "Kill", killer);
-}
-
 }  // namespace wp::plugin

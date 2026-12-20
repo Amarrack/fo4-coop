@@ -11,9 +11,8 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 16;
-inline constexpr std::uint16_t kProtocolVersion = 17;
-inline constexpr std::uint16_t kProtocolVersion = 17;  // 16: party-shared collectibles (PR 2); 17: furniture in ActorState
+inline constexpr std::uint16_t kProtocolVersion = 18;  // 18: Dec 20 merge of collectibles, doors, XP, dropped items,
+                                                      // triggers, carried bodies, menus, destruction, furniture
 
 enum class MsgType : std::uint8_t {
     Hello = 1,
@@ -432,27 +431,25 @@ struct TriggerEnter {
     bool          operator==(const TriggerEnter&) const = default;
 };
 
+// Something in the world that breaks in stages (an explosive barrel, a car, a gas pump, a
+// fusion box...) reached destruction stage `stage` in a player's game: shot until it burns,
+// then burnt down until it blew up. Every other game damages its own until it is at least
+// that far, so it catches fire and explodes there too. `player` is who saw it happen (the
+// host fills it in for guests); kNoPlayer marks how things stood from before, told to
+// someone who joins later. Stages only go up.
+struct Destruction {
+    PlayerId      player = kNoPlayer;
+    std::uint32_t ref = 0;    // the reference that breaks
+    std::uint8_t  stage = 0;  // the game's destruction stage (0 = whole)
+    bool          operator==(const Destruction&) const = default;
+};
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat, ActorSnapshot,
                              OwnershipChange, InteractRequest, InteractResult, HitEvent, Chat, Appearance,
                              Equipment, Ping, Pong, AnimEvent, NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves,
                              ObjectRest, ObjectGone, Shots, WorldState, PlayerLife, StimpakRequest,
                              StimpakUsed, RespawnRequest, PartyRespawn, PlayerArea, ContainerChange,
-                             ContainerContents, Collected, OpenState, TriggerEnter, Something, in, the,
-                             world, that, breaks, stages, an, explosive, barrel, a, car, gas, pump, fusion,
-                             box, reached, destruction, stage, player, s, game, shot, until, it, burns, then,
-                             burnt, down, blew, up, Every, other, damages, its, own, is, at, least, far, so,
-                             catches, fire, and, explodes, there, too, who, saw, happen, host, fills, for,
-                             guests, kNoPlayer, marks, how, things, stood, from, before, told, to, someone,
-                             joins, later, Stages, only, go, struct, Destruction, PlayerId, std, uint, _t,
-                             ref, reference, whole, bool, operator, const, default>;
-
-using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat,
-                             ActorSnapshot, OwnershipChange, InteractRequest, InteractResult,
-                             HitEvent, Chat, Appearance, Equipment, Ping, Pong, AnimEvent,
-                             NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves, ObjectRest, ObjectGone,
-                             Shots, WorldState, PlayerLife, StimpakRequest, StimpakUsed, RespawnRequest,
-                             PartyRespawn, PlayerArea, ContainerChange, ContainerContents,
-                             Destruction>;
+                             ContainerContents, Collected, OpenState, TriggerEnter, Destruction>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.
