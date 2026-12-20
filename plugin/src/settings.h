@@ -144,6 +144,7 @@ struct Settings {
     bool                     shareCollectibles = true;   // a magazine or bobblehead anyone collects is given to every player
     bool                     collectibleFallback = true; // ... and its perk or stat is given directly when the item alone did not
     bool                     syncDoors = true;       // doors, fridges and lids a player opens or closes do the same on every PC
+    bool                     syncDestruction = true; // barrels, cars... that burn or blow up in one game do so in every game
     bool                     npcCleanup = true;      // after a load: undo what a save kept from a session (copies, hidden actors)
     // Who enemies attack (host): see wp/threat.h. Percentages and seconds as in the INI.
     bool                     aggroRules = true;      // the host works out each enemy's target by the threat rules

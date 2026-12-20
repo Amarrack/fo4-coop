@@ -1263,7 +1263,12 @@ void clear() {
     g_debug.clear();
 }
 
-std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyContainers(float meters) {
+namespace {
+// The loaded references of the world (ids from the game's files, enabled, with 3D) within
+// `meters` of our own character (and of other players' stand-ins with `aroundOthers`)
+// that `want` picks, at most `limit` of them.
+template <class Want>
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyRefs(float meters, bool aroundOthers, std::size_t limit, Want want) {
     std::vector<RE::NiPointer<RE::TESObjectREFR>> out;
     auto* player = RE::PlayerCharacter::GetSingleton();
     if (g_cellProblem || !player || !player->parentCell) return out;
@@ -1272,15 +1277,17 @@ std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyContainers(float meters) {
     const auto addCell = [&](RE::TESObjectCELL* c) {
         if (c && std::find(cells.begin(), cells.end(), c) == cells.end() && cells.size() < 12) cells.push_back(c);
     };
-    for (const auto id : anim_drive::liveActors(3000)) {
-        auto* form = RE::TESForm::GetFormByID(id);
-        if (auto* actor = form ? form->As<RE::Actor>() : nullptr) addCell(actor->parentCell);
-    }
+    if (aroundOthers)
+        for (const auto id : anim_drive::liveActors(3000)) {
+            auto* form = RE::TESForm::GetFormByID(id);
+            if (auto* actor = form ? form->As<RE::Actor>() : nullptr) addCell(actor->parentCell);
+        }
     std::vector<RE::NiPoint3> centres{player->GetPosition()};
-    for (const auto& s : Puppets::get().standIns()) {
-        addCell(s.actor->parentCell);
-        centres.push_back(s.actor->GetPosition());
-    }
+    if (aroundOthers)
+        for (const auto& s : Puppets::get().standIns()) {
+            addCell(s.actor->parentCell);
+            centres.push_back(s.actor->GetPosition());
+        }
     for (auto* cell : cells) {
         if (!tryLock(cell->spinLock)) continue;
         if (cell->references.size() > 200000) {  // not a list: see scan()
@@ -1291,12 +1298,12 @@ std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyContainers(float meters) {
             auto* ref = r.get();
             if (!ref || ref->GetFormID() >= 0xFF000000u || ref->IsDeleted() || ref->IsDisabled() || !ref->Get3D()) continue;
             auto* base = ref->GetObjectReference();
-            if (!base || !base->Is(RE::ENUM_FORM_ID::kCONT)) continue;
+            if (!base || !want(ref, base)) continue;
             const auto p = ref->GetPosition();
             for (const auto& c : centres) {
                 const float d = std::sqrt((p.x - c.x) * (p.x - c.x) + (p.y - c.y) * (p.y - c.y) + (p.z - c.z) * (p.z - c.z));
                 if (d <= range) {
-                    if (out.size() < 400) out.push_back(r);
+                    if (out.size() < limit) out.push_back(r);
                     break;
                 }
             }
@@ -1304,6 +1311,21 @@ std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyContainers(float meters) {
         cell->spinLock.unlock();
     }
     return out;
+}
+}  // namespace
+
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyContainers(float meters) {
+    return nearbyRefs(meters, true, 400,
+                      [](RE::TESObjectREFR*, RE::TESBoundObject* base) { return base->Is(RE::ENUM_FORM_ID::kCONT); });
+}
+
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyBreakables(float meters) {
+    return nearbyRefs(meters, false, 600, [](RE::TESObjectREFR* ref, RE::TESBoundObject* base) {
+        // Characters break in their own way (limbs, death), synced elsewhere.
+        if (base->Is(RE::ENUM_FORM_ID::kNPC_) || base->Is(RE::ENUM_FORM_ID::kLVLN) || ref->As<RE::Actor>()) return false;
+        const auto* destructible = base->As<RE::BGSDestructibleObjectForm>();
+        return destructible && destructible->data && destructible->data->numStages > 0 && destructible->data->stagesArray;
+    });
 }
 
 void playerJoined() {

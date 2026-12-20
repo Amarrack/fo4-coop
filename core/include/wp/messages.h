@@ -12,6 +12,7 @@
 namespace wp {
 
 inline constexpr std::uint16_t kProtocolVersion = 16;
+inline constexpr std::uint16_t kProtocolVersion = 17;
 
 enum class MsgType : std::uint8_t {
     Hello = 1,
@@ -50,6 +51,7 @@ enum class MsgType : std::uint8_t {
     Collected,
     OpenState,
     TriggerEnter,
+    Destruction = 60,  // fixed number: other branches add types after ContainerContents
 };
 
 enum class RejectReason : std::uint8_t {
@@ -434,7 +436,22 @@ using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, H
                              Equipment, Ping, Pong, AnimEvent, NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves,
                              ObjectRest, ObjectGone, Shots, WorldState, PlayerLife, StimpakRequest,
                              StimpakUsed, RespawnRequest, PartyRespawn, PlayerArea, ContainerChange,
-                             ContainerContents, Collected, OpenState, TriggerEnter>;
+                             ContainerContents, Collected, OpenState, TriggerEnter, Something, in, the,
+                             world, that, breaks, stages, an, explosive, barrel, a, car, gas, pump, fusion,
+                             box, reached, destruction, stage, player, s, game, shot, until, it, burns, then,
+                             burnt, down, blew, up, Every, other, damages, its, own, is, at, least, far, so,
+                             catches, fire, and, explodes, there, too, who, saw, happen, host, fills, for,
+                             guests, kNoPlayer, marks, how, things, stood, from, before, told, to, someone,
+                             joins, later, Stages, only, go, struct, Destruction, PlayerId, std, uint, _t,
+                             ref, reference, whole, bool, operator, const, default>;
+
+using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat,
+                             ActorSnapshot, OwnershipChange, InteractRequest, InteractResult,
+                             HitEvent, Chat, Appearance, Equipment, Ping, Pong, AnimEvent,
+                             NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves, ObjectRest, ObjectGone,
+                             Shots, WorldState, PlayerLife, StimpakRequest, StimpakUsed, RespawnRequest,
+                             PartyRespawn, PlayerArea, ContainerChange, ContainerContents,
+                             Destruction>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

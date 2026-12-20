@@ -283,5 +283,10 @@ bool scriptSetMotionType(RE::TESObjectREFR* ref, int type);
 // Actor.HasDetectionLOS(target): does `viewer` see `target`? `done` runs on the game
 // thread; `answered` is false when the call gave no yes/no (refused, cancelled).
 bool scriptHasSight(RE::Actor* viewer, RE::Actor* target, std::function<void(bool answered, bool sees)> done);
+// Breakable things (destruction.h). ObjectReference.GetCurrentDestructionStage(): `done`
+// runs on the game thread; `answered` is false when the call gave no number.
+// ObjectReference.DamageObject(damage): the game's own damage, with its fire and explosions.
+bool scriptDestructionStage(RE::TESObjectREFR* ref, std::function<void(bool answered, int stage)> done);
+bool scriptDamageObject(RE::TESObjectREFR* ref, float damage);
 
 }  // namespace wp::plugin
