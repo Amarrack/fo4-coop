@@ -73,7 +73,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] 🧪 Areas: a stand-in disappears when its player goes into another interior and comes back with them
 - [ ] 🔨 Stay together: area tracking is built; the rule that keeps the party in the host's area is not
 - [x] ✅ Party frames on the left: names and health
-- [ ] ⬜ Nameplates over heads with distance fade
+- [ ] 🧪 Nameplates over heads with name, health bar and distance fade (PR 32)
 - [ ] ⬜ Ping, packet loss and bandwidth in the F6 window
 - [ ] 🔨 Forward lean of a friend's stand-in ("Michael Jackson"): cause unknown, logging added
 
@@ -99,8 +99,9 @@ desync, and the desync detector logs nothing it could not correct.
 - [x] ✅ Loose objects: items knocked around or thrown move the same for everyone
 - [ ] 🧪 Carried objects held still stay in the carrier's hands
 - [ ] 🧪 Dropped items (ammo piles and gear) seen by everyone (PR 5)
-- [ ] 🧪 Carried bodies synced like items (PR 7)
-- [ ] 🧪 Container looting shared, host's contents are the truth
+- [ ] 🔨 A world item picked up into the inventory and dropped again shows up for everyone (built, untested)
+- [ ] 🧪 Carried bodies synced like items (PR 7; Dec 20 test: the guest's body didn't move, now moved with MoveTo, protocol 23)
+- [ ] 🧪 Container looting shared, host's contents are the truth; bodies too (protocol 23: Dec 20 test showed the guest's raider still had its own Knuckles)
 - [ ] ⬜ Container and corpse locks: one player at a time
 - [ ] 🧪 Doors, fridges and lids open and close for everyone (PR 3)
 - [ ] 🧪 Magazines and bobbleheads shared by the whole party, late joiners too (PR 2; the design table puts this in Phase 3)
@@ -157,7 +158,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] ⬜ Exact time and weather for everyone (one clock, one sky)
 - [ ] ⬜ Party sleep and wait: lying in a bed is the yes
 - [ ] 🧪 Quest stage and objective mirroring: a stage, objective or completion in any player's game is done in every game, and each game pays its own player the quest's XP and rewards; late joiners catch up (PR 28)
-- [ ] ⬜ Synced radio: same song at the same moment (proposed for Phase 2)
+- [ ] 🧪 Synced radio: same song at the same moment: host picks each radio line, guests play it and start the scene over to be in step (PR 33, protocol 24)
 
 ### Combat and effects
 

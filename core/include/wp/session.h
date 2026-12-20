@@ -85,6 +85,9 @@ struct SessionCallbacks {
     // A quest moved on in another player's game (or, on joining, earlier this session:
     // `late`): our game does the same to its own copy (see QuestProgress).
     std::function<void(const QuestProgress&)>            onQuest;
+    // Guest: a radio line started in the host's game; ours plays the same, in step (see
+    // RadioLine).
+    std::function<void(const RadioLine&)>                onRadio;
     // Host: a guest's character walked into a trigger box of the world; the host's game
     // is to run it. Guest: the host's game ran a trigger box; ours runs it too (see
     // TriggerEnter in messages.h).
@@ -203,6 +206,8 @@ public:
     // who joins later. False when it is no news (the same change was passed on a moment ago).
     bool sendQuest(std::uint32_t quest, QuestChange what, std::uint16_t value);
     const std::vector<QuestProgress>& quests() const { return quests_; }
+    // A radio line started in our own game: every guest's game plays the same one.
+    void sendRadio(const RadioLine& line);
     // Our own character opened (`open`) or closed a door, a fridge, a box lid...
     void sendOpenState(std::uint32_t ref, bool open);
     // Shots our own actors fired and where they landed. Each shot gets its number written

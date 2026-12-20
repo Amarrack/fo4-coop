@@ -304,6 +304,13 @@ struct Encoder {
         w.writeU8(m.player);
         w.writeU32(m.item);
     }
+    void operator()(const RadioLine& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::RadioLine));
+        w.writeU32(m.scene);
+        w.writeU32(m.topic);
+        w.writeU32(m.info);
+        w.writeU16(m.phase);
+    }
     void operator()(const QuestProgress& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::QuestProgress));
         w.writeU8(m.player);
@@ -674,6 +681,15 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             Collected m;
             m.player = r.readU8();
             m.item = r.readU32();
+            out = m;
+            break;
+        }
+        case MsgType::RadioLine: {
+            RadioLine m;
+            m.scene = r.readU32();
+            m.topic = r.readU32();
+            m.info = r.readU32();
+            m.phase = r.readU16();
             out = m;
             break;
         }

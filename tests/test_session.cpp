@@ -1642,3 +1642,58 @@ TEST_CASE("destruction: a barrel one player sees burn or blow up does so for eve
     CHECK((std::get<Destruction>(*back) == Destruction{3, car, 4}));
     CHECK(isReliable(Destruction{}));
 }
+
+TEST_CASE("radio: a line the host's radio starts reaches every guest, not later joiners") {
+    std::vector<RadioLine> hostHeard, aHeard, bHeard, cHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb, cCb;
+    hostCb.onRadio = [&](const RadioLine& r) { hostHeard.push_back(r); };
+    aCb.onRadio = [&](const RadioLine& r) { aHeard.push_back(r); };
+    bCb.onRadio = [&](const RadioLine& r) { bHeard.push_back(r); };
+    cCb.onRadio = [&](const RadioLine& r) { cHeard.push_back(r); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb), c(*cNet, cfg("C", 7), cCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    // Diamond City Radio's song loop (scene DiamondCityRadioMusicScene2, songs topic).
+    const RadioLine song{0x00087768u, 0x00087749u, 0x00019331u, 0};
+    host.sendRadio(song);
+    host.sendRadio(RadioLine{0, 0x00087749u, 0x00019331u, 0});  // nothing: no scene
+    host.sendRadio(RadioLine{0x00087768u, 0, 0, 0});            // nothing: no topic
+    pump();
+    REQUIRE(aHeard.size() == 1);
+    CHECK(aHeard[0] == song);
+    REQUIRE(bHeard.size() == 1);
+    CHECK(bHeard[0] == song);
+    CHECK(hostHeard.empty());
+
+    // A song cannot be joined half way: who joins later waits for the next line.
+    c.join("host");
+    pump();
+    CHECK(cHeard.empty());
+    const RadioLine outro{0x00087768u, 0x00087748u, 0, 48};
+    host.sendRadio(outro);
+    pump();
+    REQUIRE(cHeard.size() == 1);
+    CHECK(cHeard[0] == outro);
+
+    const auto back = decode(encode(RadioLine{0x0001FA59u, 0x0001FA4Fu, 0x00123456u, 7}));
+    REQUIRE(back.has_value());
+    CHECK((std::get<RadioLine>(*back) == RadioLine{0x0001FA59u, 0x0001FA4Fu, 0x00123456u, 7}));
+    CHECK(isReliable(RadioLine{}));
+}

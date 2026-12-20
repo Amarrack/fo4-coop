@@ -10,6 +10,7 @@
 #include <chrono>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "settings.h"
@@ -73,8 +74,11 @@ public:
         NetId      avatar = kInvalidNetId;
         RE::Actor* actor = nullptr;
         ActorState state;
+        PlayerId   owner = kNoPlayer;
     };
     std::vector<StandIn> standIns();
+    // Game thread: every stand-in whose body is in the world, with its player (nameplates).
+    std::vector<std::pair<PlayerId, RE::Actor*>> bodies();
     std::vector<PlayerHit> takeHits();                      // any thread
     // One line per stand-in for the F6 Debug tab; refreshed twice a second, safe from any thread.
     std::vector<std::string> debugLines() const;
@@ -115,6 +119,7 @@ private:
         int  cooldown = 0;               // ticks to wait before retrying a failed spawn
         int  attempts = 0;               // give up after a few, so a bug can't fill the world
         std::string name;
+        PlayerId    owner = kNoPlayer;       // its player, for the nameplate
         std::string appliedName;
         std::uint32_t lookRevision = 0;  // look the base was built with
         std::uint32_t gearRevision = 0;  // gear last applied
@@ -270,6 +275,9 @@ bool scriptNoBleedoutRecovery(RE::Actor* actor, bool on);
 bool scriptResetHealthAndLimbs(RE::Actor* actor);
 // ObjectReference.MoveTo: puts `ref` at `target`, also into another cell or world.
 bool scriptMoveTo(RE::TESObjectREFR* ref, RE::TESObjectREFR* target);
+// The same, `dx dy dz` units away from `target`, keeping its own angles. Unlike SetPosition
+// it moves a dead actor's ragdoll too (Dec 20 test: SetPosition left the body lying where it was).
+bool scriptMoveNear(RE::TESObjectREFR* ref, RE::TESObjectREFR* target, float dx, float dy, float dz);
 // ObjectReference.BlockActivation(blocked, hideActivateText): nobody can use it while blocked.
 bool scriptBlockActivation(RE::TESObjectREFR* ref, bool blocked, bool hideText);
 // Actor.SnapIntoInteraction(furniture): the actor is put into the furniture at once.

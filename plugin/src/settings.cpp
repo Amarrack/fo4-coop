@@ -78,8 +78,10 @@ void readInto(Settings& s, const std::string& path) {
             if (key == "menus_run") s.menusRun = toBool(val);
             else if (key == "menus_run_list") s.menusRunList = splitList(val);
             else if (key == "menus_run_backdrop") s.menusRunBlur = toBool(val);
-            else if (key == "menus_run_show_world") s.menusRunShowWorld = toBool(val);
+            else if (key == "menus_run_show_world") (void)val;  // retired (Dec 20 Esc menu crash)
+            else if (key == "menus_run_lock_controls") s.menusRunLockControls = toBool(val);
             else if (key == "menus_run_pipboy") s.menusRunPipboy = toBool(val);
+            else if (key == "menus_run_pipboy_delay_ms") s.menusRunPipboyDelayMs = std::stoi(val);
             continue;
         }
         if (key.starts_with("vats_")) {
@@ -91,6 +93,10 @@ void readInto(Settings& s, const std::string& path) {
         }
         if (key == "intro_skip_radio") {
             s.introSkipRadio = toBool(val);
+            continue;
+        }
+        if (key == "intro_skip_hud") {
+            s.introSkipHud = toBool(val);
             continue;
         }
         // Kept out of the chain below: MSVC refuses an else-if chain nested deeper than this.
@@ -190,6 +196,7 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "sync_doors") s.syncDoors = toBool(val);
         else if (key == "trigger_sync") s.triggerSync = toBool(val);
         else if (key == "sync_destruction") s.syncDestruction = toBool(val);
+        else if (key == "radio_sync") s.radioSync = toBool(val);
         else if (key == "sync_furniture") s.syncFurniture = toBool(val);
         else if (key == "furniture_lock") s.furnitureLock = toBool(val);
         // A second chain: MSVC refuses one else-if chain longer than about 128 links (no key
@@ -237,6 +244,9 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "overlay") s.overlay = toBool(val);
         else if (key == "menu_key") s.menuKey = static_cast<int>(std::stoul(val, nullptr, 16));
         else if (key == "party_frames") s.partyFrames = toBool(val);
+        else if (key == "nameplates") s.nameplates = toBool(val);
+        else if (key == "nameplate_fade_start") s.nameplateFadeStart = std::stof(val);
+        else if (key == "nameplate_fade_end") s.nameplateFadeEnd = std::stof(val);
         else if (key == "skip_intro") s.skipIntro = toBool(val);
         else if (key == "intro_skip_special") s.introSkipSpecial = toBool(val);
         else if (key == "intro_skip_commands") s.introSkipCommands = val;

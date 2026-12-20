@@ -11,7 +11,9 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 22;  // 22: QuestProgress (quest stages, objectives and completions shared)
+inline constexpr std::uint16_t kProtocolVersion = 24;  // 24: RadioLine (radio stations play the host's line, in step)
+                                                       // 23: ContainerContents/ContainerChange may name a body by the host's id (FF ids too)
+                                                       // 22: QuestProgress (quest stages, objectives and completions shared)
                                                        // 21: skin tone, body tint and face tint layers in Appearance
                                                       // 20: Dec 20 merge of PRs 18-23 (itemOf + trigger box broadcast)
                                                       // 19: ObjectState.itemOf (a copy of someone's dropped item moved
@@ -59,6 +61,7 @@ enum class MsgType : std::uint8_t {
     TriggerEnter,
     Destruction = 60,  // fixed number: other branches add types after ContainerContents
     QuestProgress = 61,  // fixed number, for the same reason
+    RadioLine = 62,      // fixed number, for the same reason
 };
 
 enum class RejectReason : std::uint8_t {
@@ -508,12 +511,30 @@ inline bool validQuestChange(QuestChange c) {
     return c >= QuestChange::Stage && c <= QuestChange::Completed;
 }
 
+// The radio is the party's (Nick, Dec 20: "we aren't hearing the same thing at the same
+// time"). A station is a quest whose scenes play radio lines (a song, a DJ link, the news),
+// and each line is picked at random by each game from the topic's lines. So every game
+// played a different song, started at a different time.
+// One radio line started in the host's game: scene `scene` (SCEN) started its radio action
+// for topic `topic` (DIAL), from phase `phase`, with line `info` (INFO; 0 = the host's game
+// picked it itself and we could not tell which). Each guest's game plays the same line of
+// the same topic, and starts the scene over when it is not playing it at the same moment.
+// Host to guests only; not kept for later joiners (a song cannot be joined half way).
+struct RadioLine {
+    std::uint32_t scene = 0;
+    std::uint32_t topic = 0;
+    std::uint32_t info = 0;
+    std::uint16_t phase = 0;
+    bool          operator==(const RadioLine&) const = default;
+};
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat, ActorSnapshot,
                              OwnershipChange, InteractRequest, InteractResult, HitEvent, Chat, Appearance,
                              Equipment, Ping, Pong, AnimEvent, NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves,
                              ObjectRest, ObjectGone, Shots, WorldState, PlayerLife, StimpakRequest,
                              StimpakUsed, RespawnRequest, PartyRespawn, PlayerArea, ContainerChange,
-                             ContainerContents, Collected, OpenState, TriggerEnter, Destruction, QuestProgress>;
+                             ContainerContents, Collected, OpenState, TriggerEnter, Destruction, QuestProgress,
+                             RadioLine>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

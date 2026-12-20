@@ -55,8 +55,12 @@ struct Settings {
     std::vector<std::string> menusRunList = {"PauseMenu", "ContainerMenu", "BarterMenu",
                                              "ExamineMenu", "CookingMenu", "BookMenu", "LevelUpMenu",
                                              "MessageBoxMenu", "FavoritesMenu", "TerminalMenu"};
-    bool                     menusRunShowWorld = true;  // Esc menu: its "hide the 3D world" switch is turned off
-    bool                     menusRunPipboy = false;  // experimental: the Pip-Boy too (Dec 20 test: empty screen, stuck)
+    // menus_run_show_world is gone: the switch it wrote sits elsewhere on game 1.11 and the
+    // write corrupted the Esc menu (Dec 20 crash on closing it). The key is read and ignored.
+    bool                     menusRunLockControls = true;  // no walking/looking/shooting while such a menu is open
+    // The Pip-Boy opens and closes paused, as in the game; once it is up the world runs.
+    bool                     menusRunPipboy = true;
+    int                      menusRunPipboyDelayMs = 250;  // how long after it opens the world starts again
     bool                     menusRunBlur = false;  // 1 = keep the blurred backdrop (a still picture: the world looks paused)
     // Co-op VATS, Fallout 76 style (vats.h): in a session VATS never slows the world.
     bool                     vatsRealtime = true;
@@ -160,6 +164,7 @@ struct Settings {
     std::vector<std::string> questSkip = {"MQ101*", "COM*", "Followers"};  // editor IDs never shared; * = starts with
     bool                     syncDoors = true;       // doors, fridges and lids a player opens or closes do the same on every PC
     bool                     syncDestruction = true; // barrels, cars... that burn or blow up in one game do so in every game
+    bool                     radioSync = true;       // every PC's radio stations play the host's lines, in step (radio.h)
     bool                     forceDifficulty = true;   // a guest's game plays on the host's difficulty (Survival included) for the session
     bool                     restoreDifficulty = true; // ... and goes back to its own when the session ends
     bool                     syncFurniture = true;   // a stand-in goes into the crafting station, chair or bed its player uses
@@ -216,11 +221,17 @@ struct Settings {
     bool          overlay = true;       // Co-op window and party frames
     int           menuKey = 0x75;       // virtual-key code; 0x75 = F6
     bool          partyFrames = true;
+    // Nameplates over the other players' heads (nameplates.h): name and health bar, fully
+    // shown up to nameplateFadeStart meters away, fading out by nameplateFadeEnd.
+    bool          nameplates = true;
+    float         nameplateFadeStart = 20.f;
+    float         nameplateFadeEnd = 60.f;
 
     // Intro skip (see intro_skip.h): new games go from character creation to Sanctuary.
     bool          skipIntro = true;
     bool          introSkipSpecial = true;  // S.P.E.C.I.A.L. menu after the mirror
     bool          introSkipRadio = true;    // turn the radios on in a skipped game (MQ102 stage 15)
+    bool          introSkipHud = true;      // give the full HUD back after a skipped intro (and on load)
     std::string   introSkipCommands = "setstage MQ101SanctuaryHills 1000 | setstage MQ101Vault111 1000 | setstage MQ101PlayerComments 1000 | stopquest MQ101KelloggSequence | stopquest MQ101Radio | stopquest MQ101TVStation | setstage MQ101 1000 | set GameYear to 2287 | player.additem 0001EED7 1 | player.equipitem 0001EED7 | player.additem 00021B3B 1 | player.equipitem 00021B3B | setstage MQ102 10 | setstage MQ102 15 | wait 1 | coc SanctuaryExt";
 
     // Diagnostics (see diag.h). Levels: trace, debug, info, warn, error, off.

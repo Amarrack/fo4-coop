@@ -28,6 +28,7 @@ std::atomic<Step> g_step = Step::Off;
 bool g_enabled = true;
 bool g_showSpecial = true;
 bool g_fixRadio = true;
+bool g_fixHud = true;
 std::vector<std::string> g_commands;
 
 // Commands still to run, and when the next may run (after a "wait").
@@ -102,6 +103,23 @@ void ensureRadio(const char* why) {
     if (mq102->currentStage < 10) runConsole("setstage MQ102 10");
     runConsole("setstage MQ102 15");
     logQuest("radio", kMQ102);
+}
+
+// The HUD. The intro quest (MQ101) hides most of it for character creation with
+// Game.SetCharGenHUDMode (1 in the house: crosshair only; 2 from the street to the cryo
+// pod: crosshair and compass) and sets it back to 0 at a point the skip jumps over. Dec 20
+// test: no health, AP or anything else after a skipped intro. Up to Dec 16 the clean-up
+// always sent mode 0; since then it only did when the blur stayed, so the HUD stayed hidden.
+// Mode 0 is the normal HUD. Sent at the end of every skip and on every load of a game whose
+// intro is over, which also fixes characters made by the builds that left it hidden.
+void restoreHud(const char* why) {
+    if (!g_fixHud) return;
+    auto* mq101 = quest(kMQ101);
+    if (!mq101 || mq101->currentStage < 1000) return;  // a real intro still running: its own HUD
+    auto v = vm();
+    if (v) v->DispatchStaticCall("Game", "SetCharGenHUDMode", RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>{}, 0);
+    LOG_I(Core, "intro skip: HUD ({}): character-creation HUD mode set back to 0 (full HUD): {}", why,
+          v ? "call sent" : "NO script engine");
 }
 
 void fade(bool out) {
@@ -201,6 +219,7 @@ void afterArrival() {
         if (blurred) screen_fx::endCharacterCreation("the blur outlasted the first clean-up");
         g_step = Step::Done;
         ensureRadio("end of the intro skip");  // in case intro_skip_commands lacks stages 10 and 15
+        restoreHud("end of the intro skip");
         LOG_I(Core, "intro skip: done");
     }
 }
@@ -220,7 +239,10 @@ void pump() {
                 }
             }
         }
-        if (due) ensureRadio("game loaded");
+        if (due) {
+            ensureRadio("game loaded");
+            restoreHud("game loaded");
+        }
     }
     if (g_step == Step::WaitLoad || g_step == Step::WaitMove || g_step == Step::WaitBlur) {
         afterArrival();
@@ -282,6 +304,7 @@ void configure(const Settings& s) {
     g_enabled = s.skipIntro;
     g_showSpecial = s.introSkipSpecial;
     g_fixRadio = s.introSkipRadio;
+    g_fixHud = s.introSkipHud;
     g_commands.clear();
     std::string cur;
     std::istringstream in(s.introSkipCommands);
