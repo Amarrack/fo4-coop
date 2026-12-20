@@ -86,7 +86,16 @@ RE::IMenu* aliveMenu(RE::UI* ui, const std::string& name) {
 void configure(const Settings& s) {
     g_enabled = s.menusRun;
     g_blur = s.menusRunBlur;
-    g_names = s.menusRunList;
+    g_names.clear();
+    for (const auto& n : s.menusRunList) {
+        // Dec 20 test: with the world running the Pip-Boy showed an empty screen, stayed half
+        // open and left the blur and the cursor behind. It pauses unless asked for by name.
+        if (n == "PipboyMenu" && !s.menusRunPipboy) {
+            LOG_I(Core, "menus: PipboyMenu still pauses the game (menus_run_pipboy = 0)");
+            continue;
+        }
+        g_names.push_back(n);
+    }
 }
 
 void install() {

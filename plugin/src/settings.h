@@ -52,9 +52,10 @@ struct Settings {
     bool                     fixBlur = true;
     // In a session the world keeps running while these menus are open (menu_pause.h).
     bool                     menusRun = true;
-    std::vector<std::string> menusRunList = {"PipboyMenu", "PauseMenu", "ContainerMenu", "BarterMenu",
+    std::vector<std::string> menusRunList = {"PauseMenu", "ContainerMenu", "BarterMenu",
                                              "ExamineMenu", "CookingMenu", "BookMenu", "LevelUpMenu",
                                              "MessageBoxMenu", "FavoritesMenu", "TerminalMenu"};
+    bool                     menusRunPipboy = false;  // experimental: the Pip-Boy too (Dec 20 test: empty screen, stuck)
     bool                     menusRunBlur = true;  // 0 = the blurred backdrop of these menus is left out too
     // One-off animations: the events our player's graph accepts are replayed on the
     // stand-ins elsewhere. animEventSkip: names never sent.
