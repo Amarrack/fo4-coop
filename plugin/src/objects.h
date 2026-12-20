@@ -23,8 +23,12 @@
 //  - An item of the world itself that someone takes is switched off for everyone
 //    (object_pickups).
 //
-// Not covered here: bodies (npcs.h moves a guest's body to where the host's came to lie),
-// thrown grenades and mines (those are projectiles of the attack), and what the host took
+//  - A body someone carries (grab key on a dead actor) is reported like a carried item:
+//    where its centre bone is, while carried and until it settles, then where it came to
+//    rest; the others move their body of the same actor there (body_carry, body_move).
+//
+// Not covered here: bodies that only fall (npcs.h moves a guest's body to where the host's
+// came to lie), thrown grenades and mines (those are projectiles of the attack), and what the host took
 // from the world before the session (the guest still has it until the host's save is
 // handed over on joining).
 //
@@ -57,6 +61,9 @@ void gone(const ObjectGone& g, PlayerId we);
 // Someone joined: what the others were told once (where the loose objects around the host
 // lie, the items we dropped) is told again.
 void playerJoined();
+// A body (our reference id) that someone carries, or carried in the last seconds: npcs.h
+// leaves it to them. Game thread.
+bool bodyInUse(std::uint32_t ours);
 // Session over: nothing is driven anymore.
 void clear();
 

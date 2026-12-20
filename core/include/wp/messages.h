@@ -196,6 +196,8 @@ struct SnapshotBatch { std::vector<ActorState> states; };
 // reference id in that player's game and `base` the record it is an instance of, so the
 // others can find their own copy (same id and record) or place one. Angles are the game's
 // own (radians around x, y, z).
+// base 0: a body someone carries; ref is then the HOST's id of that actor and pos where
+// its centre bone is (the plugin's objects.cpp, body_carry).
 struct ObjectState {
     PlayerId      owner = kNoPlayer;   // filled in by the host for what guests send
     std::uint32_t ref = 0;
