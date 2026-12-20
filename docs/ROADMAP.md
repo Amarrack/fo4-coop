@@ -84,7 +84,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] 🧪 Enemies hit other players: a hit on a stand-in reaches that player
 - [ ] 🧪 Enemies the host's game spawns appear for guests
 - [ ] 🧪 Threat rules: who each enemy attacks (damage, distance, sight, taunt, stealth)
-- [ ] 🔨 Guest world suppression: guest-only spawns are hidden and ambush triggers run on the host (PR 6); guest AI and quest scripts still run (what a guest's quest scripts change is shared with the party, PR 27)
+- [ ] 🔨 Guest world suppression: guest-only spawns are hidden and ambush triggers run on the host (PR 6); guest AI and quest scripts still run (what a guest's quest scripts change is shared with the party, PR 28)
 - [ ] 🔨 Host-rolled loot: containers show the host's contents; leveled and legendary spawns are not rolled by the host yet
 - [ ] 🔨 Weapon fire seen by everyone: a shot probe logs projectiles; shots are not sent yet
 - [ ] 🔨 Grenades and explosions: burning and exploding barrels and cars (PR 9); thrown grenades, molotovs and missiles not yet
@@ -156,7 +156,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] ⬜ Teleport to party (cooldown; not in combat or Survival)
 - [ ] ⬜ Exact time and weather for everyone (one clock, one sky)
 - [ ] ⬜ Party sleep and wait: lying in a bed is the yes
-- [ ] 🧪 Quest stage and objective mirroring: a stage, objective or completion in any player's game is done in every game, and each game pays its own player the quest's XP and rewards; late joiners catch up (PR 27)
+- [ ] 🧪 Quest stage and objective mirroring: a stage, objective or completion in any player's game is done in every game, and each game pays its own player the quest's XP and rewards; late joiners catch up (PR 28)
 - [ ] ⬜ Synced radio: same song at the same moment (proposed for Phase 2)
 
 ### Combat and effects
@@ -191,7 +191,7 @@ desync, and the desync detector logs nothing it could not correct.
 **Delivers:** quests, dialogue and companions shared by the party.
 **Gate:** the group completes the main quest through Diamond City without console commands.
 
-- [ ] 🔨 Host quest sync, guests credited for quest objectives: stages, objectives, completions and rewards shared (PR 27); still missing: reward only for players nearby, quest failure, major-choice vote, holding guests' own quest scripts
+- [ ] 🔨 Host quest sync, guests credited for quest objectives: stages, objectives, completions and rewards shared (PR 28); still missing: reward only for players nearby, quest failure, major-choice vote, holding guests' own quest scripts
 - [ ] ⬜ Dialogue lock: one talker at a time, major-choice vote (host breaks a tie)
 - [ ] ⬜ NPC voice lines heard by nearby players
 - [ ] ⬜ Shared quest log: partners' tracked quests and markers, quest-item carrier
