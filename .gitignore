@@ -8,3 +8,42 @@ installer/output/
 launcher/bin/
 launcher/obj/
 dist/WastelandParty.version
+
+# --- Public repo safeguards (see docs/PUBLIC_REPO.md) ---
+# Game and mod logs, crash dumps, report bundles
+*.log
+*.dmp
+*.mdmp
+debug-latest.txt
+session-*.log
+*report*.zip
+*-for-friend*.zip
+# Player INIs and load orders (hold user paths and settings);
+# the mod's shipped default INI is tracked on purpose
+*.ini
+!dist/WastelandParty.ini
+plugins.txt
+loadorder.txt
+load_order.txt
+# Save games
+*.fos
+*.ess
+# Secrets, keys and signing certificates
+.env
+.env.*
+*.pfx
+*.p12
+*.pem
+*.key
+*.snk
+*.cer
+*.crt
+id_rsa*
+id_ed25519*
+secrets.*
+# Editor and OS clutter
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

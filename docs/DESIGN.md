@@ -1,6 +1,6 @@
 # Fallout 4 Co-op Mod: Architecture and Design
 
-> Copied from the Claude Doc [Fallout 4 Co-op Mod: Architecture and Design](https://claude.ai/artifact/4RDHWXiJ2MD4WbGsEKyjfH) (revision 85) on Dec 20, 2026. That doc is where design changes are made; copy it here again after big changes. What is built and what is left is tracked in [ROADMAP.md](ROADMAP.md).
+> Copied from the working design doc on Dec 20, 2026. Copy it here again after big changes. What is built and what is left is tracked in [ROADMAP.md](ROADMAP.md).
 
 Dec 13, 2026 · @Nick
 
