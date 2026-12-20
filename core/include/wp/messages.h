@@ -11,7 +11,7 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 22;  // 22: QuestProgress (quest stages, objectives and completions shared)
+inline constexpr std::uint16_t kProtocolVersion = 23;  // 23: ContainerContents/ContainerChange may name a body by the host's id (FF ids too)
                                                        // 21: skin tone, body tint and face tint layers in Appearance
                                                       // 20: Dec 20 merge of PRs 18-23 (itemOf + trigger box broadcast)
                                                       // 19: ObjectState.itemOf (a copy of someone's dropped item moved

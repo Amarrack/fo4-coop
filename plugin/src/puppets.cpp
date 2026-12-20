@@ -2151,6 +2151,9 @@ bool scriptMoveTo(RE::TESObjectREFR* ref, RE::TESObjectREFR* target) {
     // ObjectReference.MoveTo(akTarget, afXOffset, afYOffset, afZOffset, abMatchRotation); every argument given.
     return ref && target && fire(ref, "MoveTo", target, 0.f, 0.f, 0.f, true);
 }
+bool scriptMoveNear(RE::TESObjectREFR* ref, RE::TESObjectREFR* target, float dx, float dy, float dz) {
+    return ref && target && fire(ref, "MoveTo", target, dx, dy, dz, false);
+}
 
 bool scriptKill(RE::Actor* actor, RE::Actor* killer) {
     if (!actor) return false;

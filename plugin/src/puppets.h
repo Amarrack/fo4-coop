@@ -270,6 +270,9 @@ bool scriptNoBleedoutRecovery(RE::Actor* actor, bool on);
 bool scriptResetHealthAndLimbs(RE::Actor* actor);
 // ObjectReference.MoveTo: puts `ref` at `target`, also into another cell or world.
 bool scriptMoveTo(RE::TESObjectREFR* ref, RE::TESObjectREFR* target);
+// The same, `dx dy dz` units away from `target`, keeping its own angles. Unlike SetPosition
+// it moves a dead actor's ragdoll too (Dec 20 test: SetPosition left the body lying where it was).
+bool scriptMoveNear(RE::TESObjectREFR* ref, RE::TESObjectREFR* target, float dx, float dy, float dz);
 // ObjectReference.BlockActivation(blocked, hideActivateText): nobody can use it while blocked.
 bool scriptBlockActivation(RE::TESObjectREFR* ref, bool blocked, bool hideText);
 // Actor.SnapIntoInteraction(furniture): the actor is put into the furniture at once.
