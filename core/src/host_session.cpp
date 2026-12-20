@@ -663,6 +663,10 @@ void HostSession::sendOpenState(std::uint32_t ref, bool open) {
     broadcast(o);
 }
 
+void HostSession::sendTriggerRan(std::uint32_t trigger, std::uint8_t slot, PlayerId who) {
+    if (trigger && slot <= 1) broadcast(TriggerEnter{who, trigger, slot});
+}
+
 void HostSession::sendContainer(std::uint32_t container, std::uint32_t item, std::int32_t count) {
     if (!container || !item || !count) return;
     const ContainerChange c{kHostPlayer, container, item, count};
