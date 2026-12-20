@@ -35,37 +35,6 @@ namespace WastelandParty.Launcher
 
         public static string Version => Resource("version");
 
-        static string dllHash;
-
-        /// <summary>SHA-256 of the WastelandParty.dll inside the launcher.</summary>
-        public static string DllHash
-        {
-            get
-            {
-                if (dllHash != null) return dllHash;
-                string name = Names.FirstOrDefault(n => n.Replace('\\', '/').EndsWith("/WastelandParty.dll", StringComparison.OrdinalIgnoreCase));
-                if (name == null) return null;
-                using (var s = Me.GetManifestResourceStream(name))
-                using (var sha = System.Security.Cryptography.SHA256.Create())
-                    return dllHash = BitConverter.ToString(sha.ComputeHash(s));
-            }
-        }
-
-        /// <summary>The game has exactly the DLL this launcher carries.</summary>
-        public static bool SameDll(Game game)
-        {
-            string mine = DllHash, theirs = game.ModDllHash;
-            return mine != null && theirs != null && mine == theirs;
-        }
-
-        /// <summary>"55370a2  built Dec 17 04:02 UTC": the build id (commit) and its time.</summary>
-        public static string Describe(string version, DateTime? built)
-        {
-            string v = string.IsNullOrEmpty(version) ? "unknown build" : version.StartsWith("0.1.0-") ? version.Substring(6) : version;
-            // UTC, so two players in different time zones see the same text for the same build.
-            return built.HasValue ? v + "  built " + built.Value.ToUniversalTime().ToString("MMM d HH:mm") + " UTC" : v;
-        }
-
         /// <summary>Commit time (UTC) of the build inside the launcher.</summary>
         public static DateTime? Built => TryParseTime(Resource("build"), out DateTime t) ? t : (DateTime?)null;
 
@@ -80,7 +49,7 @@ namespace WastelandParty.Launcher
         public static bool IsNewerThan(Game game, out string why)
         {
             if (!game.HasMod) { why = "not installed"; return true; }
-            if (SameDll(game) || string.Equals(game.ModVersion, Version, StringComparison.OrdinalIgnoreCase)) { why = "same build"; return false; }
+            if (string.Equals(game.ModVersion, Version, StringComparison.OrdinalIgnoreCase)) { why = "same build"; return false; }
             DateTime? mine = Built, theirs = game.ModBuilt;
             if (mine == null) { why = "this launcher's build has no build time"; return false; }
             if (theirs == null) { why = "installed build time unknown"; return true; }

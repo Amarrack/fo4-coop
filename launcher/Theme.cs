@@ -162,7 +162,7 @@ namespace WastelandParty.Launcher
             SetStyle(ControlStyles.SupportsTransparentBackColor | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
             BackColor = Color.Transparent;
             Font = Theme.Section;
-            Size = new Size(112, 24);
+            Size = new Size(96, 24);
             Margin = new Padding(3, 5, 10, 3);
         }
 

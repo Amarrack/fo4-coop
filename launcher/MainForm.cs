@@ -21,7 +21,7 @@ namespace WastelandParty.Launcher
             public Button Action;
         }
 
-        readonly Row folderRow = new Row(), versionRow = new Row(), modRow = new Row(), shipRow = new Row();
+        readonly Row folderRow = new Row(), versionRow = new Row(), modRow = new Row();
         readonly Dictionary<Requirement, Row> reqRows = new Dictionary<Requirement, Row>();
         readonly Button playBtn = Theme.Button("[ PLAY ]", big: true);
         readonly Label statusLbl = Theme.Text("", Theme.Body);
@@ -72,8 +72,7 @@ namespace WastelandParty.Launcher
             AddSpanning(grid, new Rule("CO-OP MOD"));
             modRow.Action = Theme.Button("REINSTALL");
             modRow.Action.Click += (s, e) => InstallMod(force: true);
-            AddRow(grid, "INSTALLED", modRow);
-            AddRow(grid, "IN LAUNCHER", shipRow);
+            AddRow(grid, "WASTELANDPARTY", modRow);
 
             var statusLine = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, BackColor = Color.Transparent, Margin = new Padding(0, 14, 0, 0), WrapContents = false };
             statusLbl.Margin = new Padding(0, 10, 0, 0);
@@ -154,18 +153,8 @@ namespace WastelandParty.Launcher
 
         enum St { Ok, Missing, Update, None }
 
-        static readonly ToolTip Tips = new ToolTip();
-
-        static void Set(Row row, St st, string detail, string badge = null)
+        static void Set(Row row, St st, string detail)
         {
-            if (badge != null)
-            {
-                row.Badge.Set(badge, st == St.Update ? Theme.Amber : st == St.Missing ? Theme.Red : Theme.Green);
-                SetText(row.Detail, detail, st == St.Ok ? Theme.Dim : st == St.Update ? Theme.Amber : Theme.Red);
-                Tips.SetToolTip(row.Detail, detail);
-                return;
-            }
-            Tips.SetToolTip(row.Detail, detail);
             switch (st)
             {
                 case St.Ok: row.Badge.Set("OK", Theme.Green); break;
@@ -223,7 +212,6 @@ namespace WastelandParty.Launcher
         /// <summary>Re-reads the game folder. Only controls whose text changed repaint.</summary>
         void UpdateStatus()
         {
-            if (IsDisposed || Disposing) return;
             if (game == null)
             {
                 Set(folderRow, St.Missing, "Not found. Click CHANGE and pick the folder with Fallout4.exe.");
@@ -245,7 +233,8 @@ namespace WastelandParty.Launcher
                 SetVisible(reqRows[r].Action, !ok);
                 SetText(reqRows[r].Action, missing ? "> GET IT" : "> UPDATE", Theme.Green);
             }
-            ShowModStatus();
+            Set(modRow, game.HasMod ? St.Ok : St.Missing, game.HasMod ? "Build " + (game.ModVersion ?? "unknown") : "Not installed");
+            SetVisible(modRow.Action, Payload.Present);
 
             var missingReqs = Missing;
             bool ready = missingReqs.Count == 0 && game.HasMod;
@@ -253,7 +242,7 @@ namespace WastelandParty.Launcher
                 ? "> ALL SYSTEMS GO. Press PLAY._"
                 : missingReqs.Count > 0
                     ? "> " + missingReqs.Count + " requirement" + (missingReqs.Count == 1 ? "" : "s") + " still needed. Click GET IT next to each._"
-                    : "> The co-op mod is not installed. Click INSTALL._",
+                    : "> The co-op mod is not installed. Click REINSTALL._",
                 ready ? Theme.Green : Theme.Amber);
         }
 
@@ -262,12 +251,11 @@ namespace WastelandParty.Launcher
         bool EnsureWritable()
         {
             if (game.CanWrite()) return true;
-            if (MessageBox.Show(this, "Your game is in a protected folder:\r\n" + game.Dir +
-                "\r\n\r\nThe launcher needs administrator rights to install the mod there. Restart it as administrator now?", Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+            if (MessageBox.Show(this, "Windows does not let the launcher change files in\r\n" + game.Dir +
+                "\r\n\r\nRestart the launcher as administrator?", Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
             {
                 try
                 {
-                    // The new copy waits for this one to exit (see Program.Main).
                     Process.Start(new ProcessStartInfo(Application.ExecutablePath, Program.ElevatedArg) { UseShellExecute = true, Verb = "runas" });
                     Close();
                 }
@@ -282,57 +270,9 @@ namespace WastelandParty.Launcher
         /// Installs the copy of WastelandParty inside the launcher when it is newer than the
         /// game's. REINSTALL (force) asks before putting an older build over a newer one.
         /// </summary>
-        string justInstalled;
-
-        /// <summary>
-        /// The mod row: which build the game has, which the launcher carries, and whether
-        /// that means up to date, an update, or that the game already has a newer one.
-        /// </summary>
-        void ShowModStatus()
-        {
-            string have = game.ModVersion;
-            string haveText = Payload.Describe(have, game.ModBuiltKnown ? game.ModBuilt : null);
-            string shipText = Payload.Describe(Payload.Version, Payload.Built);
-            Set(shipRow, Payload.Present ? St.Ok : St.None, Payload.Present ? shipText : "This launcher was built without the mod", Payload.Present ? "BUILD" : "--");
-            SetVisible(modRow.Action, Payload.Present);
-            if (!game.HasMod)
-            {
-                Set(modRow, St.Missing, Payload.Present ? "Not installed" : "Not installed. Run WastelandParty-Setup.exe");
-                SetText(modRow.Action, "> INSTALL", Theme.Green);
-                return;
-            }
-            if (!Payload.Present) { Set(modRow, St.Ok, haveText, "INSTALLED"); return; }
-            bool newer = Payload.IsNewerThan(game, out string why);
-            if (why == "same build")
-            {
-                Set(modRow, St.Ok, shipText + (justInstalled != null ? "  (just installed)" : ""), justInstalled != null ? "UPDATED" : "UP TO DATE");
-                SetText(modRow.Action, "REINSTALL", Theme.Green);
-            }
-            else if (newer)
-            {
-                Set(modRow, St.Update, haveText + (blocked != null ? "  (" + blocked + ")" : ""), "OLD BUILD");
-                SetText(modRow.Action, "> UPDATE", Theme.Green);
-            }
-            else if (have == null)
-            {
-                Set(modRow, St.Update, "No version info on the installed copy", "UNKNOWN");
-                SetText(modRow.Action, "REINSTALL", Theme.Green);
-            }
-            else
-            {
-                Set(modRow, St.Ok, haveText + "  (newer than this launcher)", "NEWER");
-                SetText(modRow.Action, "REINSTALL", Theme.Green);
-            }
-        }
-
-        string blocked; // why the last automatic install did not happen
-
         void InstallMod(bool force)
         {
             if (game == null || !Payload.Present) return;
-            // A build copied in without its version file but identical to ours: record it.
-            if (game.HasMod && !game.ModBuiltKnown && Payload.SameDll(game))
-                try { game.WriteModVersion(Payload.Version, Payload.Built); } catch { }
             string have = game.ModVersion, ship = Payload.Version;
             bool newer = Payload.IsNewerThan(game, out string why);
             if (!newer && !force)
@@ -347,27 +287,16 @@ namespace WastelandParty.Launcher
                 return;
             if (GameRunning)
             {
-                blocked = "close Fallout 4 first";
-                Log.Write("Fallout 4 is running, so WastelandParty " + ship + " can't be installed now. Close the game and click UPDATE.");
-                UpdateStatus();
+                Log.Write("Fallout 4 is running, so WastelandParty " + ship + " will be installed next time.");
                 return;
             }
-            if (!EnsureWritable()) { blocked = "needs administrator: click UPDATE"; UpdateStatus(); return; }
+            if (!EnsureWritable()) return;
             try
             {
                 Log.Write(game.HasMod ? "Updating WastelandParty " + (have ?? "(unknown)") + " to " + ship + "." : "Installing WastelandParty " + ship + ".");
                 Payload.InstallInto(game);
-                if (!Payload.SameDll(game)) throw new IOException("the DLL in the game folder still differs from the launcher's after copying");
-                justInstalled = ship;
-                blocked = null;
-                Log.Write("Installed and checked WastelandParty " + ship + " in " + game.PluginsDir + ".");
             }
-            catch (Exception e)
-            {
-                blocked = "install failed, see the log";
-                Log.Write("Could not install WastelandParty: " + e.Message);
-                MessageBox.Show(this, "Could not install WastelandParty " + ship + ":\r\n" + e.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
+            catch (Exception e) { Log.Write("Could not install WastelandParty: " + e.Message); }
             UpdateStatus();
         }
 
