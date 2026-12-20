@@ -145,6 +145,8 @@ struct Settings {
     bool                     collectibleFallback = true; // ... and its perk or stat is given directly when the item alone did not
     bool                     syncDoors = true;       // doors, fridges and lids a player opens or closes do the same on every PC
     bool                     syncDestruction = true; // barrels, cars... that burn or blow up in one game do so in every game
+    bool                     syncFurniture = true;   // a stand-in goes into the crafting station, chair or bed its player uses
+    bool                     furnitureLock = true;   // ... and nobody else can use that piece meanwhile
     bool                     npcCleanup = true;      // after a load: undo what a save kept from a session (copies, hidden actors)
     // Who enemies attack (host): see wp/threat.h. Percentages and seconds as in the INI.
     bool                     aggroRules = true;      // the host works out each enemy's target by the threat rules

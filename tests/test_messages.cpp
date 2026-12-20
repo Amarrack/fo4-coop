@@ -46,6 +46,26 @@ TEST_CASE("ActorSnapshot round-trips with bounded error and is small") {
     CHECK(d.health == doctest::Approx(0.66f).epsilon(0.01));
 }
 
+TEST_CASE("the furniture an actor uses travels with its state, and costs one bit when there is none") {
+    ActorState s;
+    s.id = 7;
+    const auto plain = encode(ActorSnapshot{s}).size();
+    s.furniture = 0xFF00ABCDu;
+    s.furnitureBase = 0x0011E1C7u;
+    const auto bytes = encode(ActorSnapshot{s});
+    CHECK(bytes.size() <= plain + 8);
+    auto m = decode(bytes);
+    REQUIRE(m);
+    auto d = std::get<ActorSnapshot>(*m).state;
+    CHECK(d.furniture == 0xFF00ABCDu);
+    CHECK(d.furnitureBase == 0x0011E1C7u);
+    s.furniture = 0;
+    s.furnitureBase = 0;
+    d = std::get<ActorSnapshot>(*decode(encode(ActorSnapshot{s}))).state;
+    CHECK(d.furniture == 0);
+    CHECK(d.furnitureBase == 0);
+}
+
 TEST_CASE("truncated and unknown packets are rejected") {
     auto bytes = encode(Hello{kProtocolVersion, "1.11.240", "0.1.0", 1, "Nate"});
     bytes.resize(bytes.size() / 2);

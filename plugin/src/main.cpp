@@ -9,6 +9,7 @@
 #include "xp.h"
 #include "triggers.h"
 #include "destruction.h"
+#include "furniture.h"
 #include "coop_service.h"
 #include "diag.h"
 #include "crash_log.h"
@@ -122,6 +123,9 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::destruction::configure(settings);
             wp::plugin::destruction::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::destruction::onFrame(); });
+            wp::plugin::furniture::configure(settings);
+            wp::plugin::furniture::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::furniture::frame(); });
             wp::plugin::main_thread::everyFrame([] {
                 std::vector<RE::Actor*> standIns;
                 for (const auto& s : wp::plugin::Puppets::get().standIns()) standIns.push_back(s.actor);
@@ -136,6 +140,7 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             else wp::plugin::Puppets::get().resetPlayerAnimSoon();  // a new game gets it at the end of the intro skip
             wp::plugin::screen_fx::onGameLoaded(msg->type == F4SE::MessagingInterface::kNewGame);
             wp::plugin::npcs::afterLoad();  // undo what a save kept from an earlier session
+            wp::plugin::main_thread::post([] { wp::plugin::furniture::afterLoad(); });  // ... and furniture it kept blocked
             if (msg->type == F4SE::MessagingInterface::kPostLoadGame)
                 wp::plugin::main_thread::post([] {
                     wp::plugin::world_sync::afterLoad();

@@ -1328,6 +1328,38 @@ std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyBreakables(float meters) {
     });
 }
 
+RE::NiPointer<RE::TESObjectREFR> nearestOf(std::uint32_t baseForm, const RE::NiPoint3& at, float meters) {
+    RE::NiPointer<RE::TESObjectREFR> best;
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    if (g_cellProblem || !player || !player->parentCell || !baseForm) return best;
+    float bestD = meters * kUnitsPerMeter;
+    std::vector<RE::TESObjectCELL*> cells{player->parentCell};
+    for (const auto& s : Puppets::get().standIns())
+        if (s.actor->parentCell && std::find(cells.begin(), cells.end(), s.actor->parentCell) == cells.end())
+            cells.push_back(s.actor->parentCell);
+    for (auto* cell : cells) {
+        if (!tryLock(cell->spinLock)) continue;
+        if (cell->references.size() > 200000) {  // not a list: see scan()
+            cell->spinLock.unlock();
+            break;
+        }
+        for (const auto& r : cell->references) {
+            auto* ref = r.get();
+            if (!ref || ref->IsDeleted() || ref->IsDisabled() || !ref->Get3D()) continue;
+            auto* base = ref->GetObjectReference();
+            if (!base || base->GetFormID() != baseForm) continue;
+            const auto p = ref->GetPosition();
+            const float d = std::sqrt((p.x - at.x) * (p.x - at.x) + (p.y - at.y) * (p.y - at.y) + (p.z - at.z) * (p.z - at.z));
+            if (d <= bestD) {
+                bestD = d;
+                best = r;
+            }
+        }
+        cell->spinLock.unlock();
+    }
+    return best;
+}
+
 void playerJoined() {
     int n = 0;
     for (auto& [id, t] : g_objects) {

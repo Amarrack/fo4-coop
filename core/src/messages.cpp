@@ -63,6 +63,11 @@ void put(BitWriter& w, const ActorState& s) {
         if (wide) w.writeU32(s.animBools);
         else w.writeU16(static_cast<std::uint16_t>(s.animBools));
     }
+    w.writeBool(s.furniture != 0);
+    if (s.furniture) {
+        w.writeU32(s.furniture);
+        w.writeU32(s.furnitureBase);
+    }
 }
 
 ActorState getActorState(BitReader& r) {
@@ -95,6 +100,10 @@ ActorState getActorState(BitReader& r) {
         if (stepped) s.animStepped |= std::uint64_t{1} << i;
     }
     if (r.readBool()) s.animBools = r.readBool() ? r.readU32() : r.readU16();
+    if (r.readBool()) {
+        s.furniture = r.readU32();
+        s.furnitureBase = r.readU32();
+    }
     return s;
 }
 

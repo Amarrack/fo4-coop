@@ -9,6 +9,7 @@
 #include "xp.h"
 #include "triggers.h"
 #include "destruction.h"
+#include "furniture.h"
 
 #include <algorithm>
 #include <atomic>
@@ -125,6 +126,7 @@ void CoopService::configure(const Settings& s) {
     doors::configure(s);
     xp::configure(s);
     destruction::configure(s);
+    furniture::configure(s);
     world_sync::configure(s);
     party_life::configure(s);
 }
@@ -153,6 +155,7 @@ void CoopService::start(const Settings& s) {
     doors::configure(s);
     xp::configure(s);
     destruction::configure(s);
+    furniture::configure(s);
     world_sync::configure(s);
     party_life::configure(s);
     {
@@ -458,6 +461,12 @@ void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
         if (player->IsSneaking()) s.flags |= ActorFlags::kSneaking;
         if (player->GetWeaponMagicDrawn()) s.flags |= ActorFlags::kWeaponDrawn;
         if (party_life::isDown()) s.flags |= ActorFlags::kDowned;   // out of health, waiting for a stimpak
+        // The crafting station, chair or bed we are using: the others put our stand-in into theirs.
+        if (furniture::syncOn() || furniture::lockOn()) {
+            const auto seat = furniture::own();
+            s.furniture = seat.ref;
+            s.furnitureBase = seat.base;
+        }
 
         if (settings.animSync) sampleAnimation(player, s);
 
