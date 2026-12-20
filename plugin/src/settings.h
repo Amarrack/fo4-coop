@@ -172,6 +172,8 @@ struct Settings {
     bool                     playerDamage = true;       // we take the damage the host worked out for us
     bool                     standinTeammate = true;    // stand-ins count as the players' teammates (allies leave them alone)
     bool                     friendlyFire = false;      // a player's own attacks hurt other players
+    bool                     partyHitsGuard = true;     // friendly_fire 0: health damage between players is given back (party_hits.h)
+    bool                     partyShotsPass = true;     // friendly_fire 0: a party bullet that would land on a party member lands on nothing
     bool                     playerEssential = true;    // in a session our character goes down and gets up instead of dying
     // Dying in co-op (party_life.h).
     bool                     downed = true;             // at no health a player goes down and waits for a stimpak

@@ -144,6 +144,11 @@ private:
         int  sneakSeen = -1;             // the stand-in's own sneak state last tick
         int  moveKick = 0;               // ticks until the move start is given again (after a sneak change)
         int  gaitLogs = 0;
+        int  gaitRetry = 0;              // gait events not taken: tries so far for this gait
+        int  gaitRetryWait = 0;          // ticks until the next try
+        int  drawnSeen = -1;             // the stand-in's own drawn state last tick
+        int  gaitResendIn = 0;           // ticks until the gait is given again (after a draw or put-away)
+        bool redrawWeapon = false;       // a weapon went on while drawn: put away and drawn again once the gear is on
         int  readyTicks = 0;             // ticks since the body (3D) loaded; gear waits for it
         int  jobGap = 0;                 // ticks to wait before the next Papyrus call
         Vec3 lastTarget{};       // last position its player reported (for jump logging)

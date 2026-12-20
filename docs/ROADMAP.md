@@ -164,7 +164,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] ⬜ Enemy scaling with party size (Diablo style)
 - [ ] ⬜ Assist XP and kill credit
 - [ ] ⬜ Fair per-player XP and level curve
-- [ ] ⬜ Friendly fire toggle (host)
+- [ ] 🔨 Friendly fire toggle (host). Players can't hurt each other or stand-ins with friendly_fire = 0: party bullets land on nothing, other hits are given back (this branch); the toggle is still an INI key, not a host setting
 - [ ] ⬜ Legendary drops rolled for each player
 - [ ] ⬜ Synced weapon effects, limb damage and ragdolls
 - [ ] ⬜ Placed mines, tripwires, traps and turrets
