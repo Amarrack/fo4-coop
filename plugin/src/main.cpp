@@ -26,6 +26,7 @@
 #include "overlay.h"
 #include "puppets.h"
 #include "settings.h"
+#include "party_hits.h"
 #include "shots.h"
 #include "steam_net.h"
 #include "steam_probe.h"
@@ -109,6 +110,7 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::menu_pause::configure(settings);
             wp::plugin::main_thread::everyFrame([] { wp::plugin::menu_pause::onFrame(); });
             wp::plugin::shots::install(settings);
+            wp::plugin::party_hits::install(settings);
             wp::plugin::containers::configure(settings);
             wp::plugin::containers::install();
             wp::plugin::triggers::configure(settings);
@@ -133,6 +135,8 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
                 std::vector<RE::Actor*> standIns;
                 for (const auto& s : wp::plugin::Puppets::get().standIns()) standIns.push_back(s.actor);
                 wp::plugin::shots::setStandIns(standIns);
+                wp::plugin::party_hits::setStandIns(standIns);
+                wp::plugin::party_hits::onFrame();
                 wp::plugin::shots::onFrame();
             });
             break;

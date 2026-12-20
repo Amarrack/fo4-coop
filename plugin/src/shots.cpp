@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "anim_drive.h"
+#include "party_hits.h"
 #include "crash_log.h"
 #include "rtti_peek.h"
 
@@ -62,6 +63,7 @@ struct Seen {
     float         point[3] = {}, normal[3] = {};
     std::uint32_t collidee = 0, collideeBase = 0, index = 0;
     bool          backface = false, trigger = false;
+    bool          passed = false;  // one of the party's bullets that would have landed on one of the party
 };
 std::mutex        g_mtx;
 std::vector<Seen> g_seen;  // under g_mtx
@@ -72,6 +74,8 @@ std::atomic<std::uint64_t> g_dropped{0};
 std::atomic<std::uint32_t>                g_ownHandle{0};
 std::array<std::atomic<std::uint32_t>, 8> g_standInHandles{};
 std::atomic<bool>                         g_harmless{true};   // INI standin_shots_harmless
+std::atomic<bool>                         g_partyPass{false}; // friendly_fire 0 and INI party_shots_pass
+std::atomic<std::uint64_t>                g_passedCount{0};
 std::atomic<std::int64_t>                 g_ownShotMs{0};     // steady clock, ms; 0 = never
 std::atomic<std::uint64_t>                g_disarmed{0};
 
@@ -215,6 +219,28 @@ std::uint64_t impactThunk(void* self, void* data, void* c, void* d) {
     }
     read(self, s);
     judge(self, s);  // before the game works out what the hit does
+    // Players never shoot each other (friendly_fire 0): one of the party's bullets that
+    // would land on one of the party (our character or a stand-in) lands on nothing. The
+    // game gets a copy of the impact with no object in it, so it neither hurts nor makes
+    // the hit actor flinch or fight back (Dec 20 test: the host shot his friend's stand-in
+    // and it punched him).
+    const auto own = g_ownHandle.load(std::memory_order_relaxed);
+    const bool partyShooter = s.shooterHandle && (s.shooterHandle == own || isStandInHandle(s.shooterHandle));
+    if (g_partyPass.load(std::memory_order_relaxed) && s.impactReadable && partyShooter && s.collidee &&
+        party_hits::isPartyId(s.collidee)) {
+        alignas(16) unsigned char copy[sizeof(RE::Projectile::ImpactCreation)];
+        std::memcpy(copy, bytes, sizeof(copy));
+        RE::TESObjectREFR* none = nullptr;
+        std::memcpy(copy + offsetof(RE::Projectile::ImpactCreation, collidee), &none, sizeof(none));
+        const float noDamage = 0.f;
+        std::memcpy(static_cast<unsigned char*>(self) + offsetof(RE::Projectile, damage), &noDamage, sizeof(noDamage));
+        s.passed = true;
+        g_passedCount.fetch_add(1, std::memory_order_relaxed);
+        const auto r = orig ? orig(self, copy, c, d) : 0;
+        s.index = static_cast<std::uint32_t>(r);
+        keep(s);
+        return r;
+    }
     const auto r = orig ? orig(self, data, c, d) : 0;
     s.index = static_cast<std::uint32_t>(r);
     keep(s);
@@ -265,6 +291,7 @@ void install(const Settings& s) {
     if (g_installed) return;
     g_installed = true;
     g_harmless = s.standinShotsHarmless;
+    g_partyPass = !s.friendlyFire && s.partyShotsPass;
     if (!s.shotProbe) {
         LOG_I(Sync, "shots: shot_probe 0; the game's projectile tables are left alone");
         return;
@@ -367,7 +394,7 @@ void onFrame() {
             ++g_impacts;
         }
         // The first 600 in full, then one in 20: an automatic weapon fills a log fast.
-        if (g_logged >= 600 && (g_starts + g_velocities + g_impacts) % 20 != 0) continue;
+        if (g_logged >= 600 && !s.passed && (g_starts + g_velocities + g_impacts) % 20 != 0) continue;
         ++g_logged;
         if (!s.readable) {
             LOG_I(Sync, "shots: {} {}: the projectile was unreadable", cls,
@@ -389,12 +416,13 @@ void onFrame() {
                   cls, s.ref, who(s.shooter, s.shooterHandle), s.pos[0], s.pos[1], s.pos[2]);
         } else {
             LOG_I(Sync, "shots: {} IMPACT {:08X} (projectile {}) by {}: hit at ({:.0f}, {:.0f}, {:.0f}), surface normal ({:.2f}, "
-                        "{:.2f}, {:.2f}), on {}{}{}; it had flown {:.0f} units in {:.2f} s, was at ({:.0f}, {:.0f}, {:.0f}), "
+                        "{:.2f}, {:.2f}), on {}{}{}{}; it had flown {:.0f} units in {:.2f} s, was at ({:.0f}, {:.0f}, {:.0f}), "
                         "damage {:.1f}, impact number {}",
                   cls, s.ref, nameOf(s.base), who(s.shooter, s.shooterHandle), s.point[0], s.point[1], s.point[2], s.normal[0], s.normal[1],
                   s.normal[2],
                   s.collidee ? std::format("{:08X} (a {})", s.collidee, nameOf(s.collideeBase)) : std::string("the world (no object)"),
-                  s.backface ? ", back face" : "", s.trigger ? ", a trigger" : "", s.moved, s.age, s.pos[0], s.pos[1], s.pos[2],
+                  s.backface ? ", back face" : "", s.trigger ? ", a trigger" : "",
+                  s.passed ? "; ONE OF THE PARTY: the bullet lands on nothing (friendly_fire 0)" : "", s.moved, s.age, s.pos[0], s.pos[1], s.pos[2],
                   s.damage, s.index);
         }
     }
@@ -402,9 +430,10 @@ void onFrame() {
     if (now - g_summaryAt > std::chrono::seconds(10)) {
         g_summaryAt = now;
         LOG_D(Sync, "shots: so far {} projectiles started ({} by our own character, {} by other players' stand-ins, {} by "
-                    "others), {} first velocities, {} impacts; {} times a stand-in's shot had its damage taken away; {} not "
-                    "logged because too many came at once",
-              g_starts, g_ownShots, g_standInShots, g_otherShots, g_velocities, g_impacts, g_disarmed.load(), g_dropped.load());
+                    "others), {} first velocities, {} impacts; {} times a stand-in's shot had its damage taken away; {} party bullets "
+                    "kept off a party member; {} not logged because too many came at once",
+              g_starts, g_ownShots, g_standInShots, g_otherShots, g_velocities, g_impacts, g_disarmed.load(),
+              g_passedCount.load(), g_dropped.load());
     }
 }
 
