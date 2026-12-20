@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Blocks a commit that would put secrets, chat links, personal paths or
+# logs/dumps/keys in the public repo. Turn on once per clone with:
+#   git config core.hooksPath tools/safeguards/hooks
+root=$(git rev-parse --show-toplevel)
+"$root/tools/safeguards/check-public.sh" staged || exit 1
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks git --pre-commit --staged --redact --no-banner "$root" || exit 1
+else
+  echo "pre-commit: gitleaks not installed, secret scan skipped (CI still runs it)."
+fi

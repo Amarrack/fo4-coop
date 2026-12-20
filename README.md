@@ -2,9 +2,11 @@
 
 2-4 player co-op for Fallout 4 on PC, as an F4SE plugin. Original code, GPL-3.0-or-later.
 
-Design: [docs/DESIGN.md](docs/DESIGN.md) (copy of the Claude Doc [Fallout 4 Co-op Mod: Architecture and Design](https://claude.ai/artifact/4RDHWXiJ2MD4WbGsEKyjfH))
+Design: [docs/DESIGN.md](docs/DESIGN.md)
 
 To-do list: [docs/ROADMAP.md](docs/ROADMAP.md), every phase with what it delivers and where each item stands.
+
+Contributing: this repo is public. Read [docs/PUBLIC_REPO.md](docs/PUBLIC_REPO.md) for what must never be committed and the checks that enforce it.
 
 **Status: Phase 1 (walk and fight together).** Two players can join over Steam, see each other in their
 own gear with real animations, fight the same NPCs, share loot and revive each other. See the

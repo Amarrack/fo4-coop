@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Blocks commit messages with chat links, session trailers or personal info.
+root=$(git rev-parse --show-toplevel)
+"$root/tools/safeguards/check-public.sh" message "$1"

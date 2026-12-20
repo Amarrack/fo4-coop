@@ -1,0 +1,15 @@
+# gitleaks config: the default rules plus a few for this repo.
+[extend]
+useDefault = true
+
+[[rules]]
+id = "nexus-api-key"
+description = "Nexus Mods API key"
+regex = '''(?i)nexus[^\n]{0,20}(api[_-]?key|apikey)[^\n]{0,5}[=:"' ]+([A-Za-z0-9+/=_-]{40,})'''
+secretGroup = 2
+
+[[rules]]
+id = "steam-web-api-key"
+description = "Steam Web API key"
+regex = '''(?i)steam[^\n]{0,20}(api[_-]?key|webapi)[^\n]{0,5}[=:"' ]+([0-9A-F]{32})\b'''
+secretGroup = 2
