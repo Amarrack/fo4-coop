@@ -68,7 +68,7 @@ desync, and the desync detector logs nothing it could not correct.
 
 - [x] ✅ Stand-ins in the player's live gear and weapons
 - [x] ✅ Stand-ins move with real animations (walk, run, sneak, jump, attacks)
-- [ ] ⬜ Stand-ins show the player's own face and body (Nick: near the very end)
+- [ ] 🔨 Stand-ins show the player's own face and body: head parts, morphs, bones, hair colour (built); skin tone, face tint layers and body skin colour (protocol 21, untested) (Nick: near the very end)
 - [ ] 🧪 Stand-ins never act like NPCs: no AI fights, no chatter, no talking to them
 - [ ] 🧪 Areas: a stand-in disappears when its player goes into another interior and comes back with them
 - [ ] 🔨 Stay together: area tracking is built; the rule that keeps the party in the host's area is not
