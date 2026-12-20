@@ -87,6 +87,9 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "fix_slow_run") s.fixSlowRun = toBool(val);
         else if (key == "pitch_when") s.pitchWhen = val;
         else if (key == "fix_blur") s.fixBlur = toBool(val);
+        else if (key == "menus_run") s.menusRun = toBool(val);
+        else if (key == "menus_run_list") s.menusRunList = splitList(val);
+        else if (key == "menus_run_blur") s.menusRunBlur = toBool(val);
         else if (key == "gait_values") {
             s.gaitValues.clear();
             for (const auto& n : splitList(val)) {

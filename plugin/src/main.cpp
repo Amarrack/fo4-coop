@@ -14,6 +14,7 @@
 #include "world_sync.h"
 #include "wp/messages.h"
 #include "main_thread.h"
+#include "menu_pause.h"
 #include "npcs.h"
 #include "overlay.h"
 #include "puppets.h"
@@ -96,6 +97,8 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::frame_pace::configure(settings);
             wp::plugin::main_thread::everyFrame([] { wp::plugin::frame_pace::onFrame(); });
             wp::plugin::screen_fx::install(settings);
+            wp::plugin::menu_pause::configure(settings);
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::menu_pause::onFrame(); });
             wp::plugin::shots::install(settings);
             wp::plugin::containers::configure(settings);
             wp::plugin::containers::install();
