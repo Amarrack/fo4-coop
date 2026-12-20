@@ -10,6 +10,7 @@
 #include "triggers.h"
 #include "destruction.h"
 #include "furniture.h"
+#include "load_watch.h"
 #include "coop_service.h"
 #include "diag.h"
 #include "crash_log.h"
@@ -71,6 +72,8 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::crash_log::setDumpMode(settings.crashDump);
             wp::plugin::intro_skip::configure(settings);
             wp::plugin::intro_skip::install();
+            wp::plugin::load_watch::configure(settings);
+            wp::plugin::load_watch::install();
             wp::plugin::crash_log::install();
             // Use the Steam name unless the INI sets one.
             const auto& steamInfo = wp::plugin::steam::probe();

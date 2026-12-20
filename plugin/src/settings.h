@@ -145,6 +145,8 @@ struct Settings {
     bool                     collectibleFallback = true; // ... and its perk or stat is given directly when the item alone did not
     bool                     syncDoors = true;       // doors, fridges and lids a player opens or closes do the same on every PC
     bool                     syncDestruction = true; // barrels, cars... that burn or blow up in one game do so in every game
+    bool                     forceDifficulty = true;   // a guest's game plays on the host's difficulty (Survival included) for the session
+    bool                     restoreDifficulty = true; // ... and goes back to its own when the session ends
     bool                     syncFurniture = true;   // a stand-in goes into the crafting station, chair or bed its player uses
     bool                     furnitureLock = true;   // ... and nobody else can use that piece meanwhile
     bool                     npcCleanup = true;      // after a load: undo what a save kept from a session (copies, hidden actors)
@@ -209,6 +211,7 @@ struct Settings {
     std::vector<std::pair<std::string, std::string>> logCategories;
     int           logKeep = 10;         // session logs kept in F4SE\WastelandParty
     std::string   crashDump = "small";  // minidump on a crash: small | full | off
+    int           loadStuckSeconds = 45;  // a loading screen up this long is logged as stuck, with a hang dump (0 = off)
     int           standinStateEvery = 5;  // seconds between stand-in state lines (0 = off)
     float         driftWarnMeters = 4.f;  // log when a stand-in is this far from its player
 };

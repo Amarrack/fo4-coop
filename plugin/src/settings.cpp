@@ -164,7 +164,11 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "sync_destruction") s.syncDestruction = toBool(val);
         else if (key == "sync_furniture") s.syncFurniture = toBool(val);
         else if (key == "furniture_lock") s.furnitureLock = toBool(val);
-        else if (key == "aggro_rules") s.aggroRules = toBool(val);
+        // A second chain: MSVC refuses one else-if chain longer than about 128 links (no key
+        // of the chain above starts with "log_", which the last link below catches).
+        if (key == "aggro_rules") s.aggroRules = toBool(val);
+        else if (key == "force_difficulty") s.forceDifficulty = toBool(val);
+        else if (key == "restore_difficulty") s.restoreDifficulty = toBool(val);
         else if (key == "aggro_order") s.aggroOrder = toBool(val);
         else if (key == "aggro_sight") s.aggroSight = toBool(val);
         else if (key == "aggro_stick") s.aggroStick = std::stof(val);
@@ -205,6 +209,7 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "log_level") s.logLevel = val;
         else if (key == "log_keep") s.logKeep = std::stoi(val);
         else if (key == "crash_dump") s.crashDump = val;
+        else if (key == "load_stuck_seconds") s.loadStuckSeconds = std::stoi(val);
         else if (key == "standin_state_every") s.standinStateEvery = std::stoi(val);
         else if (key == "drift_warn_m") s.driftWarnMeters = std::stof(val);
         else if (key.starts_with("log_")) s.logCategories.emplace_back(key.substr(4), val);

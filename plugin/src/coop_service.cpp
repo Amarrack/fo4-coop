@@ -10,6 +10,7 @@
 #include "triggers.h"
 #include "destruction.h"
 #include "furniture.h"
+#include "difficulty.h"
 
 #include <algorithm>
 #include <atomic>
@@ -94,6 +95,8 @@ struct CoopService::Impl {
 
     // Worker only.
     bool difficultyWarned = false;
+    bool difficultyHeld = false;   // a guest in a session: our game keeps the host's difficulty
+    Tick nextDifficultyLook = 0;
 
     explicit Impl(CoopService& o) : owner(o) {}
     void run(std::stop_token stop);
@@ -127,6 +130,7 @@ void CoopService::configure(const Settings& s) {
     xp::configure(s);
     destruction::configure(s);
     furniture::configure(s);
+    difficulty::configure(s);
     world_sync::configure(s);
     party_life::configure(s);
 }
@@ -156,6 +160,7 @@ void CoopService::start(const Settings& s) {
     xp::configure(s);
     destruction::configure(s);
     furniture::configure(s);
+    difficulty::configure(s);
     world_sync::configure(s);
     party_life::configure(s);
     {
@@ -823,19 +828,30 @@ void CoopService::Impl::run(std::stop_token stop) {
             for (const auto& [id, n] : guest->players()) names[id] = n;
         }
 
-        // The host's difficulty owns the session. This build detects and warns; switching
-        // the guest's game automatically needs the engine's difficulty setter.
-        if (guest && !difficultyWarned && guest->state() == ClientSession::State::InSession && ownD != 255) {
-            difficultyWarned = true;
+        // The host's difficulty owns the session: a guest's game is switched to it, Survival
+        // and its rules included (no fast travel), and back when the session ends (see
+        // difficulty.h). Checked about once a second, so a change in the Settings menu
+        // during the session is put back.
+        if (guest && guest->state() == ClientSession::State::InSession && ownD != 255) {
             const auto hostD = guest->hostDifficulty();
-            LOG_I(Core, "host difficulty {} ({}), ours {} ({})", hostD, difficultyName(hostD), ownD,
+            if (!difficultyWarned) {
+                difficultyWarned = true;
+                LOG_I(Core, "host difficulty {} ({}), ours {} ({})", hostD, difficultyName(hostD), ownD,
                       difficultyName(ownD));
-            if (hostD != ownD) {
-                const auto msg = std::format("Co-op: the host plays on {}. Their difficulty applies to this session.",
-                                             difficultyName(hostD));
-                owner.addChatLine("* " + msg);
-                main_thread::post([msg] { RE::SendHUDMessage::ShowHUDMessage(msg.c_str(), nullptr, false, true); });
+                if (hostD != ownD)
+                    owner.addChatLine(std::format("* Co-op: the host plays on {}. Their difficulty applies to this "
+                                                  "session.",
+                                                  difficultyName(hostD)));
             }
+            if (!difficultyHeld || tick >= nextDifficultyLook) {
+                difficultyHeld = true;
+                nextDifficultyLook = tick + kTickRate;
+                main_thread::post([hostD] { difficulty::keepHosts(hostD); });
+            }
+        } else if (difficultyHeld) {
+            difficultyHeld = false;
+            difficultyWarned = false;
+            main_thread::post([] { difficulty::sessionEnded(); });
         }
 
         if (localFresh.exchange(false)) {
@@ -1276,6 +1292,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         triggers::clear();
         destruction::clear();
         world_sync::sessionEnded();
+        difficulty::sessionEnded();
         party_life::sessionEnded();
     });
 }
