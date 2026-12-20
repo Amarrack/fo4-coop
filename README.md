@@ -47,7 +47,8 @@ to the game folder) and xmake copies the DLL there.
 ## Launcher
 
 `launcher/` is `WastelandPartyLauncher.exe` (C#, .NET Framework 4.8, so players need no
-runtime). The installer puts it next to `Fallout4.exe` and on the desktop. It:
+runtime). It is the only way test builds ship (CI artifact `WastelandPartyLauncher`); the
+old Inno Setup installer in `installer/` is no longer built. Put it anywhere and run it. It:
 
 1. finds the game and reads its version from `Fallout4.exe`;
 2. checks F4SE (`f4se_1_11_240.dll`), Address Library (`version-1-11-240-*.bin`) and

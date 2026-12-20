@@ -95,17 +95,6 @@ jobs:
         with:
           name: WastelandPartyLauncher
           path: launcher/bin/Release/net48/WastelandPartyLauncher.exe
-      - name: Build the installer (Inno Setup)
-        shell: pwsh
-        run: |
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
-          & $iscc "/DAppVersion=$env:WP_VERSION" "/DBuildTime=$env:WP_BUILT" installer/WastelandParty.iss
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v6
-        with:
-          name: WastelandParty-Setup
-          path: installer/output/WastelandParty-Setup.exe
       - uses: actions/upload-artifact@v6
         with:
           name: WastelandParty-ModManager
