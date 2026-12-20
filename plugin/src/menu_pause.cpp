@@ -105,9 +105,9 @@ constexpr std::array<Create*, kSlots> makeWrappers(std::index_sequence<I...>) {
 constexpr auto kWrappers = makeWrappers(std::make_index_sequence<kSlots>{});
 
 // A counted reference: the UI may close and free the menu on its own thread while we look.
-RE::Scaleform::Ptr<RE::IMenu> aliveMenu(RE::UI* ui, const std::string& name) {
+Scaleform::Ptr<RE::IMenu> aliveMenu(RE::UI* ui, const std::string& name) {
     const auto it = ui->menuMap.find(RE::BSFixedString(name.c_str()));
-    return it != ui->menuMap.end() ? it->second.menu : RE::Scaleform::Ptr<RE::IMenu>{};
+    return it != ui->menuMap.end() ? it->second.menu : Scaleform::Ptr<RE::IMenu>{};
 }
 
 // Dec 20 third test: both games crashed when the Esc menu closed. PR 23 wrote "false" into
@@ -179,7 +179,7 @@ void pipboyUnpause(std::uint32_t gen) {
     {
         RE::BSAutoReadLock lock{ RE::UI::GetMenuMapRWLock() };
         const auto it = ui->menuMap.find(RE::BSFixedString(kPipboy));
-        RE::Scaleform::Ptr<RE::IMenu> menu = it != ui->menuMap.end() ? it->second.menu : nullptr;
+        Scaleform::Ptr<RE::IMenu> menu = it != ui->menuMap.end() ? it->second.menu : nullptr;
         if (!menu || !menu->OnStack() || !(menu->menuFlags.underlying() & 1u)) return;
     }
     setMenuPauses(ui, kPipboy, false);
