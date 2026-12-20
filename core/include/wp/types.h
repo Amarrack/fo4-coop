@@ -43,6 +43,12 @@ struct ActorState {
     // never blended between two samples.
     std::uint64_t animStepped = 0;
     std::uint32_t animBools = 0;   // up to 32 graph bools, same agreement
+    // The furniture the actor is using on its owner's PC (a workbench, a cooking or chem
+    // station, a chair, a bed): that reference's id there, and the record it is placed
+    // from, so a PC whose copy of it has another id (one built in a settlement) can find
+    // its own by record and place. 0 = none.
+    std::uint32_t furniture = 0;
+    std::uint32_t furnitureBase = 0;
 };
 
 namespace ActorFlags {
@@ -53,6 +59,10 @@ inline constexpr std::uint8_t kTeleported   = 1 << 3;  // don't blend from the p
 inline constexpr std::uint8_t kInMenu       = 1 << 4;
 inline constexpr std::uint8_t kDowned       = 1 << 5;
 inline constexpr std::uint8_t kDead         = 1 << 6;  // NPCs: dead on its owner's machine
+inline constexpr std::uint8_t kPartyKill    = 1 << 7;  // NPCs, with kDead: a player of the party killed it
+// NPCs: one of the host's companions (Dogmeat, a follower). Guests can't talk to it or
+// command it. Shares its bit with kInMenu, which only players use.
+inline constexpr std::uint8_t kCompanion    = 1 << 4;
 }  // namespace ActorFlags
 
 }  // namespace wp

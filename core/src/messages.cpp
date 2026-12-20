@@ -63,6 +63,11 @@ void put(BitWriter& w, const ActorState& s) {
         if (wide) w.writeU32(s.animBools);
         else w.writeU16(static_cast<std::uint16_t>(s.animBools));
     }
+    w.writeBool(s.furniture != 0);
+    if (s.furniture) {
+        w.writeU32(s.furniture);
+        w.writeU32(s.furnitureBase);
+    }
 }
 
 ActorState getActorState(BitReader& r) {
@@ -95,6 +100,10 @@ ActorState getActorState(BitReader& r) {
         if (stepped) s.animStepped |= std::uint64_t{1} << i;
     }
     if (r.readBool()) s.animBools = r.readBool() ? r.readU32() : r.readU16();
+    if (r.readBool()) {
+        s.furniture = r.readU32();
+        s.furnitureBase = r.readU32();
+    }
     return s;
 }
 
@@ -229,6 +238,7 @@ struct Encoder {
             w.writeQuantized(o.vel.x, -kMaxSpeed, kMaxSpeed, 14);
             w.writeQuantized(o.vel.y, -kMaxSpeed, kMaxSpeed, 14);
             w.writeQuantized(o.vel.z, -kMaxSpeed, kMaxSpeed, 14);
+            w.writeU16(o.count);
         }
     }
     void operator()(const ObjectMoves& m) { putObjects(MsgType::ObjectMoves, m.objects); }
@@ -271,6 +281,12 @@ struct Encoder {
         w.writeU8(m.player);
         w.writeU32(m.area);
     }
+    void operator()(const Destruction& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::Destruction));
+        w.writeU8(m.player);
+        w.writeU32(m.ref);
+        w.writeU8(m.stage);
+    }
     void operator()(const ContainerContents& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::ContainerContents));
         w.writeU8(m.from);
@@ -281,6 +297,23 @@ struct Encoder {
             w.writeU32(m.items[i].item);
             w.writeU32(static_cast<std::uint32_t>(m.items[i].count));
         }
+    }
+    void operator()(const Collected& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::Collected));
+        w.writeU8(m.player);
+        w.writeU32(m.item);
+    }
+    void operator()(const OpenState& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::OpenState));
+        w.writeU8(m.player);
+        w.writeU32(m.ref);
+        w.writeU8(m.open ? 1 : 0);
+    }
+    void operator()(const TriggerEnter& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::TriggerEnter));
+        w.writeU8(m.player);
+        w.writeU32(m.trigger);
+        w.writeU8(m.slot);
     }
     void operator()(const ContainerChange& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::ContainerChange));
@@ -530,6 +563,7 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
                 o.vel.x = r.readQuantized(-kMaxSpeed, kMaxSpeed, 14);
                 o.vel.y = r.readQuantized(-kMaxSpeed, kMaxSpeed, 14);
                 o.vel.z = r.readQuantized(-kMaxSpeed, kMaxSpeed, 14);
+                o.count = r.readU16();
                 if (!std::isfinite(o.pos.x) || !std::isfinite(o.pos.y) || !std::isfinite(o.pos.z)) return std::nullopt;
                 objects.push_back(o);
             }
@@ -592,6 +626,14 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             out = m;
             break;
         }
+        case MsgType::Destruction: {
+            Destruction m;
+            m.player = r.readU8();
+            m.ref = r.readU32();
+            m.stage = r.readU8();
+            out = m;
+            break;
+        }
         case MsgType::ContainerContents: {
             ContainerContents m;
             m.from = r.readU8();
@@ -605,6 +647,30 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
                 m.items.push_back(it);
             }
             out = std::move(m);
+            break;
+        }
+        case MsgType::Collected: {
+            Collected m;
+            m.player = r.readU8();
+            m.item = r.readU32();
+            out = m;
+            break;
+        }
+        case MsgType::OpenState: {
+            OpenState m;
+            m.player = r.readU8();
+            m.ref = r.readU32();
+            m.open = r.readU8() != 0;
+            out = m;
+            break;
+        }
+        case MsgType::TriggerEnter: {
+            TriggerEnter m;
+            m.player = r.readU8();
+            m.trigger = r.readU32();
+            m.slot = r.readU8();
+            if (m.slot > 1) return std::nullopt;
+            out = m;
             break;
         }
         case MsgType::ContainerChange: {

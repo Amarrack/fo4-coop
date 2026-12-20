@@ -147,6 +147,36 @@ void writeDump(EXCEPTION_POINTERS* info) {
     CRASH_LINE("CRASH dump {}: {}", ok ? "written" : "FAILED", path.string());
 }
 
+}  // namespace
+
+bool writeHangDump(const char* why) {
+    if (g_dumpMode == "off") return false;
+    const auto folder = diag::logFolder();
+    if (folder.empty()) return false;
+    SYSTEMTIME t{};
+    GetLocalTime(&t);
+    const auto path = folder / std::format("hang-{:04}{:02}{:02}-{:02}{:02}{:02}.dmp", t.wYear, t.wMonth, t.wDay,
+                                           t.wHour, t.wMinute, t.wSecond);
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        CRASH_LINE("HANG could not create {}", path.string());
+        return false;
+    }
+    // No exception: every thread's stack is in the dump, which is what shows where the game waits.
+    const auto type = g_dumpMode == "full"
+                          ? static_cast<MINIDUMP_TYPE>(MiniDumpWithFullMemory | MiniDumpWithHandleData |
+                                                       MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules)
+                          : static_cast<MINIDUMP_TYPE>(MiniDumpWithIndirectlyReferencedMemory | MiniDumpScanMemory |
+                                                       MiniDumpWithHandleData | MiniDumpWithThreadInfo |
+                                                       MiniDumpWithUnloadedModules);
+    const BOOL ok = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file, type, nullptr, nullptr, nullptr);
+    CloseHandle(file);
+    CRASH_LINE("HANG dump ({}) {}: {}", why ? why : "", ok ? "written" : "FAILED", path.string());
+    return ok != FALSE;
+}
+
+namespace {
+
 LONG WINAPI onCrash(EXCEPTION_POINTERS* info) {
     // The player is closing the game: the game's own error on the way out is no crash.
     // One short note, no report and no dump file.

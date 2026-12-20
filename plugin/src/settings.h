@@ -50,6 +50,13 @@ struct Settings {
     bool                     fixSlowRun = true;
     // Stuck blur / depth of field from the skipped intro is cleaned up (screen_fx.h).
     bool                     fixBlur = true;
+    // In a session the world keeps running while these menus are open (menu_pause.h).
+    bool                     menusRun = true;
+    std::vector<std::string> menusRunList = {"PauseMenu", "ContainerMenu", "BarterMenu",
+                                             "ExamineMenu", "CookingMenu", "BookMenu", "LevelUpMenu",
+                                             "MessageBoxMenu", "FavoritesMenu", "TerminalMenu"};
+    bool                     menusRunPipboy = false;  // experimental: the Pip-Boy too (Dec 20 test: empty screen, stuck)
+    bool                     menusRunBlur = true;  // 0 = the blurred backdrop of these menus is left out too
     // One-off animations: the events our player's graph accepts are replayed on the
     // stand-ins elsewhere. animEventSkip: names never sent.
     bool                     animEvents = true;
@@ -105,6 +112,11 @@ struct Settings {
     bool                     objectCopies = true;       // an item someone dropped is placed here too
     bool                     objectHostWorld = true;    // loose objects lie where they lie in the host's world
     bool                     objectPickups = true;      // an item taken from the world is gone for everyone
+    // A body someone picks up and carries (holding the grab key) moves on every screen.
+    bool                     bodyCarry = true;
+    // How a guest's or host's copy of a carried body is moved: auto (glide, and put it at
+    // each report instead if gliding turns out not to move bodies) | glide | place.
+    std::string              bodyMove = "auto";
     // The network: see the INI.
     int                      snapshotRepeat = 1;     // earlier updates of an actor carried again in each packet (0..3)
     int                      eventRepeat = 2;        // unreliable copies of each action sent at once (0..3)
@@ -118,16 +130,30 @@ struct Settings {
     bool                     npcHealth = true;       // guest: its copies show the host's health
     bool                     npcDeaths = true;       // guest: an actor dead on the host dies here too
     bool                     npcDamage = true;       // guest: its own hits are sent to the host and applied there
+    bool                     xpShare = true;         // kill XP goes to every player, whoever in the party made the kill
     bool                     npcSpawned = true;      // actors the host's game created while playing are sent, guests place copies
     bool                     npcSuppressLocal = true;  // guest: actors only its own game created are hidden for the session
     bool                     npcRestrain = false;    // guest: its copies are also restrained by script (Actor.SetRestrained)
     bool                     npcBodies = true;       // guest: a dead actor's body is moved to where the host's came to lie
+    bool                     companionTalk = false;  // guest_companion_talk: guests may talk to / command the host's companions
+    std::vector<std::string> companionFactions = {"CurrentCompanionFaction", "HasBeenCompanionFaction"};  // editor IDs
+    std::vector<std::uint32_t> companionRefs = {0x0001D162};  // always the host's companions (Dogmeat)
+    bool                     npcGaitFix = true;      // npc_gait_fix: a host move event our copy refuses is retried after MoveStart
     bool                     shotProbe = true;       // log every projectile the game launches and every impact (shots.h)
     bool                     standinShotsHarmless = true;  // a stand-in's bullets do no damage here (its player's game reports the hits)
     bool                     standinSilent = true;   // stand-ins never speak: unaggressive, helping nobody, voice lines cut off
     bool                     reviveInstant = true;   // a healed player's "down" timer is cut short instead of waited out
     bool                     syncContainers = true;  // what a player takes from or puts into a world container is done on every PC
+    bool                     triggerSync = true;     // a guest's walk into a trigger box (ambush, encounter) is run by the host's game only
     bool                     containerTruth = true;  // ... and a guest's containers are made to hold what the host's hold
+    bool                     shareCollectibles = true;   // a magazine or bobblehead anyone collects is given to every player
+    bool                     collectibleFallback = true; // ... and its perk or stat is given directly when the item alone did not
+    bool                     syncDoors = true;       // doors, fridges and lids a player opens or closes do the same on every PC
+    bool                     syncDestruction = true; // barrels, cars... that burn or blow up in one game do so in every game
+    bool                     forceDifficulty = true;   // a guest's game plays on the host's difficulty (Survival included) for the session
+    bool                     restoreDifficulty = true; // ... and goes back to its own when the session ends
+    bool                     syncFurniture = true;   // a stand-in goes into the crafting station, chair or bed its player uses
+    bool                     furnitureLock = true;   // ... and nobody else can use that piece meanwhile
     bool                     npcCleanup = true;      // after a load: undo what a save kept from a session (copies, hidden actors)
     // Who enemies attack (host): see wp/threat.h. Percentages and seconds as in the INI.
     bool                     aggroRules = true;      // the host works out each enemy's target by the threat rules
@@ -190,6 +216,7 @@ struct Settings {
     std::vector<std::pair<std::string, std::string>> logCategories;
     int           logKeep = 10;         // session logs kept in F4SE\WastelandParty
     std::string   crashDump = "small";  // minidump on a crash: small | full | off
+    int           loadStuckSeconds = 45;  // a loading screen up this long is logged as stuck, with a hang dump (0 = off)
     int           standinStateEvery = 5;  // seconds between stand-in state lines (0 = off)
     float         driftWarnMeters = 4.f;  // log when a stand-in is this far from its player
 };

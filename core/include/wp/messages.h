@@ -11,7 +11,8 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 15;
+inline constexpr std::uint16_t kProtocolVersion = 18;  // 18: Dec 20 merge of collectibles, doors, XP, dropped items,
+                                                      // triggers, carried bodies, menus, destruction, furniture
 
 enum class MsgType : std::uint8_t {
     Hello = 1,
@@ -47,6 +48,10 @@ enum class MsgType : std::uint8_t {
     PlayerArea,
     ContainerChange,
     ContainerContents,
+    Collected,
+    OpenState,
+    TriggerEnter,
+    Destruction = 60,  // fixed number: other branches add types after ContainerContents
 };
 
 enum class RejectReason : std::uint8_t {
@@ -193,6 +198,8 @@ struct SnapshotBatch { std::vector<ActorState> states; };
 // reference id in that player's game and `base` the record it is an instance of, so the
 // others can find their own copy (same id and record) or place one. Angles are the game's
 // own (radians around x, y, z).
+// base 0: a body someone carries; ref is then the HOST's id of that actor and pos where
+// its centre bone is (the plugin's objects.cpp, body_carry).
 struct ObjectState {
     PlayerId      owner = kNoPlayer;   // filled in by the host for what guests send
     std::uint32_t ref = 0;
@@ -200,6 +207,9 @@ struct ObjectState {
     Vec3          pos;
     Vec3          angle;
     Vec3          vel;                 // units per second, for the receiver's glide
+    // How many of the item lie there as one pile (a dropped stack of 50 rounds is one
+    // reference holding 50). 0 = not known / one.
+    std::uint16_t count = 0;
     bool operator==(const ObjectState&) const = default;
 };
 inline constexpr std::size_t kMaxBatchObjects = 32;
@@ -387,12 +397,59 @@ struct ContainerContents {
     bool                       operator==(const ContainerContents&) const = default;
 };
 
-using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat,
-                             ActorSnapshot, OwnershipChange, InteractRequest, InteractResult,
-                             HitEvent, Chat, Appearance, Equipment, Ping, Pong, AnimEvent,
-                             NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves, ObjectRest, ObjectGone,
-                             Shots, WorldState, PlayerLife, StimpakRequest, StimpakUsed, RespawnRequest,
-                             PartyRespawn, PlayerArea, ContainerChange, ContainerContents>;
+// A magazine or a bobblehead someone collected: what it gives (a magazine's perk, a
+// bobblehead's bonus) is given to every player, each in their own game. The host keeps the
+// list for the whole session, starting with what its own save already has, and tells it to
+// whoever joins later. Each record counts once per session. `player` is who found it (the
+// host fills it in for guests); kNoPlayer = the host's save had it before the session.
+struct Collected {
+    PlayerId      player = kNoPlayer;
+    std::uint32_t item = 0;   // the magazine's (BOOK) or bobblehead's (MISC) record
+    bool          operator==(const Collected&) const = default;
+};
+// A door, a fridge, a box lid or anything else in the world that opens and closes was
+// opened (`open`) or closed by a player: every other game does the same to its own, so
+// everyone sees it swing. `player` is who did it (the host fills it in for guests);
+// kNoPlayer marks how things stand from before, told to someone who joins later.
+struct OpenState {
+    PlayerId      player = kNoPlayer;
+    std::uint32_t ref = 0;         // the door's / container's reference
+    bool          open = false;
+    bool          operator==(const OpenState&) const = default;
+};
+// A guest's character walked into a trigger box of the world (the invisible boxes that
+// start an ambush, wake creatures that burrow out of the ground, spawn an encounter or
+// move a quest on). The guest's own game does NOT run it: it is sent to the host, whose
+// game runs it as if the host's own character had walked in, so every encounter starts
+// once, in the host's world, and reaches the guests like the rest of the host's actors.
+// `slot`: where the game's trigger event holds the one who walked in (0 or 1; read from
+// the guest's own event, so the host builds the same). The host fills in `player`.
+struct TriggerEnter {
+    PlayerId      player = kNoPlayer;
+    std::uint32_t trigger = 0;     // the trigger box's reference
+    std::uint8_t  slot = 1;
+    bool          operator==(const TriggerEnter&) const = default;
+};
+
+// Something in the world that breaks in stages (an explosive barrel, a car, a gas pump, a
+// fusion box...) reached destruction stage `stage` in a player's game: shot until it burns,
+// then burnt down until it blew up. Every other game damages its own until it is at least
+// that far, so it catches fire and explodes there too. `player` is who saw it happen (the
+// host fills it in for guests); kNoPlayer marks how things stood from before, told to
+// someone who joins later. Stages only go up.
+struct Destruction {
+    PlayerId      player = kNoPlayer;
+    std::uint32_t ref = 0;    // the reference that breaks
+    std::uint8_t  stage = 0;  // the game's destruction stage (0 = whole)
+    bool          operator==(const Destruction&) const = default;
+};
+
+using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat, ActorSnapshot,
+                             OwnershipChange, InteractRequest, InteractResult, HitEvent, Chat, Appearance,
+                             Equipment, Ping, Pong, AnimEvent, NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves,
+                             ObjectRest, ObjectGone, Shots, WorldState, PlayerLife, StimpakRequest,
+                             StimpakUsed, RespawnRequest, PartyRespawn, PlayerArea, ContainerChange,
+                             ContainerContents, Collected, OpenState, TriggerEnter, Destruction>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

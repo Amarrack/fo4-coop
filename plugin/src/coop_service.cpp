@@ -3,7 +3,14 @@
 #include "anim_drive.h"
 #include "anim_events.h"
 #include "anim_spy.h"
+#include "collectibles.h"
 #include "containers.h"
+#include "doors.h"
+#include "xp.h"
+#include "triggers.h"
+#include "destruction.h"
+#include "furniture.h"
+#include "difficulty.h"
 
 #include <algorithm>
 #include <atomic>
@@ -88,6 +95,8 @@ struct CoopService::Impl {
 
     // Worker only.
     bool difficultyWarned = false;
+    bool difficultyHeld = false;   // a guest in a session: our game keeps the host's difficulty
+    Tick nextDifficultyLook = 0;
 
     explicit Impl(CoopService& o) : owner(o) {}
     void run(std::stop_token stop);
@@ -116,6 +125,12 @@ void CoopService::configure(const Settings& s) {
     aggro::configure(s);
     objects::configure(s);
     containers::configure(s);
+    collectibles::configure(s);
+    doors::configure(s);
+    xp::configure(s);
+    destruction::configure(s);
+    furniture::configure(s);
+    difficulty::configure(s);
     world_sync::configure(s);
     party_life::configure(s);
 }
@@ -140,6 +155,12 @@ void CoopService::start(const Settings& s) {
     aggro::configure(s);
     objects::configure(s);
     containers::configure(s);
+    collectibles::configure(s);
+    doors::configure(s);
+    xp::configure(s);
+    destruction::configure(s);
+    furniture::configure(s);
+    difficulty::configure(s);
     world_sync::configure(s);
     party_life::configure(s);
     {
@@ -445,6 +466,12 @@ void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
         if (player->IsSneaking()) s.flags |= ActorFlags::kSneaking;
         if (player->GetWeaponMagicDrawn()) s.flags |= ActorFlags::kWeaponDrawn;
         if (party_life::isDown()) s.flags |= ActorFlags::kDowned;   // out of health, waiting for a stimpak
+        // The crafting station, chair or bed we are using: the others put our stand-in into theirs.
+        if (furniture::syncOn() || furniture::lockOn()) {
+            const auto seat = furniture::own();
+            s.furniture = seat.ref;
+            s.furnitureBase = seat.base;
+        }
 
         if (settings.animSync) sampleAnimation(player, s);
 
@@ -651,6 +678,22 @@ void CoopService::Impl::run(std::stop_token stop) {
     // What another player took out of or put into a container (see containers.h).
     cb.onContainer = [](const ContainerChange& c) { main_thread::post([c] { containers::apply(c); }); };
     cb.onContents = [](const ContainerContents& c) { main_thread::post([c] { containers::applyContents(c); }); };
+    // A magazine or bobblehead another player collected: ours too (see collectibles.h).
+    cb.onCollected = [&names](const Collected& g) {
+        std::string who;
+        if (g.player != kNoPlayer) {
+            const auto it = names.find(g.player);
+            who = it != names.end() ? it->second : std::format("Player {}", static_cast<int>(g.player));
+        }
+        main_thread::post([g, who] { collectibles::apply(g, who); });
+    };
+    cb.onOpenState = [](const OpenState& o) { main_thread::post([o] { doors::apply(o); }); };
+    // Host: a guest walked into a trigger box (an ambush ...); our game runs it (triggers.h).
+    cb.onTrigger = [](const TriggerEnter& t) {
+        main_thread::post([t] { triggers::runForGuest(t.trigger, t.slot, static_cast<int>(t.player)); });
+    };
+    // Barrels, cars... another player's game saw burn or blow up (see destruction.h).
+    cb.onDestruction = [](const Destruction& d) { main_thread::post([d] { destruction::apply(d); }); };
     // Guest: the host's sky and clock (see world_sync.h).
     cb.onWorld = [](const WorldState& w) { main_thread::post([w] { world_sync::apply(w); }); };
     // Dying in co-op: who is down, stimpaks, respawns (see party_life.h).
@@ -759,6 +802,7 @@ void CoopService::Impl::run(std::stop_token stop) {
     const auto worldBox = std::make_shared<WorldBox>();
     Tick nextWorldRead = 0, nextLifeLook = 0;
     bool worldSessionTold = false;
+    bool ownCollectionAsked = false;
     bool npcSending = false, npcViewsPosted = false;
     std::uint64_t npcEventsSent = 0, npcSnapshotsSent = 0, npcPacketsSent = 0;
     while (!stop.stop_requested()) {
@@ -784,19 +828,30 @@ void CoopService::Impl::run(std::stop_token stop) {
             for (const auto& [id, n] : guest->players()) names[id] = n;
         }
 
-        // The host's difficulty owns the session. This build detects and warns; switching
-        // the guest's game automatically needs the engine's difficulty setter.
-        if (guest && !difficultyWarned && guest->state() == ClientSession::State::InSession && ownD != 255) {
-            difficultyWarned = true;
+        // The host's difficulty owns the session: a guest's game is switched to it, Survival
+        // and its rules included (no fast travel), and back when the session ends (see
+        // difficulty.h). Checked about once a second, so a change in the Settings menu
+        // during the session is put back.
+        if (guest && guest->state() == ClientSession::State::InSession && ownD != 255) {
             const auto hostD = guest->hostDifficulty();
-            LOG_I(Core, "host difficulty {} ({}), ours {} ({})", hostD, difficultyName(hostD), ownD,
+            if (!difficultyWarned) {
+                difficultyWarned = true;
+                LOG_I(Core, "host difficulty {} ({}), ours {} ({})", hostD, difficultyName(hostD), ownD,
                       difficultyName(ownD));
-            if (hostD != ownD) {
-                const auto msg = std::format("Co-op: the host plays on {}. Their difficulty applies to this session.",
-                                             difficultyName(hostD));
-                owner.addChatLine("* " + msg);
-                main_thread::post([msg] { RE::SendHUDMessage::ShowHUDMessage(msg.c_str(), nullptr, false, true); });
+                if (hostD != ownD)
+                    owner.addChatLine(std::format("* Co-op: the host plays on {}. Their difficulty applies to this "
+                                                  "session.",
+                                                  difficultyName(hostD)));
             }
+            if (!difficultyHeld || tick >= nextDifficultyLook) {
+                difficultyHeld = true;
+                nextDifficultyLook = tick + kTickRate;
+                main_thread::post([hostD] { difficulty::keepHosts(hostD); });
+            }
+        } else if (difficultyHeld) {
+            difficultyHeld = false;
+            difficultyWarned = false;
+            main_thread::post([] { difficulty::sessionEnded(); });
         }
 
         if (localFresh.exchange(false)) {
@@ -938,6 +993,33 @@ void CoopService::Impl::run(std::stop_token stop) {
             for (auto& c : containers::takeContents()) {
                 if (host) host->sendContents(std::move(c));
                 else guest->sendContents(std::move(c));
+            }
+            // Magazines and bobbleheads belong to the party. The host's save counts from
+            // the start: its collection is noted once, for everyone who joins.
+            if (host && !ownCollectionAsked) {
+                ownCollectionAsked = true;
+                main_thread::post([] { collectibles::reportOwn(); });
+            }
+            for (const auto& f : collectibles::take()) {
+                if (host) host->sendCollected(f.item, f.before);
+                else guest->sendCollected(f.item);
+            }
+            // Doors, fridges and lids our own character opened or closed.
+            for (const auto& d : doors::take()) {
+                if (host) host->sendOpenState(d.ref, d.open);
+                else guest->sendOpenState(d.ref, d.open);
+            }
+        }
+        // Trigger boxes our character walked into: the host's game runs them (triggers.h).
+        triggers::setGuest(!host && inSession);
+        if (!host)
+            for (const auto& t : triggers::take())
+                if (inSession) guest->sendTrigger(t.trigger, t.slot);
+        // Breakable things around our own character that burnt or blew up in our game.
+        if (inSession && ownPlayer != kNoPlayer) {
+            for (const auto& d : destruction::take()) {
+                if (host) host->sendDestruction(d.ref, d.stage);
+                else guest->sendDestruction(d.ref, d.stage);
             }
         }
         if (objects::enabled() && inSession && ownPlayer != kNoPlayer) {
@@ -1204,7 +1286,13 @@ void CoopService::Impl::run(std::stop_token stop) {
         aggro::clear();
         objects::clear();
         containers::clear();
+        collectibles::clear();
+        doors::clear();
+        xp::clear();
+        triggers::clear();
+        destruction::clear();
         world_sync::sessionEnded();
+        difficulty::sessionEnded();
         party_life::sessionEnded();
     });
 }
