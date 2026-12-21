@@ -100,6 +100,9 @@ struct SessionCallbacks {
     // Something breakable reached a destruction stage in another player's game (see
     // Destruction): a barrel caught fire, blew up...
     std::function<void(const Destruction&)>              onDestruction;
+    // Another player built, moved, scrapped or stored something in a settlement, or it
+    // stood so before we joined (see WorkshopChange).
+    std::function<void(const WorkshopChange&)>           onWorkshop;
     // Shots other players' games (and, on a guest, the host's NPCs) fired and where they
     // landed; each one is delivered once.
     std::function<void(const std::vector<Shot>&, const std::vector<ShotImpact>&)> onShots;
@@ -224,6 +227,11 @@ public:
     // What one of our actors wears and holds, to every guest.
     void sendNpcGear(const NpcGear& gear);
     // Our own character opened (`open`) or closed a door, a fridge, a box lid...
+    // Our own game built, moved, scrapped or stored something in a settlement (or tells what
+    // stood there before the session). Kept for whoever joins later. False when it is no
+    // news (scrapped already, or a change to something that is gone).
+    bool sendWorkshop(WorkshopChange change);
+    std::size_t workshopKept() const { return built_.size() + scrapped_.size(); }
     void sendOpenState(std::uint32_t ref, bool open);
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
@@ -352,6 +360,17 @@ private:
     std::unordered_map<std::uint32_t, PlayerId> worldGone_;
     void noteObjects(const std::vector<ObjectState>& objects);
     void noteGone(const ObjectGone& g);
+    // Settlement building (WorkshopChange): what stands where, by (maker, ref): built this
+    // session, told by our own game as built before it, or an object of the world that was
+    // moved; the objects of the world that were scrapped; and the settlements whose earlier
+    // building our game has told in full. Told to whoever joins later and to a guest past a
+    // loading screen.
+    std::unordered_map<std::uint64_t, WorkshopChange> built_;
+    std::unordered_set<std::uint32_t>                 scrapped_;
+    std::unordered_set<std::uint32_t>                 workshopsTold_;
+    // False when the change is no news or names something we don't know.
+    bool noteWorkshop(const WorkshopChange& c);
+    void sendWorkshops(Peer& peer);
     // How the world stands now, for a guest past a loading screen (CatchUp): only what is
     // kept as it is now (not the container sums, which are changes, nor what is told once).
     void sendCatchUp(Peer& peer);
@@ -408,6 +427,9 @@ public:
     // every other guest hear.
     void sendKillXp(std::uint32_t actor, std::uint16_t xp);
     // Our own character opened (`open`) or closed a door, a fridge, a box lid...
+    // Our own character built, moved, scrapped or stored something in a settlement: the
+    // host decides and passes it on.
+    void sendWorkshop(WorkshopChange change);
     void sendOpenState(std::uint32_t ref, bool open);
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what

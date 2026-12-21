@@ -272,6 +272,22 @@ struct Encoder {
     }
     void operator()(const RespawnRequest&) { w.writeU8(static_cast<std::uint8_t>(MsgType::RespawnRequest)); }
     void operator()(const CatchUp&) { w.writeU8(static_cast<std::uint8_t>(MsgType::CatchUp)); }
+    void operator()(const WorkshopChange& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::WorkshopChange));
+        w.writeU8(m.player);
+        w.writeU8(static_cast<std::uint8_t>(m.what));
+        w.writeU8(m.maker);
+        w.writeU32(m.ref);
+        w.writeU32(m.base);
+        w.writeFloat(m.pos.x);
+        w.writeFloat(m.pos.y);
+        w.writeFloat(m.pos.z);
+        w.writeFloat(m.angle.x);
+        w.writeFloat(m.angle.y);
+        w.writeFloat(m.angle.z);
+        w.writeU16(m.scale);
+        w.writeU32(m.workshop);
+    }
     void operator()(const PartyRespawn& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::PartyRespawn));
         w.writeU8(m.player);
@@ -666,6 +682,27 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
         }
         case MsgType::CatchUp: {
             out = CatchUp{};
+            break;
+        }
+        case MsgType::WorkshopChange: {
+            WorkshopChange m;
+            m.player = r.readU8();
+            m.what = static_cast<BuildChange>(r.readU8());
+            m.maker = r.readU8();
+            m.ref = r.readU32();
+            m.base = r.readU32();
+            m.pos.x = r.readFloat();
+            m.pos.y = r.readFloat();
+            m.pos.z = r.readFloat();
+            m.angle.x = r.readFloat();
+            m.angle.y = r.readFloat();
+            m.angle.z = r.readFloat();
+            m.scale = r.readU16();
+            m.workshop = r.readU32();
+            if (!validBuildChange(m.what)) return std::nullopt;
+            for (const float f : {m.pos.x, m.pos.y, m.pos.z, m.angle.x, m.angle.y, m.angle.z})
+                if (!std::isfinite(f)) return std::nullopt;
+            out = m;
             break;
         }
         case MsgType::PartyRespawn: {

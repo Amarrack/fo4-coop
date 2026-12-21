@@ -31,7 +31,7 @@ std::vector<ContainerChange>   g_out;
 std::vector<ContainerContents> g_outHolds;
 std::vector<std::uint32_t>     g_touched;  // containers our own character just took from or put into
 std::vector<ContainerChange>   g_outMade;  // moves with a holder the game created while playing: ids to translate
-std::atomic<std::uint64_t>   g_seen{0}, g_sent{0}, g_skippedTemp{0}, g_skippedSuit{0};
+std::atomic<std::uint64_t>   g_seen{0}, g_sent{0}, g_skippedTemp{0}, g_skippedSuit{0}, g_activity{0};
 
 // Game thread only.
 std::unordered_map<std::uint32_t, std::vector<ContainerChange>> g_waiting;  // by container not loaded here yet
@@ -101,6 +101,7 @@ public:
             return RE::BSEventNotifyControl::kContinue;
         }
         ++g_seen;
+        ++g_activity;
         std::scoped_lock lock(g_mtx);
         // A holder the game created while playing has another id in every game: a body of
         // an actor the host's game spawned is translated on the game thread (onFrame).
@@ -128,6 +129,7 @@ bool doNow(const ContainerChange& c, bool late) {
     const int count = c.count < 0 ? -c.count : c.count;
     intro_skip::runConsole(std::format("{}.{} {:08X} {}", target, c.count < 0 ? "removeitem" : "additem", c.item, count));
     ++g_applied;
+    ++g_activity;
     g_late += late;
     if (g_logs < 300) {
         ++g_logs;
@@ -397,6 +399,7 @@ bool makeEqual(const ContainerContents& c, clock::time_point now) {
         if (++g_noList[c.container] < 3) return false;
         g_noList.erase(c.container);
         intro_skip::runConsole(std::format("{}.removeallitems", target));
+        ++g_activity;
         int kinds = 0;
         for (const auto& it : c.items) {
             if (it.count <= 0 || kinds >= 80) continue;
@@ -491,6 +494,7 @@ bool makeEqual(const ContainerContents& c, clock::time_point now) {
         return true;
     }
     ++g_truthFixed;
+    ++g_activity;
     if (g_truthLogs < 400) {
         ++g_truthLogs;
         LOG_I(Sync, "containers: {:08X} ({}) now holds what {} holds: {} items added, {} taken away ({}{}){}", c.container,
@@ -578,6 +582,26 @@ void apply(const ContainerChange& in) {
 }
 
 void setHost(bool host) { g_host = host; }
+
+bool sums(std::uint32_t container, std::map<std::uint32_t, std::int32_t>& out) {
+    out.clear();
+    auto* form = RE::TESForm::GetFormByID(container);
+    auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
+    if (!ref || ref->IsDeleted() || !ref->Get3D()) return false;
+    std::vector<ContainerItem> items;
+    if (!readContents(ref, items)) return false;
+    for (const auto& it : items) out[it.item] += it.count;
+    return true;
+}
+
+void reportOwn(std::uint32_t container, std::uint32_t item, std::int32_t count) {
+    if (!g_on || !g_active || !container || container >= 0xFF000000u || !item || !count) return;
+    std::scoped_lock lock(g_mtx);
+    if (g_out.size() < 512) g_out.push_back({kNoPlayer, container, item, count});
+    if (g_touched.size() < 512) g_touched.push_back(container);
+}
+
+std::uint64_t activity() { return g_activity.load(std::memory_order_relaxed); }
 
 std::vector<ContainerContents> takeContents() {
     std::vector<ContainerContents> out;

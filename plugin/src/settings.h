@@ -178,6 +178,9 @@ struct Settings {
     std::vector<std::string> questSkip = {"MQ101*", "COM*", "Followers"};  // editor IDs never shared; * = starts with
     bool                     syncDoors = true;       // doors, fridges and lids a player opens or closes do the same on every PC
     bool                     syncDestruction = true; // barrels, cars... that burn or blow up in one game do so in every game
+    bool                     syncWorkshop = true;       // what a player builds, moves, scraps or stores in a settlement is so on every PC
+    bool                     workshopHostWorld = true;  // ... the host's settlement is the one everyone sees (a guest's own is hidden)
+    bool                     workshopMaterials = true;  // ... and a guest's building pays from and into the host's workbench
     bool                     radioSync = true;       // every PC's radio stations play the host's lines, in step (radio.h)
     bool                     radioRestart = true;    // guest: a station out of step is started over (radio.h)
     bool                     forceDifficulty = true;   // a guest's game plays on the host's difficulty (Survival included) for the session

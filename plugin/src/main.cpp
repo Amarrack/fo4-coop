@@ -7,6 +7,7 @@
 #include "quests.h"
 #include "containers.h"
 #include "doors.h"
+#include "workshop.h"
 #include "xp.h"
 #include "triggers.h"
 #include "destruction.h"
@@ -143,6 +144,9 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::destruction::configure(settings);
             wp::plugin::destruction::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::destruction::onFrame(); });
+            wp::plugin::workshop::configure(settings);
+            wp::plugin::workshop::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::workshop::onFrame(); });
             wp::plugin::radio::configure(settings);
             wp::plugin::radio::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::radio::onFrame(); });

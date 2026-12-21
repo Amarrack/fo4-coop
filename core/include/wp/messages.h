@@ -11,7 +11,8 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 28;  // 28: KillXp (kill XP paid to every player); Collected.ref (the world's copy
+inline constexpr std::uint16_t kProtocolVersion = 29;  // 29: WorkshopChange (settlement building: placed, moved, scrapped, stored)
+                                                       // 28: KillXp (kill XP paid to every player); Collected.ref (the world's copy
                                                        //     of a picked-up collectible goes for everyone); CatchUp (after a loading
                                                        //     screen, what changed meanwhile is told again)
                                                        //     ContainerItem.mods (a weapon's or armour's parts in container/body contents);
@@ -70,6 +71,7 @@ enum class MsgType : std::uint8_t {
     KillXp = 63,         // fixed number, for the same reason
     CatchUp = 64,        // fixed number, for the same reason
     NpcGear = 70,        // fixed number, kept apart from other branches' new types
+    WorkshopChange = 72, // fixed number, for the same reason
 };
 
 enum class RejectReason : std::uint8_t {
@@ -582,13 +584,49 @@ struct CatchUp {
     bool operator==(const CatchUp&) const = default;
 };
 
+// Settlement building is the party's (Nick, Dec 21: "We also went into settlement mode,
+// nothing we did synced up. I scrapped and it was still there for him so he could scrap
+// it."). One change a player made in workshop mode: something built (Placed), moved
+// (Moved), or scrapped or stored (Removed). Every other game does the same to its own.
+//
+// Which object: one of the world itself has the same id in every game (`maker` =
+// kNoPlayer, `ref` = that id). One built while playing has another id in every game, so
+// it is named by the player whose game made it and its id there (`maker`, `ref`); every
+// other game keeps which of its own references is its copy of it.
+//
+// The host is the referee and its world is the truth: it keeps what stands where and what
+// is gone, drops a change to something it does not know or that is gone already, and
+// tells everything to whoever joins later (`player` = kNoPlayer then). The host's game
+// also tells what was built in a settlement before the session; when it has told all of
+// one settlement it says so (AllTold, `workshop` = its workbench), and a guest hides what
+// only its own save had built there.
+enum class BuildChange : std::uint8_t {
+    Placed = 1,   // built (or taken out of the workshop's storage) at pos/angle
+    Moved,        // now at pos/angle
+    Removed,      // scrapped or stored
+    AllTold,      // host: everything built at `workshop` before the session has been told
+};
+struct WorkshopChange {
+    PlayerId      player = kNoPlayer;   // who did it (the host fills it in for guests)
+    BuildChange   what = BuildChange::Placed;
+    PlayerId      maker = kNoPlayer;    // whose id `ref` is; kNoPlayer = the world's own id
+    std::uint32_t ref = 0;
+    std::uint32_t base = 0;             // the record it is an instance of
+    Vec3          pos;
+    Vec3          angle;                // the game's own (radians around x, y, z)
+    std::uint16_t scale = 100;          // percent
+    std::uint32_t workshop = 0;         // the settlement's workbench (a reference of the world), 0 = not known
+    bool          operator==(const WorkshopChange&) const = default;
+};
+inline bool validBuildChange(BuildChange c) { return c >= BuildChange::Placed && c <= BuildChange::AllTold; }
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat, ActorSnapshot,
                              OwnershipChange, InteractRequest, InteractResult, HitEvent, Chat, Appearance,
                              Equipment, Ping, Pong, AnimEvent, NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves,
                              ObjectRest, ObjectGone, Shots, WorldState, PlayerLife, StimpakRequest,
                              StimpakUsed, RespawnRequest, PartyRespawn, PlayerArea, ContainerChange,
                              ContainerContents, Collected, OpenState, TriggerEnter, Destruction, QuestProgress,
-                             RadioLine, KillXp, CatchUp, NpcGear>;
+                             RadioLine, KillXp, CatchUp, NpcGear, WorkshopChange>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.
