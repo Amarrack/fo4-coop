@@ -415,13 +415,14 @@ void setRole(bool guest, bool host) {
 }
 
 std::vector<RadioLine> take() {
-    std::scoped_lock lock(g_mtx);
     std::vector<RadioLine> out;
-    out.swap(g_out);
     {
-        std::scoped_lock state(g_state);
-        g_sent += out.size();
+        std::scoped_lock lock(g_mtx);
+        out.swap(g_out);
     }
+    // Not under g_mtx: startThunk takes g_mtx while holding g_state.
+    std::scoped_lock state(g_state);
+    g_sent += out.size();
     return out;
 }
 
