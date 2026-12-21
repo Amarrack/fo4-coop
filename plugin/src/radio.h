@@ -9,11 +9,19 @@
 // DiamondCityRadioMusicScene2, holds 41 songs), and each game picks one by itself, so every
 // PC played a different song, started whenever its own scene got there.
 //
-// What a station does when nobody hears it (Dec 21 logs, both PCs): its radio actions start
-// and end in the same frame, ~20 lines a second over all the stations (the relay towers'
-// distress calls, the Eyebot, Diamond City Radio while not tuned in). Only a line someone
-// hears plays for its real length. So a line still playing kLiveAfter (250 ms) after it
-// started is a heard one, and its station (quest) counts as heard for 30 s after.
+// What a station does (Dec 21 logs of three tests, both PCs):
+// - Nobody tuned in: it runs through its lines without playing them (each starts and ends
+//   in the same frame, ~20 lines a second over all the stations).
+// - A player tunes in (Pip-Boy radio): the station starts over, from its tune-in scene,
+//   and then plays in real time. So each PC's station was wherever its own player's
+//   tuning in put it: in the third test the guest tuned in 11 minutes after the host and
+//   was half a cycle away for the rest of the session.
+// - A song is not a long line. The line that picks the song lasts about 4 s (it has no
+//   voice: the action's fail timer ends it) and the song then plays for minutes with no
+//   line running. So "heard" cannot be "a line played in the last 30 s" (the rule until
+//   this fix, which made a guest count as not listening during every song, so its station
+//   was never put in step): a station is heard from its first line that plays for real
+//   (still playing after 250 ms) until one of its lines ends at once again.
 //
 // Host: when a radio action of our game starts (BGSSceneActionRadio::StartAction, hooked
 // in its vtable, called on the game's worker threads), we pick the line ourselves, the way
@@ -21,28 +29,34 @@
 // those whose conditions hold), and make the game play that one (every other line of the
 // topic is marked "say once, already said" for the moment, and the chosen line's conditions
 // are set aside). Then, only for stations heard here:
-// - as the line starts (station already heard): scene, topic, line, phase, liveMs 0;
-// - once it has played 250 ms: the same with liveMs = how long ago it started.
-// Guest: a "starts now" line is played by our game when that radio action starts (a guest
-// in step is a little behind the host, so it comes first). A "heard" line puts our station
-// in step, if we hear that station too (stations nobody hears here are left alone):
-// - our game plays that very line of that scene: in step;
-// - our game plays another line of the station, or has not started the host's line within
-//   1 s: when the host's line starts its scene (phase 0, as the song loop does), we stop the
-//   scene (and any other radio scene of the same station that is playing here) and start it
-//   again: it starts on the host's line. Else we wait for the station's next song.
-// A guest who tunes in (or joins) half way through a song hears the station catch up at the
-// next song.
-// Dec 21 fix: before, every line of every station went to the guests and any one their game
-// did not play at once started its scene over: the guests' relay tower scenes restarted
-// every ~12 s, and a song a guest was listening to was cut whenever the host's (unheard)
-// copy of the station moved on.
-// Dec 21 (second test): a guest's Diamond City Radio went silent for good after its scene
-// was started over: Start came while the stopped scene was still ending, and was ignored.
-// Now Start is made once the scene is over, asked again (ForceStart) every 2 s until the
-// scene or another scene of the station plays (6 tries, then an error in the log), and a
-// scene that stops its quest when it ends is never stopped. Each heard line also logs the
-// sound the game really played, to compare host and guest.
+// - as the line starts: scene, topic, line, phase, liveMs 0 ("ask for this line");
+// - once it has played 250 ms: the same with liveMs = how long ago it started ("the
+//   station is here now").
+// Guest: the first kind only tells our game which line to ask for when that radio action
+// starts here. The second kind is what our station follows, if we hear that station too:
+// - our game started that same action (scene, phase, topic) within 1.5 s: in step;
+// - our game is on the host's line before this one: it is a moment behind, and has 1.5 s
+//   to start this one;
+// - anything else: out of step. When the host's line is the first of its scene (phase 0:
+//   the DJ's links and the song picks are), every scene of the station playing here is
+//   stopped and the host's scene is started: it plays the host's line now, a few tenths of a
+//   second behind the host. Otherwise we wait for the host's next scene start (at most a
+//   song or two). Another scene of the station that starts up meanwhile (a stopped scene
+//   can start the next one as it ends) is stopped: one voice per station.
+// From then on both games play the same lines of the same lengths, so the station stays
+// in step by itself; every line is checked again, and a station that drifted is put in
+// step at the host's next scene start.
+// Stop and Start are Papyrus Scene calls. Third test: "Stop REFUSED" on the song scene and
+// the DJ scene: the VM refuses a call on a form with no script object, and the game binds
+// one only to scenes that carry scripts. We bind one and ask again.
+// Start is made once the stopped scenes are over, asked again (ForceStart) every 2 s until
+// the scene plays (6 tries, then an error in the log); a scene that stops its quest when it
+// ends is never stopped.
+// Not known yet (no test heard a forced line on both PCs): whether the game takes the line
+// we ask for while the station is heard (unheard, it does: every one was seen taken). The
+// log now tells: each line and each sound-only radio action logs what it plays (sound,
+// length) while it plays and when it ends, on both PCs. If a guest's game picks its own
+// song, the next line comes at another moment and the station is put in step again.
 // INI radio_sync, radio_restart. Log lines start "radio:".
 #include <vector>
 

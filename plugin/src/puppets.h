@@ -280,6 +280,11 @@ private:
 // pre-war casual walk otherwise stays on whenever the weapon is put away.
 bool resetAnimArchetype(RE::Actor* actor);
 
+// Game thread. The Papyrus VM sends a method call to the script object bound to a form,
+// and refuses the call when the form has none (the game binds one only to forms that
+// carry scripts). Makes sure `form` has one of the VM type `typeId` (RE::BSScript::k...).
+bool ensureScriptObject(const RE::TESForm* form, std::uint32_t typeId);
+
 // Game thread. Kills an actor through the game's own script call (Actor.Kill, with no
 // killer). False when the call could not be sent; an essential actor only goes down.
 bool scriptKill(RE::Actor* actor, RE::Actor* killer = nullptr);  // killer: who gets the credit and XP
