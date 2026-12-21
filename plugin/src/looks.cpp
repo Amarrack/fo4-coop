@@ -57,7 +57,56 @@ T* newTintEntry() {
 // Runtime FormIDs for stand-in bases, far above the ones the game hands out.
 std::uint32_t g_nextFormID = 0xFFF00000;
 
+using HeadPart = RE::BGSHeadPart;
+using PartType = RE::BGSHeadPart::HeadPartType;
+
+const char* partTypeName(PartType t) {
+    switch (t) {
+        case PartType::kMisc: return "misc";
+        case PartType::kFace: return "face";
+        case PartType::kEyes: return "eyes";
+        case PartType::kHair: return "hair";
+        case PartType::kFacialHair: return "beard";
+        case PartType::kScar: return "scar";
+        case PartType::kEyebrows: return "brows";
+        case PartType::kMeatcaps: return "meatcaps";
+        case PartType::kTeeth: return "teeth";
+        case PartType::kHeadRear: return "head rear";
+    }
+    return "?";
+}
+
+// Whether a head part may be worn by this sex (its "can't be male/female" flags).
+bool fitsSex(const HeadPart* p, bool female) {
+    return !p->flags.any(female ? HeadPart::Flag::kCantBeFemale : HeadPart::Flag::kCantBeMale);
+}
+
+// The parts every head is built on: without one of these the game takes whatever head it
+// has to hand, which on a female stand-in was the male default head (Dec 21 test).
+bool isBasePart(PartType t) {
+    return t == PartType::kFace || t == PartType::kEyes || t == PartType::kHeadRear || t == PartType::kTeeth;
+}
+
 }  // namespace
+
+std::string describeHeadPart(const RE::BGSHeadPart* p) {
+    if (!p) return "none";
+    const char* edid = p->formEditorID.c_str();
+    std::string sex;
+    if (p->flags.any(HeadPart::Flag::kCantBeFemale)) sex = ", male only";
+    else if (p->flags.any(HeadPart::Flag::kCantBeMale)) sex = ", female only";
+    return std::format("{} {:08X} ({}{}{})", edid && *edid ? edid : "?", p->GetFormID(), partTypeName(p->type.get()),
+                       sex, p->IsExtraPart() ? ", extra" : "");
+}
+
+std::string describeHeadParts(std::span<RE::BGSHeadPart* const> parts) {
+    std::string out;
+    for (auto* p : parts) {
+        if (!out.empty()) out += "; ";
+        out += describeHeadPart(p);
+    }
+    return out.empty() ? "none" : out;
+}
 
 std::string describeBase(const RE::TESNPC* npc) {
     if (!npc) return "none";
@@ -194,9 +243,43 @@ void applyLook(RE::TESNPC* npc, const Appearance& look, const std::vector<std::s
 
     // Fresh containers: the copied pointers still belong to the template.
     std::vector<RE::BGSHeadPart*> parts;
-    if (want("headparts"))
-        for (auto id : look.headParts)
-            if (auto* p = formAs<RE::BGSHeadPart>(id)) parts.push_back(p);
+    if (want("headparts")) {
+        // The head must match the body: a part the other sex can't wear is left out, and a
+        // base part (face, eyes, back of the head, teeth) the list lacks comes from the
+        // race's defaults for this sex. Otherwise the game builds the head from whatever it
+        // has, and a female character got the male default head (Dec 21 test).
+        const bool female = npc->IsFemale();
+        std::size_t unknown = 0;
+        for (auto id : look.headParts) {
+            auto* p = formAs<RE::BGSHeadPart>(id);
+            if (!p) {
+                ++unknown;
+                continue;
+            }
+            if (!fitsSex(p, female)) {
+                LOG_W(Looks, "head part {} is for the other sex; left out", describeHeadPart(p));
+                continue;
+            }
+            parts.push_back(p);
+        }
+        LOG_I(Looks, "head parts from the player ({}): {}", female ? "female" : "male", describeHeadParts(parts));
+        if (unknown) LOG_W(Looks, "{} head parts are not in our game (a mod the other player has?)", unknown);
+        auto* face = npc->formRace ? npc->formRace->faceRelatedData[female ? 1 : 0] : nullptr;
+        if (!parts.empty() && face && face->headParts) {
+            auto has = [&parts](PartType t) {
+                for (auto* p : parts)
+                    if (p->type.get() == t && !p->IsExtraPart()) return true;
+                return false;
+            };
+            for (auto* d : *face->headParts) {
+                if (!d || d->IsExtraPart() || !isBasePart(d->type.get()) || has(d->type.get()) || !fitsSex(d, female))
+                    continue;
+                LOG_I(Looks, "head part added from the race's {} defaults: {}", female ? "female" : "male",
+                      describeHeadPart(d));
+                parts.push_back(d);
+            }
+        }
+    }
     if (!parts.empty()) {
         LOG_D(Looks, "step: {} head parts", parts.size());
         auto** arr = RE::calloc<RE::BGSHeadPart*>(parts.size());

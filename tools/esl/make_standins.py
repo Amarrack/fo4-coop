@@ -43,7 +43,7 @@ def group(label, records):
     return b"GRUP" + struct.pack("<I4siHHHH", len(body) + 24, label, 0, 0, 0, 0, 0) + body
 
 
-def acbs(template_flags):
+def acbs(template_flags, face_preset=False):
     flags = (
         (1 << 5)      # Unique
         | (1 << 7)    # PC Level Mult (level follows the player)
@@ -52,6 +52,14 @@ def acbs(template_flags):
         | (1 << 29)   # Is Ghost: bullets pass through
         | (1 << 31)   # Invulnerable
     )
+    if face_preset:
+        # Is CharGen Face Preset: the game builds the head from the record's head parts at
+        # runtime, as it does for the player, instead of looking for a face file made in
+        # the Creation Kit (there is none). The plugin used to set it only just before
+        # placing the stand-in; on the record it is there from the moment the game loads
+        # it (Dec 21 test: a female character's stand-in wore the male default head).
+        flags |= 1 << 2
+
     # flags, XP offset, level mult (x1000), calc min, calc max, disposition, template flags,
     # bleedout override, unused
     return struct.pack("<IhHHHhHHH", flags, 0, 1000, 1, 0, 35, template_flags, 0, 0)
@@ -64,7 +72,7 @@ def npc(index, traits=False):
     payload = b"".join([
         sub(b"EDID", edid),
         sub(b"OBND", struct.pack("<6h", -22, -14, 0, 22, 14, 128)),
-        sub(b"ACBS", acbs(template_flags)),
+        sub(b"ACBS", acbs(template_flags, face_preset=not traits)),
         sub(b"VTCK", struct.pack("<I", (1 << 24) | VOICE_ID)),
         sub(b"TPLT", struct.pack("<I", TEMPLATE)),
         sub(b"RNAM", struct.pack("<I", HUMAN_RACE)),

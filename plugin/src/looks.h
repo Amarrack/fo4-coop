@@ -1,6 +1,7 @@
 #pragma once
 // Reading the local player's look and gear, and building a stand-in's own base NPC
 // with another player's look. Game thread only.
+#include <span>
 #include <string>
 #include <vector>
 
@@ -22,6 +23,10 @@ bool canWearOnStandIn(const RE::TESForm* item);
 // Writes another player's face and body onto a base NPC: sex, race, head parts, hair
 // colours, body shape, face morphs and bones (each part can be left out for testing).
 void applyLook(RE::TESNPC* npc, const Appearance& look, const std::vector<std::string>& parts);
+
+// "FemaleHeadHuman 0004D1C8 (face, female only)", and a list of them, for the log.
+std::string describeHeadPart(const RE::BGSHeadPart* part);
+std::string describeHeadParts(std::span<RE::BGSHeadPart* const> parts);
 
 // One log line with what a base NPC has: race, skin, class, head parts, templates...
 std::string describeBase(const RE::TESNPC* npc);

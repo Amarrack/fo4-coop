@@ -113,6 +113,7 @@ private:
         bool loggedMove = false;
         RE::NiPoint3 markerPos{};
         bool checked3D = false;
+        bool headRebuilt = false;        // its 3D was rebuilt once for a wrong head
         RE::TESNPC*   base = nullptr;    // this stand-in's own base NPC
         std::uint32_t generation = 0;    // bumps on every respawn; stale callbacks are ignored
         bool pending = false;
@@ -255,6 +256,7 @@ private:
     bool nativeGear_ = false;
     bool standinTraits_ = false;
     bool runtimeHead_ = true;
+    bool headCheck_ = true;
     std::vector<RE::BSFixedString> animFloats_;
     std::vector<RE::BSFixedString> animBools_;
 };
