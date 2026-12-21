@@ -315,6 +315,19 @@ struct Encoder {
         w.writeU16(m.phase);
         w.writeU16(m.liveMs);
     }
+    void operator()(const NpcGear& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::NpcGear));
+        w.writeU32(m.npc);
+        const auto n = std::min(m.items.size(), kMaxEquipped);
+        w.writeU8(static_cast<std::uint8_t>(n));
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto& it = m.items[i];
+            w.writeU32(it.form);
+            const auto k = std::min(it.mods.size(), kMaxModsPerItem);
+            w.writeU8(static_cast<std::uint8_t>(k));
+            for (std::size_t j = 0; j < k; ++j) w.writeU32(it.mods[j]);
+        }
+    }
     void operator()(const QuestProgress& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::QuestProgress));
         w.writeU8(m.player);
@@ -699,6 +712,22 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.phase = r.readU16();
             m.liveMs = r.readU16();
             out = m;
+            break;
+        }
+        case MsgType::NpcGear: {
+            NpcGear m;
+            m.npc = r.readU32();
+            const auto n = r.readU8();
+            if (n > kMaxEquipped) return std::nullopt;
+            for (int i = 0; i < n && !r.overflowed(); ++i) {
+                EquippedItem it;
+                it.form = r.readU32();
+                const auto k = r.readU8();
+                if (k > kMaxModsPerItem) return std::nullopt;
+                for (int j = 0; j < k && !r.overflowed(); ++j) it.mods.push_back(r.readU32());
+                m.items.push_back(std::move(it));
+            }
+            out = std::move(m);
             break;
         }
         case MsgType::QuestProgress: {

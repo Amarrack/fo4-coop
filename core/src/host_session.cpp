@@ -654,6 +654,10 @@ void HostSession::sendRadio(const RadioLine& line) {
     if (line.scene && line.topic) broadcast(line);
 }
 
+void HostSession::sendNpcGear(const NpcGear& gear) {
+    if (gear.npc != kInvalidNetId) broadcast(gear);
+}
+
 bool HostSession::noteQuest(const QuestProgress& q) {
     const auto key = std::make_tuple(q.quest, static_cast<std::uint8_t>(q.what), q.value);
     auto it = questHeard_.find(key);

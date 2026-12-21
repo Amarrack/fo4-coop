@@ -22,10 +22,12 @@
 //
 // All functions are for the game thread unless they say otherwise.
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "settings.h"
+#include "wp/messages.h"
 #include "wp/types.h"
 
 namespace wp::plugin::npcs {
@@ -34,6 +36,8 @@ struct Sample {
     std::uint32_t refForm = 0;
     std::uint32_t baseForm = 0;
     ActorState    state;   // id is filled in by the session
+    // What it wears and holds, when that changed or is due again (NpcGear); else empty.
+    std::optional<std::vector<EquippedItem>> gear;
 };
 
 struct View {
@@ -57,6 +61,8 @@ void stopHost();
 void apply(const std::vector<View>& views);
 // Guest, every rendered frame: exact placement between two network samples.
 void frame();
+// Guest: what the host's actor `id` wears and holds; our copy is dressed the same.
+void applyGear(NetId id, const std::vector<EquippedItem>& items);
 // Guest: an animation event the host's game sent this actor.
 void playEvent(NetId id, const std::string& name);
 // Guest: gives every actor back to our own game (session over).

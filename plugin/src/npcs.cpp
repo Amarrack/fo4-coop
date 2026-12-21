@@ -19,6 +19,7 @@
 #include "anim_drive.h"
 #include "anim_spy.h"
 #include "main_thread.h"
+#include "looks.h"
 #include "puppets.h"
 #include "shots.h"
 #include "triggers.h"
@@ -47,6 +48,7 @@ std::atomic<bool> g_health{true};   // npc_health: guests show the host's health
 std::atomic<bool> g_deaths{true};   // npc_deaths: an actor dead on the host dies on guests
 std::atomic<bool> g_damage{true};   // npc_damage: a guest's own hits are sent to the host
 std::atomic<bool> g_playerDamage{true};  // player_damage
+std::atomic<bool> g_gearOn{true};        // npc_gear: guests' copies wear and hold what the host's do
 std::atomic<bool> g_spawned{true};       // npc_spawned: actors created while playing are sent / placed too
 std::atomic<bool> g_suppress{true};      // npc_suppress_local: a guest hides the actors only its own game created
 std::atomic<bool> g_restrain{false};     // npc_restrain: a guest's copies are also restrained by script
@@ -77,6 +79,16 @@ void publishDebug(std::vector<std::string> lines) {
 // Life states of the game (ACTOR_LIFE_STATE): 1 dying, 2 dead; 7 an essential actor that
 // is down, 8 bleeding out.
 bool isDead(const RE::Actor* a) { return a->lifeState == 1 || a->lifeState == 2; }
+
+// What an actor wears and holds (playable weapons and armour, each with its parts), in one
+// order on every PC so two lists can be compared.
+std::vector<EquippedItem> gearOf(RE::Actor* actor) {
+    auto items = looks::readEquipment(actor).items;
+    for (auto& it : items) std::sort(it.mods.begin(), it.mods.end());
+    std::sort(items.begin(), items.end(),
+              [](const EquippedItem& a, const EquippedItem& b) { return a.form != b.form ? a.form < b.form : a.mods < b.mods; });
+    return items;
+}
 bool isDown(const RE::Actor* a) { return a->lifeState == 7 || a->lifeState == 8; }
 
 RE::Actor* loadedActor(std::uint32_t refForm, const char** why = nullptr) {
@@ -144,8 +156,13 @@ struct Sent {
     clock::time_point deadSince{};   // first seen dead after its animation stopped
     bool              companion = false;
     clock::time_point companionAt{};  // when that was last looked at
+    // What it wears and holds, as last told to the guests (NpcGear).
+    std::vector<EquippedItem> gear;
+    clock::time_point gearLookAt{}, gearToldAt{};
+    bool              gearTold = false;
 };
 std::unordered_map<std::uint32_t, Sent> g_sent;  // by reference id
+std::uint64_t     g_gearTold = 0;
 clock::time_point g_hostSummaryAt{};
 int               g_hostRuntime = 0, g_hostFar = 0;
 
@@ -209,6 +226,7 @@ void configure(const Settings& s) {
     g_damage = s.npcDamage;
     g_playerDamage = s.playerDamage;
     g_spawned = s.npcSpawned;
+    g_gearOn = s.npcGear;
     g_suppress = s.npcSuppressLocal;
     g_restrain = s.npcRestrain;
     g_cleanup = s.npcCleanup;
@@ -238,9 +256,9 @@ void configure(const Settings& s) {
               s.syncNpcs, g_range.load() / kUnitsPerMeter, g_max.load(), g_every.load(), g_place.load(),
               g_hold.load() ? "events" : "none", g_events.load());
         LOG_I(Sync, "npcs: npc_health {}, npc_deaths {}, npc_damage {}, player_damage {}, npc_spawned {}, npc_suppress_local {}, "
-                    "npc_restrain {}, npc_cleanup {}",
+                    "npc_restrain {}, npc_cleanup {}, npc_gear {}",
               g_health.load(), g_deaths.load(), g_damage.load(), g_playerDamage.load(), g_spawned.load(), g_suppress.load(),
-              g_restrain.load(), g_cleanup.load());
+              g_restrain.load(), g_cleanup.load(), g_gearOn.load());
     }
 }
 
@@ -373,6 +391,22 @@ std::vector<Sample> sampleHost(Tick tick) {
         }
         LOG_T(Sync, "npc {:08X} tick {} pos ({:.0f}, {:.0f}, {:.0f}) yaw {:.2f} speed {:.0f} flags {:02X} hp {:.2f}",
               c.id, tick, s.pos.x, s.pos.y, s.pos.z, s.yaw, speed, s.flags, s.health);
+        // What it wears and holds (each PC rolls a leveled raider's gun and armour itself):
+        // looked at once a second, told when it changed and every 8 s again.
+        if (g_gearOn && !(s.flags & ActorFlags::kDead) && now - sent.gearLookAt > std::chrono::seconds(1)) {
+            sent.gearLookAt = now;
+            auto items = gearOf(actor);
+            if (!sent.gearTold || items != sent.gear || now - sent.gearToldAt > std::chrono::seconds(8)) {
+                if (sent.gearTold && items != sent.gear)
+                    LOG_I(Sync, "npcs: {:08X} ({}) now wears and holds {} things; telling the guests", c.id, sent.name,
+                          items.size());
+                sent.gear = items;
+                sent.gearTold = true;
+                sent.gearToldAt = now;
+                smp.gear = std::move(items);
+                ++g_gearTold;
+            }
+        }
         out.push_back(std::move(smp));
     }
     // An actor whose animation stopped because it died: guests must still hear that it is
@@ -444,6 +478,16 @@ void stopHost() {
 
 namespace {
 
+// Guest: what the host says each of its actors wears and holds, by net id (may come before
+// we have the actor), and whether it changed since our copy was last dressed.
+struct WantGear {
+    std::vector<EquippedItem> items;
+    std::uint32_t             revision = 0;
+};
+std::unordered_map<NetId, WantGear> g_wantGear;
+std::uint64_t g_gearDressed = 0, g_gearPieces = 0;
+int           g_gearLogs = 0;
+
 struct Mirror {
     std::uint32_t     refForm = 0, baseForm = 0;
     std::string       name;
@@ -477,6 +521,11 @@ struct Mirror {
     int               enableTries = 0;       // our own game still had it switched off (an ambush not started here)
     clock::time_point enableAt{};
     int               weaponTicks = 0, weaponTries = 0;
+    // Dressed as the host's (NpcGear): tries for the host's current list, last look.
+    int               gearTries = 0;
+    std::uint32_t     gearRev = 0;
+    clock::time_point gearAt{}, gearTryAt{};
+    bool              gearMatched = false;
     int               events = 0, eventsTaken = 0, eventLogs = 0;
     // Walk changes (npc_gait_fix). wantGait: the host's last one (MoveStart, ToTrotForward,
     // MoveStop ...); ourGait: the last one our copy took ("" = standing, after a reset).
@@ -710,6 +759,59 @@ void onPlaced(NetId id, std::uint32_t ref) {
 // The host's companion (Dogmeat, a follower) can't be talked to or commanded on a guest's
 // PC: its dialogue and orders belong to the host's game. Once blocked, it stays so until the
 // session ends, also while the host is away from it.
+// Our copy wears and holds what the host's does: once a second it is compared, and what
+// differs is taken off (and out of its inventory, so its own roll is gone from its loot
+// too) or put on with the host's parts. Three tries per list the host sends.
+void dressLike(Mirror& m, NetId id, RE::Actor* actor, clock::time_point now) {
+    const auto want = g_wantGear.find(id);
+    if (want == g_wantGear.end() || now - m.gearAt < std::chrono::seconds(1)) return;
+    m.gearAt = now;
+    if (m.gearRev != want->second.revision) {
+        m.gearRev = want->second.revision;
+        m.gearTries = 0;
+        m.gearMatched = false;
+    }
+    const auto& wanted = want->second.items;
+    const auto worn = gearOf(actor);
+    if (worn == wanted) {
+        if (!m.gearMatched && m.gearTries > 0 && g_gearLogs < 200) {
+            ++g_gearLogs;
+            LOG_I(Sync, "npc {:08X} ({}): wears and holds what the host's does ({} things)", m.localRef, m.name, wanted.size());
+        }
+        m.gearMatched = true;
+        return;
+    }
+    // Three tries in a row, then again every 30 s (our game may dress it its own way again).
+    if (m.gearTries >= 3 && now - m.gearTryAt < std::chrono::seconds(30)) return;
+    if (m.gearTries >= 3) m.gearTries = 0;
+    ++m.gearTries;
+    m.gearTryAt = now;
+    m.gearMatched = false;
+    const auto has = [](const std::vector<EquippedItem>& list, const EquippedItem& it) {
+        return std::find(list.begin(), list.end(), it) != list.end();
+    };
+    std::string off, on;
+    for (const auto& w : worn)
+        if (!has(wanted, w)) {
+            takeOffItem(actor, w.form);
+            off += std::format(" {:08X}", w.form);
+            ++g_gearPieces;
+        }
+    for (const auto& w : wanted)
+        if (!has(worn, w)) {
+            const bool ok = equipItemLike(actor, w);
+            on += std::format(" {:08X}{}{}", w.form, w.mods.empty() ? "" : std::format(" ({} parts)", w.mods.size()),
+                              ok ? "" : " REFUSED");
+            ++g_gearPieces;
+        }
+    ++g_gearDressed;
+    if (g_gearLogs < 200) {
+        ++g_gearLogs;
+        LOG_I(Sync, "npc {:08X} ({}): dressed as the host's (try {}): off{}; on{}", m.localRef, m.name, m.gearTries,
+              off.empty() ? " nothing" : off, on.empty() ? " nothing" : on);
+    }
+}
+
 void holdTalk(RE::Actor* actor, std::uint32_t ref, const std::string& name, bool companion) {
     if (!companion || g_companionTalk || g_talkBlocked.count(ref)) return;
     const bool sent = scriptBlockActivation(actor, true, true);
@@ -968,6 +1070,7 @@ void apply(const std::vector<View>& views) {
             m.missingWhy = nullptr;
         }
         holdTalk(actor, m.localRef, m.name, (s.flags & ActorFlags::kCompanion) != 0);
+        if (g_gearOn && g_place && !m.hostDead && !isDead(actor)) dressLike(m, v.id, actor, now);
         m.worstGap = (std::max)(m.worstGap, gap);
         m.target = s;
         m.targetAt = now;
@@ -1211,6 +1314,7 @@ void hurtPlayer(float points) {
 }
 
 void clear() {
+    g_wantGear.clear();
     {
         std::scoped_lock lock(g_hitMtx);
         g_hits.clear();
@@ -1245,6 +1349,17 @@ void clear() {
     g_localSeen.clear();
     if (changed) saveLeftOvers();
     publishDebug({});
+}
+
+void applyGear(NetId id, const std::vector<EquippedItem>& items) {
+    auto sorted = items;
+    for (auto& it : sorted) std::sort(it.mods.begin(), it.mods.end());
+    std::sort(sorted.begin(), sorted.end(),
+              [](const EquippedItem& a, const EquippedItem& b) { return a.form != b.form ? a.form < b.form : a.mods < b.mods; });
+    auto& w = g_wantGear[id];
+    if (w.revision != 0 && w.items == sorted) return;
+    w.items = std::move(sorted);
+    ++w.revision;
 }
 
 std::uint32_t hostIdOf(std::uint32_t ours, bool weHost) {

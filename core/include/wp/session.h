@@ -88,6 +88,8 @@ struct SessionCallbacks {
     // Guest: a radio line started in the host's game; ours plays the same, in step (see
     // RadioLine).
     std::function<void(const RadioLine&)>                onRadio;
+    // Guest: what one of the host's actors wears and holds (NpcGear).
+    std::function<void(const NpcGear&)>                  onNpcGear;
     // Host: a guest's character walked into a trigger box of the world; the host's game
     // is to run it. Guest: the host's game ran a trigger box; ours runs it too (see
     // TriggerEnter in messages.h).
@@ -208,6 +210,8 @@ public:
     const std::vector<QuestProgress>& quests() const { return quests_; }
     // A radio line started in our own game: every guest's game plays the same one.
     void sendRadio(const RadioLine& line);
+    // What one of our actors wears and holds, to every guest.
+    void sendNpcGear(const NpcGear& gear);
     // Our own character opened (`open`) or closed a door, a fridge, a box lid...
     void sendOpenState(std::uint32_t ref, bool open);
     // Shots our own actors fired and where they landed. Each shot gets its number written

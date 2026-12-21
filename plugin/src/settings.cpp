@@ -171,6 +171,7 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "xp_share") s.xpShare = toBool(val);
         else if (key == "npc_damage") s.npcDamage = toBool(val);
         else if (key == "npc_spawned") s.npcSpawned = toBool(val);
+        else if (key == "npc_gear") s.npcGear = toBool(val);
         else if (key == "npc_suppress_local") s.npcSuppressLocal = toBool(val);
         else if (key == "npc_restrain") s.npcRestrain = toBool(val);
         else if (key == "npc_cleanup") s.npcCleanup = toBool(val);

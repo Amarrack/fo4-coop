@@ -1412,6 +1412,12 @@ TEST_CASE("containers: what one player takes or puts in reaches everyone else, a
     const auto builtWire = decode(encode(built));
     REQUIRE(builtWire.has_value());
     CHECK((std::get<ContainerContents>(*builtWire) == built));
+    // What one of the host's actors wears and holds goes to the guests whole, parts too.
+    const NpcGear gear{7, {{0x00024F55u, {0x0001A0Bu, 0x0002B1Cu}}, {0x0001EED7u, {}}}};
+    const auto gearWire = decode(encode(gear));
+    REQUIRE(gearWire.has_value());
+    CHECK((std::get<NpcGear>(*gearWire) == gear));
+    CHECK(isReliable(gear));
     ContainerContents big{box, {}};
     for (std::uint32_t i = 0; i < kMaxContainerItems + 50; ++i) big.items.push_back({0x1000u + i, static_cast<std::int32_t>(i)});
     const auto cut = decode(encode(big));
