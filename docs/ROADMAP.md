@@ -104,7 +104,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] 🧪 Container looting shared, host's contents are the truth; bodies too (protocol 23: Dec 20 test showed the guest's raider still had its own Knuckles)
 - [ ] ⬜ Container and corpse locks: one player at a time
 - [ ] 🧪 Doors, fridges and lids open and close for everyone (PR 3)
-- [ ] 🧪 Magazines and bobbleheads shared by the whole party, late joiners too (PR 2; the design table puts this in Phase 3)
+- [ ] 🧪 Magazines and bobbleheads shared by the whole party, late joiners too (PR 2; the design table puts this in Phase 3); the world copy someone picked up is switched off in every game, an extra copy picked up anyway is taken back (protocol 26)
 - [x] ✅ Weather from the host
 - [ ] 🔨 Time of day from the host: sent, but the host's time scale read 0 once; needs a check
 
@@ -157,7 +157,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] ⬜ Teleport to party (cooldown; not in combat or Survival)
 - [ ] ⬜ Exact time and weather for everyone (one clock, one sky)
 - [ ] ⬜ Party sleep and wait: lying in a bed is the yes
-- [ ] 🧪 Quest stage and objective mirroring: a stage, objective or completion in any player's game is done in every game, and each game pays its own player the quest's XP and rewards; late joiners catch up (PR 28)
+- [ ] 🧪 Quest stage and objective mirroring: a stage, objective or completion in any player's game is done in every game, and each game pays its own player the quest's XP and rewards; late joiners catch up (PR 28); no longer lost while a game is paused in the Pip-Boy or loading (quest, item and world events are never dropped from the game-thread queue)
 - [ ] 🧪 Synced radio: same song at the same moment: host picks each radio line, guests play it and start the scene over to be in step (PR 33, protocol 24); only stations someone hears are synced, no more restarting unheard stations or cutting songs (protocol 25)
 
 ### Combat and effects

@@ -319,8 +319,8 @@ void ClientSession::sendContents(ContainerContents contents) {
     send(contents);
 }
 
-void ClientSession::sendCollected(std::uint32_t item) {
-    if (state_ == State::InSession && item) send(Collected{id_, item});
+void ClientSession::sendCollected(std::uint32_t item, std::uint32_t ref) {
+    if (state_ == State::InSession && item) send(Collected{id_, item, ref});
 }
 void ClientSession::sendKillXp(std::uint32_t actor, std::uint16_t xp) {
     if (state_ == State::InSession && actor && xp && xp <= kMaxKillXp) send(KillXp{id_, actor, xp});

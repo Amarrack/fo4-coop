@@ -345,8 +345,14 @@ void scan(clock::time_point now, RE::PlayerCharacter* player) {
         float         dist;
     };
     std::vector<Found> found;
+    // Cells the game was busy with: what we watch in them is not forgotten on this scan
+    // (it was, and a bobblehead the host picked up then was never told; Dec 21 test).
+    std::vector<RE::TESObjectCELL*> busyCells;
     for (auto* cell : cells) {
-        if (!tryLock(cell->spinLock)) continue;
+        if (!tryLock(cell->spinLock)) {
+            busyCells.push_back(cell);
+            continue;
+        }
         const auto count = cell->references.size();
         if (count > 200000) {  // not a list: this build of the game lays a cell out differently
             if (!g_cellProblem) LOG_W(Sync, "objects: a cell reports {} references; object sync can't read cells here", count);
@@ -410,7 +416,9 @@ void scan(clock::time_point now, RE::PlayerCharacter* player) {
     // Out of range and of no interest anymore. Ones in use (moving, driven, a copy) stay.
     for (auto it = g_objects.begin(); it != g_objects.end();) {
         const auto& t = it->second;
-        const bool busy = t.moving || t.copyOf != kNoPlayer || (t.drivenAt != clock::time_point{} && now - t.drivenAt < std::chrono::seconds(5));
+        const bool unread = t.ref && std::find(busyCells.begin(), busyCells.end(), t.ref->parentCell) != busyCells.end();
+        const bool busy = unread || t.moving || t.copyOf != kNoPlayer ||
+                          (t.drivenAt != clock::time_point{} && now - t.drivenAt < std::chrono::seconds(5));
         it = (!ids.count(it->first) && !busy) ? g_objects.erase(it) : std::next(it);
     }
 }

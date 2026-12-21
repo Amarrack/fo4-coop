@@ -1254,6 +1254,67 @@ TEST_CASE("collected: a magazine or bobblehead anyone finds reaches every player
     CHECK(isReliable(Collected{}));
 }
 
+TEST_CASE("collected: the world's copy someone picked up is named, so no one picks the same bobblehead up twice") {
+    std::vector<Collected> hostGot, aGot, bGot, cGot;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb, cCb;
+    hostCb.onCollected = [&](const Collected& g) { hostGot.push_back(g); };
+    aCb.onCollected = [&](const Collected& g) { aGot.push_back(g); };
+    bCb.onCollected = [&](const Collected& g) { bGot.push_back(g); };
+    cCb.onCollected = [&](const Collected& g) { cGot.push_back(g); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb), c(*cNet, cfg("C", 7), cCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+    const std::uint32_t perception = 0x00178B5Du, museumCopy = 0x00180A2Fu, otherCopy = 0x00012345u;
+    // The host picks up the Perception bobblehead in the museum: the guests hear which copy.
+    CHECK(host.sendCollected(perception, false, museumCopy));
+    pump();
+    REQUIRE(aGot.size() == 1);
+    CHECK((aGot[0] == Collected{kHostPlayer, perception, museumCopy}));
+    REQUIRE(bGot.size() == 1);
+    // The same copy again is no news.
+    CHECK_FALSE(host.sendCollected(perception, false, museumCopy));
+    // A guest still got hold of another world copy of a record the party has: that copy is
+    // still switched off for everyone else (the record itself is not given twice by the games).
+    a.sendCollected(perception, otherCopy);
+    pump();
+    REQUIRE(hostGot.size() == 1);
+    CHECK((hostGot[0] == Collected{a.playerId(), perception, otherCopy}));
+    REQUIRE(bGot.size() == 2);
+    CHECK((bGot[1] == Collected{a.playerId(), perception, otherCopy}));
+    CHECK(aGot.size() == 1);
+    // Without a world copy, a record the party has is not passed on.
+    b.sendCollected(perception);
+    pump();
+    CHECK(hostGot.size() == 1);
+    CHECK(aGot.size() == 1);
+    // Who joins later hears both copies.
+    c.join("host");
+    pump();
+    REQUIRE(cGot.size() == 2);
+    CHECK(cGot[0].ref == museumCopy);
+    CHECK(cGot[1].ref == otherCopy);
+
+    const auto back = decode(encode(Collected{3, perception, museumCopy}));
+    REQUIRE(back.has_value());
+    CHECK((std::get<Collected>(*back) == Collected{3, perception, museumCopy}));
+}
+
 TEST_CASE("quests: a quest change in any player's game reaches every player once, also who joins later") {
     std::vector<QuestProgress> hostGot, aGot, bGot, cGot;
     auto hub = makeLoopbackHub();
