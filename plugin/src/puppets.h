@@ -172,6 +172,7 @@ private:
         float damageTaken = 0.f;          // health points its player was sent so far
         bool  away = false;               // its player is in another area: no stand-in until that changes
         int   wrongAreaTicks = 0;         // ticks the stand-in itself has been in another area than we are
+        int   lostTicks = 0;              // ticks the stand-in has been in no cell at all (left behind by a far move)
         int   tiltLogs = 0;
         int   combatStops = 0;            // times its own AI started a fight and we called it off
         int   hostileTicks = 0;
