@@ -183,7 +183,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] ⬜ Terminals, locks and removed objects
 - [ ] ⬜ Busy indicator for pickpocketing, hacking and lockpicking
 - [ ] ⬜ Player-to-player trading
-- [ ] ⬜ Power armor basics: getting in and out, suit shown on the stand-in (proposed)
+- [ ] 🧪 Power armor basics: getting in and out, suit shown on the stand-in, one player per suit (PR power-armor)
 
 ---
 

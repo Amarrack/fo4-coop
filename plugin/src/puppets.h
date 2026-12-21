@@ -184,6 +184,19 @@ private:
         int   seatWait = 0;               // ticks before the next step
         int   seatTries = 0;
         bool  seatCheck = false;          // look whether it took once the wait is over
+        // Power armor (furniture.h): our copy of the frame its player is in or getting into
+        // (0 = none), that frame's id on its player's PC, the frame the stand-in was told to
+        // get into, and the bookkeeping for getting it in and out.
+        std::uint32_t suitUse = 0;
+        std::uint32_t suitTheirs = 0;
+        std::uint32_t suitRef = 0;
+        std::uint32_t suitGaveUp = 0;     // it would not stay in: left out, the frame stays blocked
+        std::uint32_t suitMissing = 0;    // their frame we have no copy of (logged once)
+        int   suitStage = 0;              // 0 out, 1 climbing in, 2 put in at once, 3 in, 4 getting out
+        int   suitWait = 0;               // ticks before the next look
+        int   suitTries = 0;              // tries to get it in for this frame
+        int   suitLook = 0;               // ticks since the last "still in?" look
+        int   suitRefits = 0;             // times its own AI took it out and it was put back
     };
 
     void spawn(NetId id, const RemoteView& view);
@@ -194,6 +207,7 @@ private:
     void animate(RE::Actor* actor, Puppet& p, const ActorState& s);
     void trackDamage(RE::Actor* actor, Puppet& p, NetId id);
     bool seat(RE::Actor* actor, Puppet& p, const ActorState& s);
+    bool suit(RE::Actor* actor, Puppet& p, const ActorState& s);
     void keepPeace(RE::Actor* actor, Puppet& p, NetId id);
     void applyGait(RE::Actor* actor, Puppet& p, NetId id, int gait);
     void setSprint(RE::Actor* actor, Puppet& p, NetId id, bool on, const char* why);
@@ -284,6 +298,12 @@ bool scriptMoveNear(RE::TESObjectREFR* ref, RE::TESObjectREFR* target, float dx,
 bool scriptBlockActivation(RE::TESObjectREFR* ref, bool blocked, bool hideText);
 // Actor.SnapIntoInteraction(furniture): the actor is put into the furniture at once.
 bool scriptSnapInto(RE::Actor* actor, RE::TESObjectREFR* furniture);
+// Actor.SwitchToPowerArmor(frame): the actor is put into that power armor frame at once;
+// with no frame (null) it gets out, and the frame stands where it got out.
+bool scriptSwitchToPowerArmor(RE::Actor* actor, RE::TESObjectREFR* frame);
+// ObjectReference.Activate(by, abDefaultProcessingOnly = true): `by` uses `ref` the game's
+// own way (an actor and a power armor frame: it climbs in). A block on `ref` doesn't stop it.
+bool scriptActivateBy(RE::TESObjectREFR* ref, RE::TESObjectREFR* by);
 
 // More of the game's own script calls, for the modules that run the host's NPCs. Game
 // thread. Each returns whether the call could be sent, not whether it did anything.
