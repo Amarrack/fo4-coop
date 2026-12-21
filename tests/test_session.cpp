@@ -1695,5 +1695,11 @@ TEST_CASE("radio: a line the host's radio starts reaches every guest, not later 
     const auto back = decode(encode(RadioLine{0x0001FA59u, 0x0001FA4Fu, 0x00123456u, 7}));
     REQUIRE(back.has_value());
     CHECK((std::get<RadioLine>(*back) == RadioLine{0x0001FA59u, 0x0001FA4Fu, 0x00123456u, 7}));
+    // A line the host hears, 312 ms after it started.
+    const RadioLine heard{0x00087768u, 0x00087749u, 0x00144A5Fu, 0, 312};
+    const auto back2 = decode(encode(heard));
+    REQUIRE(back2.has_value());
+    CHECK(std::get<RadioLine>(*back2) == heard);
+    CHECK(std::get<RadioLine>(*back2).liveMs == 312);
     CHECK(isReliable(RadioLine{}));
 }

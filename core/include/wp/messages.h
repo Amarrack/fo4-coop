@@ -11,7 +11,7 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 24;  // 24: RadioLine (radio stations play the host's line, in step)
+inline constexpr std::uint16_t kProtocolVersion = 25;  // 25: RadioLine.liveMs (only heard stations are put in step)
                                                        // 23: ContainerContents/ContainerChange may name a body by the host's id (FF ids too)
                                                        // 22: QuestProgress (quest stages, objectives and completions shared)
                                                        // 21: skin tone, body tint and face tint layers in Appearance
@@ -525,6 +525,11 @@ struct RadioLine {
     std::uint32_t topic = 0;
     std::uint32_t info = 0;
     std::uint16_t phase = 0;
+    // 0: the line starts now, on a station the host hears (a guest's game plays the same line
+    // when its own action starts). Otherwise: the host hears this line, which started this many
+    // ms ago (most stations play to nobody: their lines start and end in one frame, and are not
+    // sent); a guest who hears the same station puts it in step with this line.
+    std::uint16_t liveMs = 0;
     bool          operator==(const RadioLine&) const = default;
 };
 
