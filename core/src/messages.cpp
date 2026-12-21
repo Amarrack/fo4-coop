@@ -271,6 +271,7 @@ struct Encoder {
         w.writeU8(m.revived ? 1 : 0);
     }
     void operator()(const RespawnRequest&) { w.writeU8(static_cast<std::uint8_t>(MsgType::RespawnRequest)); }
+    void operator()(const CatchUp&) { w.writeU8(static_cast<std::uint8_t>(MsgType::CatchUp)); }
     void operator()(const PartyRespawn& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::PartyRespawn));
         w.writeU8(m.player);
@@ -297,12 +298,16 @@ struct Encoder {
         for (std::size_t i = 0; i < n; ++i) {
             w.writeU32(m.items[i].item);
             w.writeU32(static_cast<std::uint32_t>(m.items[i].count));
+            const auto mods = (std::min)(m.items[i].mods.size(), kMaxModsPerItem);
+            w.writeU8(static_cast<std::uint8_t>(mods));
+            for (std::size_t j = 0; j < mods; ++j) w.writeU32(m.items[i].mods[j]);
         }
     }
     void operator()(const Collected& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::Collected));
         w.writeU8(m.player);
         w.writeU32(m.item);
+        w.writeU32(m.ref);
     }
     void operator()(const RadioLine& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::RadioLine));
@@ -311,6 +316,25 @@ struct Encoder {
         w.writeU32(m.info);
         w.writeU16(m.phase);
         w.writeU16(m.liveMs);
+    }
+    void operator()(const KillXp& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::KillXp));
+        w.writeU8(m.player);
+        w.writeU32(m.actor);
+        w.writeU16(m.xp);
+    }
+    void operator()(const NpcGear& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::NpcGear));
+        w.writeU32(m.npc);
+        const auto n = std::min(m.items.size(), kMaxEquipped);
+        w.writeU8(static_cast<std::uint8_t>(n));
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto& it = m.items[i];
+            w.writeU32(it.form);
+            const auto k = std::min(it.mods.size(), kMaxModsPerItem);
+            w.writeU8(static_cast<std::uint8_t>(k));
+            for (std::size_t j = 0; j < k; ++j) w.writeU32(it.mods[j]);
+        }
     }
     void operator()(const QuestProgress& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::QuestProgress));
@@ -640,6 +664,10 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             out = RespawnRequest{};
             break;
         }
+        case MsgType::CatchUp: {
+            out = CatchUp{};
+            break;
+        }
         case MsgType::PartyRespawn: {
             PartyRespawn m;
             m.player = r.readU8();
@@ -673,6 +701,9 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
                 ContainerItem it;
                 it.item = r.readU32();
                 it.count = static_cast<std::int32_t>(r.readU32());
+                const auto mods = r.readU8();
+                if (mods > kMaxModsPerItem) return std::nullopt;
+                for (std::uint8_t j = 0; j < mods && !r.overflowed(); ++j) it.mods.push_back(r.readU32());
                 m.items.push_back(it);
             }
             out = std::move(m);
@@ -682,6 +713,7 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             Collected m;
             m.player = r.readU8();
             m.item = r.readU32();
+            m.ref = r.readU32();
             out = m;
             break;
         }
@@ -693,6 +725,30 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.phase = r.readU16();
             m.liveMs = r.readU16();
             out = m;
+            break;
+        }
+        case MsgType::KillXp: {
+            KillXp m;
+            m.player = r.readU8();
+            m.actor = r.readU32();
+            m.xp = r.readU16();
+            out = m;
+            break;
+        }
+        case MsgType::NpcGear: {
+            NpcGear m;
+            m.npc = r.readU32();
+            const auto n = r.readU8();
+            if (n > kMaxEquipped) return std::nullopt;
+            for (int i = 0; i < n && !r.overflowed(); ++i) {
+                EquippedItem it;
+                it.form = r.readU32();
+                const auto k = r.readU8();
+                if (k > kMaxModsPerItem) return std::nullopt;
+                for (int j = 0; j < k && !r.overflowed(); ++j) it.mods.push_back(r.readU32());
+                m.items.push_back(std::move(it));
+            }
+            out = std::move(m);
             break;
         }
         case MsgType::QuestProgress: {

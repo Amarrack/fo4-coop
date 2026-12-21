@@ -88,6 +88,11 @@ struct SessionCallbacks {
     // Guest: a radio line started in the host's game; ours plays the same, in step (see
     // RadioLine).
     std::function<void(const RadioLine&)>                onRadio;
+    // Another player's game paid kill XP for an actor: ours pays the same unless it already
+    // did (see KillXp).
+    std::function<void(const KillXp&)>                   onKillXp;
+    // Guest: what one of the host's actors wears and holds (NpcGear).
+    std::function<void(const NpcGear&)>                  onNpcGear;
     // Host: a guest's character walked into a trigger box of the world; the host's game
     // is to run it. Guest: the host's game ran a trigger box; ours runs it too (see
     // TriggerEnter in messages.h).
@@ -113,6 +118,10 @@ struct SessionCallbacks {
     std::function<void(const PlayerArea&)>               onArea;
     // Guest: the host sends one player or everyone to a place.
     std::function<void(const PartyRespawn&)>             onRespawn;
+    // Host: a guest's loading screen ended and it asked how the world stands (CatchUp). The
+    // session has told it again what it keeps (doors, broken things, items taken from the
+    // world...); the host's game is to tell every container around the players again.
+    std::function<void(PlayerId)>                        onCatchUp;
     std::function<void(const Reject&)>                   onRejected;   // guest only
     // Host: someone asked to join and was turned away (`name` is what they call themselves).
     std::function<void(const std::string& name, const Reject&)> onRefused;
@@ -198,9 +207,11 @@ public:
     void sendDestruction(std::uint32_t ref, std::uint8_t stage);
     void sendContents(ContainerContents contents);
     // Our own character collected a magazine or a bobblehead (`before`: our save had it
-    // before the session). Every guest gets it, and every guest who joins later. False
-    // when the party already has it.
-    bool sendCollected(std::uint32_t item, bool before = false);
+    // before the session; `ref`: the world's copy it was picked up from, which every
+    // other game switches off). Every guest gets it, and every guest who joins later.
+    // False when it is no news: the party has the record already and no new world copy
+    // of it was picked up.
+    bool sendCollected(std::uint32_t item, bool before = false, std::uint32_t ref = 0);
     const std::vector<Collected>& collected() const { return collected_; }
     // A quest moved on in our own game. Every guest's game does the same, and every guest
     // who joins later. False when it is no news (the same change was passed on a moment ago).
@@ -208,6 +219,10 @@ public:
     const std::vector<QuestProgress>& quests() const { return quests_; }
     // A radio line started in our own game: every guest's game plays the same one.
     void sendRadio(const RadioLine& line);
+    // Our own game paid `xp` kill XP for actor `actor` (our id of it): every guest hears.
+    void sendKillXp(std::uint32_t actor, std::uint16_t xp);
+    // What one of our actors wears and holds, to every guest.
+    void sendNpcGear(const NpcGear& gear);
     // Our own character opened (`open`) or closed a door, a fridge, a box lid...
     void sendOpenState(std::uint32_t ref, bool open);
     // Shots our own actors fired and where they landed. Each shot gets its number written
@@ -316,6 +331,9 @@ private:
     // Magazines and bobbleheads the party collected, in order, and their records.
     std::vector<Collected>            collected_;
     std::unordered_set<std::uint32_t> collectedIds_;
+    std::unordered_set<std::uint32_t> collectedRefs_;   // world copies of collectibles picked up
+    // Is this pick-up news for the party (a new record, or a new world copy of one)? Keeps it.
+    bool noteCollected(const Collected& got);
     // Quest progress this session, in order (told to whoever joins later), and when each
     // change was last passed on: the same one again within kQuestRepeatTicks is an echo.
     std::vector<QuestProgress>        quests_;
@@ -328,6 +346,15 @@ private:
     std::unordered_map<std::uint32_t, std::uint8_t> destruction_;
     // False when the stage is no news (we already had it or a higher one).
     bool noteDestruction(const Destruction& d);
+    // Items of the world itself (ids from the game's files) a player took this session, and
+    // who: told to whoever joins later and to a guest past a loading screen. One that is
+    // reported lying in the world again (dropped) is taken off the list.
+    std::unordered_map<std::uint32_t, PlayerId> worldGone_;
+    void noteObjects(const std::vector<ObjectState>& objects);
+    void noteGone(const ObjectGone& g);
+    // How the world stands now, for a guest past a loading screen (CatchUp): only what is
+    // kept as it is now (not the container sums, which are changes, nor what is told once).
+    void sendCatchUp(Peer& peer);
     std::unordered_set<PlayerId> down_;   // players whose character is down
     bool              wipeAsked_ = false; // onWipe was called and not answered yet
     std::uint16_t     respawns_ = 0;
@@ -372,10 +399,14 @@ public:
     // Something breakable near our own character reached destruction stage `stage`.
     void sendDestruction(std::uint32_t ref, std::uint8_t stage);
     void sendContents(ContainerContents contents);
-    // Our own character collected a magazine or a bobblehead: the host passes it on.
-    void sendCollected(std::uint32_t item);
+    // Our own character collected a magazine or a bobblehead (`ref`: the world's copy it
+    // was picked up from, 0 = none): the host passes it on.
+    void sendCollected(std::uint32_t item, std::uint32_t ref = 0);
     // A quest moved on in our own game: the host passes it on.
     void sendQuest(std::uint32_t quest, QuestChange what, std::uint16_t value);
+    // Our own game paid `xp` kill XP for actor `actor` (the host's id of it): the host and
+    // every other guest hear.
+    void sendKillXp(std::uint32_t actor, std::uint16_t xp);
     // Our own character opened (`open`) or closed a door, a fridge, a box lid...
     void sendOpenState(std::uint32_t ref, bool open);
     // Shots our own actors fired and where they landed. Each shot gets its number written
@@ -390,6 +421,9 @@ public:
     void giveUp();
     // The area of the world our own character is in (see PlayerArea).
     void setArea(std::uint32_t area);
+    // Our own loading screen ended: the host tells us again how the world stands (CatchUp).
+    // False before the session starts.
+    bool catchUp();
     std::uint16_t requestInteract(InteractRequest req);
     void sendHit(const HitEvent& hit);
     void sendChat(const std::string& text);

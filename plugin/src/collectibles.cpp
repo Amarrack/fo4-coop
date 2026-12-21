@@ -11,6 +11,7 @@
 
 #include "crash_log.h"
 #include "intro_skip.h"
+#include "puppets.h"
 #include "rtti_peek.h"
 
 namespace wp::plugin::collectibles {
@@ -38,6 +39,22 @@ struct Pending {
     std::string          what;
 };
 std::vector<Pending> g_pending;
+// A world copy of a record the party already had that our character picked up anyway:
+// taken back out (any thread fills it, the game thread empties it; under g_mtx).
+struct Extra {
+    std::uint32_t item = 0, ref = 0;
+    float         statBefore = -1.f;   // its SPECIAL stat when the pick-up was seen, -1 = none
+};
+std::vector<Extra>   g_extra;
+// What a SPECIAL stat was right before our character picked up such an extra copy (game thread).
+struct StatWatch {
+    std::uint32_t       item = 0;
+    RE::ActorValueInfo* value = nullptr;
+    float               before = 0.f;
+    clock::time_point   lookAt{};
+};
+std::vector<StatWatch> g_statWatch;
+std::uint64_t          g_extraTaken = 0, g_switchedOff = 0;
 int                  g_perkCheck = -1;     // -1: not looked yet; 1: GetPerkRank tells; 0: it can't be trusted
 bool                 g_perkCalls = false;  // the Address Library knows AddPerk and GetPerkRank
 std::uint64_t        g_got = 0, g_given = 0, g_had = 0, g_took = 0, g_helped = 0, g_unknown = 0;
@@ -170,14 +187,36 @@ public:
         auto* form = RE::TESForm::GetFormByID(e.baseObjectFormID);
         if (!isCollectible(form)) return RE::BSEventNotifyControl::kContinue;
         ++g_seen;
+        // Picked up from the world (not out of a container, not given by additem): the
+        // reference of the copy that lay there. Ids from FF000000 on are made while playing
+        // and mean nothing in another game.
+        const std::uint32_t ref = !e.oldContainerFormID && e.referenceFormID && e.referenceFormID < 0xFF000000u
+                                      ? e.referenceFormID
+                                      : 0u;
         std::scoped_lock lock(g_mtx);
         // Known already: given to us by the party (that additem lands here too), or reported.
-        if (!g_known.insert(e.baseObjectFormID).second) return RE::BSEventNotifyControl::kContinue;
-        if (g_out.size() < 512) g_out.push_back({e.baseObjectFormID, false});
+        if (!g_known.insert(e.baseObjectFormID).second) {
+            if (ref && g_out.size() < 512) {
+                // A second world copy of a record the party has: the others switch that copy
+                // off too, and ours goes back out of our inventory.
+                g_out.push_back({e.baseObjectFormID, false, ref});
+                float stat = -1.f;
+                auto* player = RE::PlayerCharacter::GetSingleton();
+                if (auto* value = specialOf(e.baseObjectFormID); value && player) stat = player->GetBaseActorValue(*value);
+                if (g_extra.size() < 64) g_extra.push_back({e.baseObjectFormID, ref, stat});
+                LOG_I(Sync, "collectibles: our character picked up world copy {:08X} of {}, which the party already has; "
+                            "taking the extra one back out",
+                      ref, nameOf(e.baseObjectFormID));
+            }
+            return RE::BSEventNotifyControl::kContinue;
+        }
+        if (g_out.size() < 512) g_out.push_back({e.baseObjectFormID, false, ref});
         if (g_logs < 300) {
             ++g_logs;
             LOG_I(Sync, "collectibles: our character got {} ({}); the whole party gets it", nameOf(e.baseObjectFormID),
-                  e.oldContainerFormID ? std::format("out of {:08X}", e.oldContainerFormID) : std::string("picked up"));
+                  e.oldContainerFormID ? std::format("out of {:08X}", e.oldContainerFormID)
+                  : ref                ? std::format("picked up, world copy {:08X}", ref)
+                                       : std::string("picked up"));
         }
         return RE::BSEventNotifyControl::kContinue;
     }
@@ -230,6 +269,51 @@ void look(const Pending& p) {
     }
     ++g_unknown;
     LOG_I(Sync, "collectibles: {} was added; what it gives can't be read here, so nothing more is done", p.what);
+}
+
+// The world's copy another player picked up: switched off in our world, so it can't be
+// picked up a second time. Not deleted: it is theirs now.
+void switchOff(std::uint32_t refId, const std::string& from) {
+    if (!refId || refId >= 0xFF000000u) return;
+    auto* form = RE::TESForm::GetFormByID(refId);
+    auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
+    if (!ref) {
+        LOG_D(Sync, "collectibles: {} picked up world copy {:08X}, which our game doesn't have loaded or know", from, refId);
+        return;
+    }
+    if (ref->IsDeleted() || ref->IsDisabled()) {
+        LOG_D(Sync, "collectibles: world copy {:08X} that {} picked up is gone here already", refId, from);
+        return;
+    }
+    auto* base = ref->GetObjectReference();
+    if (!isCollectible(base)) {
+        LOG_W(Sync, "collectibles: {} picked up world copy {:08X}, but ours is {} here, not a collectible; left alone",
+              from, refId, base ? nameOf(base->GetFormID()) : std::string("nothing"));
+        return;
+    }
+    const bool sent = scriptEnable(ref, false);
+    ++g_switchedOff;
+    LOG_I(Sync, "collectibles: {} picked up world copy {:08X} ({}); ours is switched off{}", from, refId,
+          nameOf(base->GetFormID()), sent ? "" : " (the script call was refused)");
+}
+
+// Our character picked up a world copy of a record the party already had: back out with it.
+void takeBackExtra(const Extra& x) {
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    if (!player) return;
+    if (auto* value = specialOf(x.item); value && g_fallback && x.statBefore >= 0.f) {
+        // The pick-up may raise the stat a second time (the guest's Perception went up
+        // twice on Dec 21): a few seconds on, it is put back to what it was right then.
+        g_statWatch.push_back({x.item, value, x.statBefore, clock::now() + std::chrono::seconds(4)});
+    }
+    if (countHeld(player, x.item) > 1) {
+        intro_skip::runConsole(std::format("player.removeitem {} 1", consoleId(x.item)));
+        ++g_extraTaken;
+        LOG_I(Sync, "collectibles: took the extra {} (world copy {:08X}) back out of our inventory", nameOf(x.item), x.ref);
+    } else {
+        LOG_I(Sync, "collectibles: picked up world copy {:08X} of {}, but we hold only that one; kept", x.ref,
+              nameOf(x.item));
+    }
 }
 
 }  // namespace
@@ -311,6 +395,7 @@ void apply(const Collected& c, const std::string& who) {
     auto* player = RE::PlayerCharacter::GetSingleton();
     auto* form = RE::TESForm::GetFormByID(c.item);
     const std::string from = who.empty() ? std::string("the party (from before)") : who;
+    switchOff(c.ref, from);
     if (!player || !isCollectible(form)) {
         LOG_W(Sync, "collectibles: {} has {}, which our game doesn't know as a magazine or bobblehead; skipped", from,
               nameOf(c.item));
@@ -349,6 +434,30 @@ void apply(const Collected& c, const std::string& who) {
 void onFrame() {
     if (!g_on) return;
     const auto now = clock::now();
+    std::vector<Extra> extras;
+    {
+        std::scoped_lock lock(g_mtx);
+        extras.swap(g_extra);
+    }
+    for (const auto& x : extras) takeBackExtra(x);
+    for (auto it = g_statWatch.begin(); it != g_statWatch.end();) {
+        if (now < it->lookAt) {
+            ++it;
+            continue;
+        }
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        if (player) {
+            const float stat = player->GetBaseActorValue(*it->value);
+            if (stat > it->before + 0.5f) {
+                player->SetBaseActorValue(*it->value, it->before);
+                LOG_I(Sync, "collectibles: the extra {} raised the stat to {:.0f}; put back to {:.0f}", nameOf(it->item),
+                      stat, it->before);
+            } else {
+                LOG_I(Sync, "collectibles: the extra {} left the stat at {:.0f}", nameOf(it->item), stat);
+            }
+        }
+        it = g_statWatch.erase(it);
+    }
     for (auto it = g_pending.begin(); it != g_pending.end();) {
         if (now < it->lookAt) {
             ++it;
@@ -370,15 +479,19 @@ void onFrame() {
         LOG_D(Sync, "collectibles: so far {} of ours seen and {} reported; {} heard from the party, {} given here ({} took by "
                     "themselves, {} helped directly, {} can't be checked), {} we had already",
               g_seen.load(), g_sent.load(), g_got, g_given, g_took, g_helped, g_unknown, g_had);
+        LOG_D(Sync, "collectibles: world copies others picked up switched off here: {}; extra copies of ours taken back: {}",
+              g_switchedOff, g_extraTaken);
     }
 }
 
 void clear() {  // game thread (posted by the session when it ends)
     g_active = false;
     g_pending.clear();
+    g_statWatch.clear();
     g_hudHeld = 0;
     std::scoped_lock lock(g_mtx);
     g_out.clear();
+    g_extra.clear();
     g_known.clear();
 }
 

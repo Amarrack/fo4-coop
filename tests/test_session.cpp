@@ -1254,6 +1254,67 @@ TEST_CASE("collected: a magazine or bobblehead anyone finds reaches every player
     CHECK(isReliable(Collected{}));
 }
 
+TEST_CASE("collected: the world's copy someone picked up is named, so no one picks the same bobblehead up twice") {
+    std::vector<Collected> hostGot, aGot, bGot, cGot;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb, cCb;
+    hostCb.onCollected = [&](const Collected& g) { hostGot.push_back(g); };
+    aCb.onCollected = [&](const Collected& g) { aGot.push_back(g); };
+    bCb.onCollected = [&](const Collected& g) { bGot.push_back(g); };
+    cCb.onCollected = [&](const Collected& g) { cGot.push_back(g); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb), c(*cNet, cfg("C", 7), cCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+    const std::uint32_t perception = 0x00178B5Du, museumCopy = 0x00180A2Fu, otherCopy = 0x00012345u;
+    // The host picks up the Perception bobblehead in the museum: the guests hear which copy.
+    CHECK(host.sendCollected(perception, false, museumCopy));
+    pump();
+    REQUIRE(aGot.size() == 1);
+    CHECK((aGot[0] == Collected{kHostPlayer, perception, museumCopy}));
+    REQUIRE(bGot.size() == 1);
+    // The same copy again is no news.
+    CHECK_FALSE(host.sendCollected(perception, false, museumCopy));
+    // A guest still got hold of another world copy of a record the party has: that copy is
+    // still switched off for everyone else (the record itself is not given twice by the games).
+    a.sendCollected(perception, otherCopy);
+    pump();
+    REQUIRE(hostGot.size() == 1);
+    CHECK((hostGot[0] == Collected{a.playerId(), perception, otherCopy}));
+    REQUIRE(bGot.size() == 2);
+    CHECK((bGot[1] == Collected{a.playerId(), perception, otherCopy}));
+    CHECK(aGot.size() == 1);
+    // Without a world copy, a record the party has is not passed on.
+    b.sendCollected(perception);
+    pump();
+    CHECK(hostGot.size() == 1);
+    CHECK(aGot.size() == 1);
+    // Who joins later hears both copies.
+    c.join("host");
+    pump();
+    REQUIRE(cGot.size() == 2);
+    CHECK(cGot[0].ref == museumCopy);
+    CHECK(cGot[1].ref == otherCopy);
+
+    const auto back = decode(encode(Collected{3, perception, museumCopy}));
+    REQUIRE(back.has_value());
+    CHECK((std::get<Collected>(*back) == Collected{3, perception, museumCopy}));
+}
+
 TEST_CASE("quests: a quest change in any player's game reaches every player once, also who joins later") {
     std::vector<QuestProgress> hostGot, aGot, bGot, cGot;
     auto hub = makeLoopbackHub();
@@ -1407,6 +1468,17 @@ TEST_CASE("containers: what one player takes or puts in reaches everyone else, a
     REQUIRE(wire.has_value());
     CHECK((std::get<ContainerContents>(*wire) == holds));
     CHECK(isReliable(holds));
+    // A weapon with its own parts goes with them; the same record without is another entry.
+    ContainerContents built{box, {{0x00024F55u, 1, {0x0001A0Bu, 0x0002B1Cu}}, {0x00024F55u, 1}}};
+    const auto builtWire = decode(encode(built));
+    REQUIRE(builtWire.has_value());
+    CHECK((std::get<ContainerContents>(*builtWire) == built));
+    // What one of the host's actors wears and holds goes to the guests whole, parts too.
+    const NpcGear gear{7, {{0x00024F55u, {0x0001A0Bu, 0x0002B1Cu}}, {0x0001EED7u, {}}}};
+    const auto gearWire = decode(encode(gear));
+    REQUIRE(gearWire.has_value());
+    CHECK((std::get<NpcGear>(*gearWire) == gear));
+    CHECK(isReliable(gear));
     ContainerContents big{box, {}};
     for (std::uint32_t i = 0; i < kMaxContainerItems + 50; ++i) big.items.push_back({0x1000u + i, static_cast<std::int32_t>(i)});
     const auto cut = decode(encode(big));
@@ -1702,4 +1774,141 @@ TEST_CASE("radio: a line the host's radio starts reaches every guest, not later 
     CHECK(std::get<RadioLine>(*back2) == heard);
     CHECK(std::get<RadioLine>(*back2).liveMs == 312);
     CHECK(isReliable(RadioLine{}));
+}
+
+TEST_CASE("kill XP: what one player's game paid for a kill reaches every other player") {
+    std::vector<KillXp> hostHeard, aHeard, bHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb;
+    hostCb.onKillXp = [&](const KillXp& k) { hostHeard.push_back(k); };
+    aCb.onKillXp = [&](const KillXp& k) { aHeard.push_back(k); };
+    bCb.onKillXp = [&](const KillXp& k) { bHeard.push_back(k); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    // The host killed a raider: both guests hear it, the host doesn't hear itself.
+    host.sendKillXp(0x0001FA04u, 10);
+    host.sendKillXp(0, 10);           // nothing: no actor
+    host.sendKillXp(0x0001FA04u, 0);  // nothing: no XP
+    pump();
+    REQUIRE(aHeard.size() == 1);
+    CHECK(aHeard[0] == KillXp{kHostPlayer, 0x0001FA04u, 10});
+    REQUIRE(bHeard.size() == 1);
+    CHECK(hostHeard.empty());
+
+    // Guest A killed a deathclaw: the host and guest B hear it, named as A's; A doesn't.
+    a.sendKillXp(0x0001F15Bu, 72);
+    pump();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK(hostHeard[0].actor == 0x0001F15Bu);
+    CHECK(hostHeard[0].xp == 72);
+    CHECK(hostHeard[0].player != kHostPlayer);
+    REQUIRE(bHeard.size() == 2);
+    CHECK(bHeard[1] == hostHeard[0]);
+    CHECK(aHeard.size() == 1);
+
+    const auto back = decode(encode(KillXp{2, 0xFF001370u, 33}));
+    REQUIRE(back.has_value());
+    CHECK((std::get<KillXp>(*back) == KillXp{2, 0xFF001370u, 33}));
+    CHECK(isReliable(KillXp{}));
+}
+
+
+TEST_CASE("catch up: a guest past a loading screen hears again how the world stands") {
+    struct Got {
+        std::vector<OpenState>   doors;
+        std::vector<Destruction> broken;
+        std::vector<ObjectGone>  gone;
+        std::vector<PlayerArea>  areas;
+    };
+    Got aGot, bGot, cGot;
+    std::vector<PlayerId> hostCatchUps;
+    const auto wire = [](Got& g) {
+        SessionCallbacks cb;
+        cb.onOpenState = [&g](const OpenState& o) { g.doors.push_back(o); };
+        cb.onDestruction = [&g](const Destruction& d) { g.broken.push_back(d); };
+        cb.onObjectGone = [&g](const ObjectGone& o) { g.gone.push_back(o); };
+        cb.onArea = [&g](const PlayerArea& p) { g.areas.push_back(p); };
+        return cb;
+    };
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb;
+    hostCb.onCatchUp = [&](PlayerId p) { hostCatchUps.push_back(p); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), wire(aGot)), b(*bNet, cfg("B", 7), wire(bGot)), c(*cNet, cfg("C", 7), wire(cGot));
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    CHECK_FALSE(a.catchUp());  // not in a session yet
+    a.join("host");
+    b.join("host");
+    pump();
+
+    const std::uint32_t door = 0x0001D00Du, car = 0x0003C4D5u, caps = 0x000A1234u, junk = 0x000B5678u, mine = 0x000C0001u;
+    host.sendOpenState(door, true);
+    host.sendDestruction(car, 4);
+    host.sendObjectGone(caps);            // the host took a pile of caps from the world
+    b.sendObjectGone(junk);               // guest B took something of the world
+    a.sendObjectGone(mine);               // guest A took something itself
+    host.sendObjectGone(0xFF001234u);     // an item made while playing: not kept
+    host.setArea(0x00017DF7u);
+    pump();
+    // B then drops the junk again: it lies in the world, no longer gone.
+    ObjectState dropped;
+    dropped.ref = junk;
+    dropped.base = 0x00059B02u;
+    b.sendObjects({dropped}, true);
+    pump();
+
+    aGot = {};
+    a.catchUp();
+    pump();
+    REQUIRE(hostCatchUps.size() == 1);
+    CHECK(hostCatchUps[0] == a.playerId());
+    REQUIRE(aGot.doors.size() == 1);
+    CHECK((aGot.doors[0] == OpenState{kNoPlayer, door, true}));
+    REQUIRE(aGot.broken.size() == 1);
+    CHECK((aGot.broken[0] == Destruction{kNoPlayer, car, 4}));
+    // Only the caps: the junk lies in the world again, A's own take its own game knows.
+    REQUIRE(aGot.gone.size() == 1);
+    CHECK(aGot.gone[0].ref == caps);
+    CHECK(aGot.gone[0].owner == kHostPlayer);
+    CHECK(std::any_of(aGot.areas.begin(), aGot.areas.end(), [](const PlayerArea& p) { return p == PlayerArea{kHostPlayer, 0x00017DF7u}; }));
+
+    // Who joins later hears of the items taken from the world too (A's included).
+    c.join("host");
+    pump();
+    CHECK(std::any_of(cGot.gone.begin(), cGot.gone.end(), [&](const ObjectGone& g) { return g.ref == caps; }));
+    CHECK(std::any_of(cGot.gone.begin(), cGot.gone.end(), [&](const ObjectGone& g) { return g.ref == mine && g.owner == a.playerId(); }));
+    CHECK_FALSE(std::any_of(cGot.gone.begin(), cGot.gone.end(), [&](const ObjectGone& g) { return g.ref == junk; }));
+
+    const auto back = decode(encode(CatchUp{}));
+    REQUIRE(back.has_value());
+    CHECK(std::holds_alternative<CatchUp>(*back));
+    CHECK(isReliable(CatchUp{}));
 }

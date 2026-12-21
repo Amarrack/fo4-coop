@@ -20,6 +20,7 @@ std::atomic<bool> g_loading{false};
 std::atomic<long long> g_startedMs{0};          // steady clock, ms
 std::atomic<unsigned long long> g_startFrame{0};
 std::atomic<int>  g_count{0};
+std::atomic<int>  g_done{0};
 
 long long nowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(clock::now().time_since_epoch()).count();
@@ -47,6 +48,7 @@ public:
         } else if (!e.opening && g_loading.exchange(false)) {
             const double s = static_cast<double>(nowMs() - g_startedMs.load()) / 1000.0;
             LOG_I(Core, "loading: loading screen {} done after {:.1f} s; {}", g_count.load(), s, where());
+            ++g_done;
         }
         return RE::BSEventNotifyControl::kContinue;
     }
@@ -85,6 +87,8 @@ void watch(std::stop_token stop) {
 void configure(const Settings& s) { g_stuckSeconds = s.loadStuckSeconds; }
 
 bool loading() { return g_loading; }
+
+int loadsDone() { return g_done; }
 
 void install() {
     static bool done = false;

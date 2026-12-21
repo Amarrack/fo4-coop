@@ -58,9 +58,9 @@ Report sample(PlayerId we);
 // What another player's game moved.
 void apply(const std::vector<ObjectState>& objects, bool rest, PlayerId we);
 void gone(const ObjectGone& g, PlayerId we);
-// Someone joined: what the others were told once (where the loose objects around the host
-// lie, the items we dropped) is told again.
-void playerJoined();
+// Someone joined (or a guest is past a loading screen): what the others were told once
+// (where the loose objects around the host lie, the items we dropped) is told again.
+void playerJoined(const char* why = "a player joined");
 // A body (our reference id) that someone carries, or carried in the last seconds: npcs.h
 // leaves it to them. Game thread.
 bool bodyInUse(std::uint32_t ours);

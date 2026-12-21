@@ -144,6 +144,7 @@ struct Settings {
     bool                     npcDeaths = true;       // guest: an actor dead on the host dies here too
     bool                     npcDamage = true;       // guest: its own hits are sent to the host and applied there
     bool                     xpShare = true;         // kill XP goes to every player, whoever in the party made the kill
+    bool                     npcGear = true;         // guests' copies of the host's actors wear and hold what the host's do
     bool                     npcSpawned = true;      // actors the host's game created while playing are sent, guests place copies
     bool                     npcSuppressLocal = true;  // guest: actors only its own game created are hidden for the session
     bool                     npcRestrain = false;    // guest: its copies are also restrained by script (Actor.SetRestrained)
@@ -152,6 +153,9 @@ struct Settings {
     std::vector<std::string> companionFactions = {"CurrentCompanionFaction", "HasBeenCompanionFaction"};  // editor IDs
     std::vector<std::uint32_t> companionRefs = {0x0001D162};  // always the host's companions (Dogmeat)
     bool                     npcGaitFix = true;      // npc_gait_fix: a host move event our copy refuses is retried after MoveStart
+    int                      npcDeadResend = 15;     // npc_dead_resend: host tells guests again every N s that a body near them is dead (0 = off)
+    bool                     npcNativeKill = true;   // npc_native_kill: guest uses the game's own kill when script kills fail
+    int                      npcSuppressAfter = 2;   // npc_suppress_after: s before an actor only the guest's game has is hidden
     bool                     shotProbe = true;       // log every projectile the game launches and every impact (shots.h)
     bool                     standinShotsHarmless = true;  // a stand-in's bullets do no damage here (its player's game reports the hits)
     bool                     standinSilent = true;   // stand-ins never speak: unaggressive, helping nobody, voice lines cut off
@@ -168,10 +172,13 @@ struct Settings {
     bool                     syncDoors = true;       // doors, fridges and lids a player opens or closes do the same on every PC
     bool                     syncDestruction = true; // barrels, cars... that burn or blow up in one game do so in every game
     bool                     radioSync = true;       // every PC's radio stations play the host's lines, in step (radio.h)
+    bool                     radioRestart = true;    // guest: a station out of step is started over (radio.h)
     bool                     forceDifficulty = true;   // a guest's game plays on the host's difficulty (Survival included) for the session
     bool                     restoreDifficulty = true; // ... and goes back to its own when the session ends
     bool                     syncFurniture = true;   // a stand-in goes into the crafting station, chair or bed its player uses
     bool                     furnitureLock = true;   // ... and nobody else can use that piece meanwhile
+    bool                     syncPowerArmor = true;  // a stand-in gets into and out of the same power armor frame as its player
+    bool                     powerArmorAnimated = true;  // ... with the game's enter animation first (else at once)
     bool                     npcCleanup = true;      // after a load: undo what a save kept from a session (copies, hidden actors)
     // Who enemies attack (host): see wp/threat.h. Percentages and seconds as in the INI.
     bool                     aggroRules = true;      // the host works out each enemy's target by the threat rules

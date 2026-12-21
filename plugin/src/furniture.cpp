@@ -26,7 +26,26 @@ constexpr const char* kLocksFile = "Data/F4SE/Plugins/WastelandParty-locks.txt";
 constexpr float kFindMeters = 4.f;      // a station built in a settlement: the same record this close counts
 constexpr float kLeftMeters = 4.f;      // our character this far from its furniture: it got up without telling
 
-std::atomic<bool> g_sync{true}, g_lock{true}, g_installed{false};
+std::atomic<bool> g_sync{true}, g_lock{true}, g_installed{false}, g_suits{true}, g_suitAnim{true};
+
+// Power armor. g_suitEnter: the frame our character just started getting into (from the
+// furniture event, any thread). g_suitNow: what ownSuit() last said (game thread).
+// The atomics answer suitTransfer() on whatever thread the container event comes.
+constexpr auto kSuitEnterWindow = std::chrono::seconds(8);    // getting in takes about 3 s
+constexpr auto kSuitRecentWindow = std::chrono::seconds(10);  // pieces go back into the frame on the way out
+struct SuitEnter {
+    Seat              seat;
+    clock::time_point at{};
+};
+SuitEnter g_suitEnter;  // under g_ownMtx
+Seat      g_suitNow;    // game thread
+std::uint64_t g_suitIns = 0, g_suitOuts = 0;
+std::atomic<std::uint32_t> g_suitEnterId{0}, g_suitNowId{0}, g_suitRecentId{0};
+std::atomic<std::int64_t>  g_suitEnterAt{0}, g_suitRecentAt{0};  // steady clock, ms
+
+std::int64_t nowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(clock::now().time_since_epoch()).count();
+}
 
 // Our own character's furniture, from the game's event (any thread) and checked on the game thread.
 std::mutex g_ownMtx;
@@ -52,16 +71,23 @@ std::string describe(const RE::TESObjectREFR* ref) {
                        base ? base->GetFormID() : 0u);
 }
 
-// Power armor is furniture to the game, but getting into a suit is its own work; seats on
-// an actor (the Vertibird) are left alone too.
+bool isFrame(const RE::TESObjectREFR* ref) {
+    if (!ref || const_cast<RE::TESObjectREFR*>(ref)->As<RE::Actor>()) return false;
+    auto* base = const_cast<RE::TESObjectREFR*>(ref)->GetObjectReference();
+    auto* furn = base ? base->As<RE::TESFurniture>() : nullptr;
+    if (!furn) return false;
+    static const RE::BGSKeyword* powerArmor = RE::TESForm::GetFormByEditorID<RE::BGSKeyword>("FurnitureTypePowerArmor");
+    return powerArmor && static_cast<RE::BGSKeywordForm*>(furn)->HasKeyword(powerArmor);
+}
+
+// Power armor is furniture to the game, but a suit is worn, not sat in: it has its own
+// path (ownSuit). Seats on an actor (the Vertibird) are left alone too.
 bool counts(RE::TESObjectREFR* ref) {
     if (!ref || ref->As<RE::Actor>()) return false;
     auto* base = ref->GetObjectReference();
     auto* furn = base ? base->As<RE::TESFurniture>() : nullptr;
     if (!furn) return false;
-    static const RE::BGSKeyword* powerArmor = RE::TESForm::GetFormByEditorID<RE::BGSKeyword>("FurnitureTypePowerArmor");
-    if (powerArmor && static_cast<RE::BGSKeywordForm*>(furn)->HasKeyword(powerArmor)) return false;
-    return true;
+    return !isFrame(ref);
 }
 
 void writeLocks() {
@@ -96,6 +122,20 @@ public:
         std::scoped_lock lock(g_ownMtx);
         // kEnter is 0, so IsEnter() is true for every event: an exit is told by IsExit().
         if (!e.IsExit()) {
+            if (target && isFrame(target)) {
+                if (inPowerArmor(player)) {
+                    LOG_D(Sync, "power armor: furniture event for {} while we are in a suit; left alone", describe(target));
+                } else if (g_suits.load(std::memory_order_relaxed)) {
+                    g_suitEnter = {{target->GetFormID(), target->GetObjectReference()->GetFormID()}, clock::now()};
+                    g_suitEnterId.store(target->GetFormID(), std::memory_order_relaxed);
+                    g_suitEnterAt.store(nowMs(), std::memory_order_relaxed);
+                    LOG_I(Sync, "power armor: we are getting into {}", describe(target));
+                } else {
+                    ++g_skipped;
+                    LOG_D(Sync, "power armor: we are getting into {}: not shared (sync_power_armor 0)", describe(target));
+                }
+                return RE::BSEventNotifyControl::kContinue;
+            }
             if (!counts(target)) {
                 ++g_skipped;
                 LOG_D(Sync, "furniture: we went into {}: not shared (power armor, a seat on an actor, not furniture)",
@@ -106,6 +146,12 @@ public:
             g_own = {target->GetFormID(), target->GetObjectReference()->GetFormID()};
             LOG_I(Sync, "furniture: we went into {}", describe(target));
         } else {
+            if (target && isFrame(target)) {
+                // Getting out is read from the game's own "in power armor" test (ownSuit);
+                // the event is only logged, to see when it comes.
+                LOG_D(Sync, "power armor: the game says our character left the frame {} (furniture exit)", describe(target));
+                return RE::BSEventNotifyControl::kContinue;
+            }
             ++g_exits;
             if (g_own.ref) LOG_I(Sync, "furniture: we got up from {}", describe(target));
             g_own = {};
@@ -157,15 +203,114 @@ void block(std::uint32_t id, bool on) {
 void configure(const Settings& s) {
     g_sync = s.syncFurniture;
     g_lock = s.furnitureLock;
+    g_suits = s.syncPowerArmor;
+    g_suitAnim = s.powerArmorAnimated;
 }
 
 bool syncOn() { return g_sync.load(std::memory_order_relaxed); }
 bool lockOn() { return g_lock.load(std::memory_order_relaxed); }
+bool inPowerArmorKnown();
+
+bool powerArmorOn() { return g_suits.load(std::memory_order_relaxed) && inPowerArmorKnown(); }
+bool powerArmorAnimated() { return g_suitAnim.load(std::memory_order_relaxed); }
+
+bool isPowerArmor(const RE::TESObjectREFR* ref) { return isFrame(ref); }
+
+bool inPowerArmorKnown() {
+    static const bool known = [] {
+        const auto id = RE::ID::PowerArmor::ActorInPowerArmor;
+        const bool ok = crash_log::knowsId(id.id()) && rtti::inGameImage(id.address());
+        if (!ok) LOG_W(Sync, "power armor: the Address Library has no 'actor in power armor' test (id {}); suits are not shared",
+                       id.id());
+        return ok;
+    }();
+    return known;
+}
+
+bool inPowerArmor(const RE::Actor* actor) {
+    if (!actor || !inPowerArmorKnown()) return false;
+    return RE::PowerArmor::ActorInPowerArmor(*actor);
+}
+
+Seat ownSuit() {
+    if (!powerArmorOn()) return {};
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    if (!player || !player->parentCell) return {};
+    const auto now = clock::now();
+    const bool in = inPowerArmor(player);
+    SuitEnter enter;
+    {
+        std::scoped_lock lock(g_ownMtx);
+        enter = g_suitEnter;
+    }
+    Seat want;
+    static bool wasIn = false;  // game thread
+    auto forgetEnter = [&] {
+        std::scoped_lock lock(g_ownMtx);
+        if (g_suitEnter.seat.ref == enter.seat.ref) g_suitEnter = {};
+        g_suitEnterId.store(0, std::memory_order_relaxed);
+        enter = {};
+    };
+    if (in) {
+        wasIn = true;
+        // The frame we got into; a save loaded in a suit has no event, so the game's own
+        // note of the last suit used is the other way to know it.
+        if (enter.seat.ref) {
+            want = enter.seat;
+        } else if (auto frame = player->lastUsedPowerArmor.get(); frame && isFrame(frame.get())) {
+            want = {frame->GetFormID(), frame->GetObjectReference()->GetFormID()};
+        } else if (g_suitNow.ref) {
+            want = g_suitNow;
+        }
+    } else {
+        if (wasIn) {  // just got out
+            wasIn = false;
+            forgetEnter();
+        }
+        if (enter.seat.ref && now - enter.at < kSuitEnterWindow) want = enter.seat;  // climbing in
+        else if (enter.seat.ref) {
+            LOG_I(Sync, "power armor: we started into {:08X} but were never in it; counted as out", enter.seat.ref);
+            forgetEnter();
+        }
+    }
+    if (want.ref != g_suitNow.ref) {
+        if (g_suitNow.ref) {
+            ++g_suitOuts;
+            g_suitRecentId.store(g_suitNow.ref, std::memory_order_relaxed);
+            g_suitRecentAt.store(nowMs(), std::memory_order_relaxed);
+            LOG_I(Sync, "power armor: we are out of {:08X}", g_suitNow.ref);
+        }
+        if (want.ref) {
+            ++g_suitIns;
+            auto* form = RE::TESForm::GetFormByID(want.ref);
+            LOG_I(Sync, "power armor: we are {} {}", in ? "in" : "getting into",
+                  describe(form ? form->As<RE::TESObjectREFR>() : nullptr));
+        }
+        g_suitNow = want;
+        g_suitNowId.store(want.ref, std::memory_order_relaxed);
+    }
+    return g_suitNow;
+}
+
+std::uint32_t ownSuitId() { return g_suitNowId.load(std::memory_order_relaxed); }
+
+bool suitTransfer(std::uint32_t container) {
+    if (!container) return false;
+    if (container == g_suitNowId.load(std::memory_order_relaxed)) return true;
+    const auto now = nowMs();
+    if (container == g_suitEnterId.load(std::memory_order_relaxed) &&
+        now - g_suitEnterAt.load(std::memory_order_relaxed) <
+            std::chrono::duration_cast<std::chrono::milliseconds>(kSuitEnterWindow).count())
+        return true;
+    return container == g_suitRecentId.load(std::memory_order_relaxed) &&
+           now - g_suitRecentAt.load(std::memory_order_relaxed) <
+               std::chrono::duration_cast<std::chrono::milliseconds>(kSuitRecentWindow).count();
+}
 
 void install() {
     if (g_installed.exchange(true)) return;
-    if (!g_sync && !g_lock) {
-        LOG_I(Sync, "furniture: sync_furniture 0 and furniture_lock 0; furniture is not shared");
+    if (!g_sync && !g_lock && !g_suits) {
+        LOG_I(Sync, "furniture: sync_furniture 0, furniture_lock 0 and sync_power_armor 0; furniture is not shared");
         return;
     }
     const auto fid = RE::ID::TESFurnitureEvent::GetEventSource;
@@ -175,8 +320,10 @@ void install() {
     }
     const auto aid = RE::ID::TESActivateEvent::GetEventSource;
     const bool told = listen<RE::TESActivateEvent>(aid.id(), aid.address(), g_activateSink, "activate");
-    LOG_I(Sync, "furniture: watching our character go into and out of furniture (sync_furniture {}, furniture_lock {}{})",
-          g_sync.load(), g_lock.load(), told ? "" : "; trying blocked furniture won't say who is on it");
+    LOG_I(Sync, "furniture: watching our character go into and out of furniture (sync_furniture {}, furniture_lock {}, "
+                "sync_power_armor {}{}{})",
+          g_sync.load(), g_lock.load(), g_suits.load(), g_suits && !inPowerArmorKnown() ? " but NOT available" : "",
+          told ? "" : "; trying blocked furniture won't say who is on it");
 }
 
 void afterLoad() {
@@ -186,6 +333,8 @@ void afterLoad() {
     if (!g_stale.empty()) LOG_I(Sync, "furniture: {} blocks from an earlier session to lift", g_stale.size());
     std::scoped_lock lock(g_ownMtx);
     g_own = {};  // a loaded save starts standing; the event says when that isn't so
+    g_suitEnter = {};
+    g_suitEnterId.store(0, std::memory_order_relaxed);
 }
 
 Seat own() {
@@ -217,6 +366,18 @@ RE::TESObjectREFR* findOurs(std::uint32_t id, std::uint32_t base, const Vec3& ne
     }
     auto found = objects::nearestOf(base, RE::NiPoint3(near.x, near.y, near.z), kFindMeters);
     return found.get();  // still referenced by the cell
+}
+
+RE::TESObjectREFR* findSuit(std::uint32_t id, std::uint32_t base, const Vec3& near) {
+    if (!id) return nullptr;
+    auto* form = RE::TESForm::GetFormByID(id);
+    auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
+    if (ref && !ref->IsDeleted() && isFrame(ref)) {
+        const auto* b = ref->GetObjectReference();
+        if (b && (!base || b->GetFormID() == base)) return ref;
+    }
+    auto found = objects::nearestOf(base, RE::NiPoint3(near.x, near.y, near.z), kFindMeters);
+    return found && isFrame(found.get()) ? found.get() : nullptr;
 }
 
 void setUsers(const std::vector<User>& users) {
@@ -297,6 +458,9 @@ void frame() {
                                     g_own.ref ? std::format("{:08X}", g_own.ref) : std::string("none"), g_enters,
                                     g_exits, g_skipped));
     }
+    lines.push_back(std::format("power armor: ours {}; got in {} times, out {}{}",
+                                g_suitNow.ref ? std::format("{:08X}", g_suitNow.ref) : std::string("none"), g_suitIns,
+                                g_suitOuts, powerArmorOn() ? "" : " (not shared)"));
     std::string blocked;
     for (const auto& [id, who] : g_blocked) blocked += std::format("{}{:08X} ({})", blocked.empty() ? "" : ", ", id, who);
     lines.push_back(std::format("furniture: blocked here {}; blocks {}, unblocks {}, calls not sent {}, old to lift {}",

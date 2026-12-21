@@ -11,7 +11,12 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 25;  // 25: RadioLine.liveMs (only heard stations are put in step)
+inline constexpr std::uint16_t kProtocolVersion = 28;  // 28: KillXp (kill XP paid to every player); Collected.ref (the world's copy
+                                                       //     of a picked-up collectible goes for everyone); CatchUp (after a loading
+                                                       //     screen, what changed meanwhile is told again)
+                                                       //     ContainerItem.mods (a weapon's or armour's parts in container/body contents);
+                                                       //     NpcGear (what the host's living NPCs wear and hold)
+                                                       // 25: RadioLine.liveMs (only heard stations are put in step)
                                                        // 23: ContainerContents/ContainerChange may name a body by the host's id (FF ids too)
                                                        // 22: QuestProgress (quest stages, objectives and completions shared)
                                                        // 21: skin tone, body tint and face tint layers in Appearance
@@ -62,6 +67,9 @@ enum class MsgType : std::uint8_t {
     Destruction = 60,  // fixed number: other branches add types after ContainerContents
     QuestProgress = 61,  // fixed number, for the same reason
     RadioLine = 62,      // fixed number, for the same reason
+    KillXp = 63,         // fixed number, for the same reason
+    CatchUp = 64,        // fixed number, for the same reason
+    NpcGear = 70,        // fixed number, kept apart from other branches' new types
 };
 
 enum class RejectReason : std::uint8_t {
@@ -336,6 +344,15 @@ struct Equipment {
     std::uint32_t             revision = 0;  // local bookkeeping, not sent
 };
 
+// Host -> guests: what one of the host's actors wears and holds (weapon and armour, each
+// with its parts), so a guest's copy of a raider carries the same gun and armour as the
+// host's (Dec 21 test: each PC rolled its own). Sent when it changes and every few seconds.
+struct NpcGear {
+    NetId                     npc = kInvalidNetId;
+    std::vector<EquippedItem> items;
+    bool                      operator==(const NpcGear&) const = default;
+};
+
 // The host's sky and clock: every guest shows the same weather at the same time of day.
 // `weather` is the weather record now showing on the host (0 = unknown, leave alone);
 // `gameHour` the host's hour of the day, 0..24 (negative = unknown); `timeScale` how many
@@ -419,6 +436,10 @@ struct ContainerChange {
 struct ContainerItem {
     std::uint32_t item = 0;    // the item's record
     std::int32_t  count = 0;
+    // A weapon's or armour's parts (OMOD records, sorted), when its stack has its own build:
+    // the same record with other parts is another entry (Dec 21 test: both bodies of a
+    // raider held a "Pipe", built differently on each PC, so the loot showed another gun).
+    std::vector<std::uint32_t> mods;
     bool          operator==(const ContainerItem&) const = default;
 };
 inline constexpr std::size_t kMaxContainerItems = 600;
@@ -434,9 +455,14 @@ struct ContainerContents {
 // list for the whole session, starting with what its own save already has, and tells it to
 // whoever joins later. Each record counts once per session. `player` is who found it (the
 // host fills it in for guests); kNoPlayer = the host's save had it before the session.
+// `ref` is the world's copy it was picked up from (0: out of a container, or not known):
+// every other game switches its own copy of that reference off, so nobody can pick the
+// same bobblehead up a second time (Dec 21 test: the guest did, and had two). A pick-up of
+// a record the party already has still travels when it names a reference, for that alone.
 struct Collected {
     PlayerId      player = kNoPlayer;
     std::uint32_t item = 0;   // the magazine's (BOOK) or bobblehead's (MISC) record
+    std::uint32_t ref = 0;    // the world reference it was picked up from, 0 = none
     bool          operator==(const Collected&) const = default;
 };
 // A door, a fridge, a box lid or anything else in the world that opens and closes was
@@ -533,13 +559,36 @@ struct RadioLine {
     bool          operator==(const RadioLine&) const = default;
 };
 
+// Kill XP is the party's (Nick, Dec 21: "If he kills something and i don't shoot or attack
+// it i still want the XP and vice versa"). A player's game was paid `xp` kill XP for actor
+// `actor` (the HOST's reference id of it). Every other game pays its own player the same,
+// unless its own game already paid it for that actor (see plugin xp.h). A guest's word is
+// passed on by the host to every other guest. Not kept for later joiners.
+struct KillXp {
+    PlayerId      player = kNoPlayer;
+    std::uint32_t actor = 0;
+    std::uint16_t xp = 0;
+    bool          operator==(const KillXp&) const = default;
+};
+inline constexpr std::uint16_t kMaxKillXp = 5000;  // more than any one kill pays
+// Guest -> host: our own loading screen just ended (a door, fast travel). While a game
+// loads, what the others did nearby either reached it before the place was loaded (and
+// had nothing to work on) or was told once and never again: a container looted, an item
+// picked up, a door opened, a car blown up. The host answers with how the world stands
+// now: doors, broken things, items taken from the world, who is down and where everyone
+// is; and its game tells every container around the players again (Dec 21 test: the host
+// looted a container while the guest was loading, and it stayed full for the guest).
+struct CatchUp {
+    bool operator==(const CatchUp&) const = default;
+};
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat, ActorSnapshot,
                              OwnershipChange, InteractRequest, InteractResult, HitEvent, Chat, Appearance,
                              Equipment, Ping, Pong, AnimEvent, NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves,
                              ObjectRest, ObjectGone, Shots, WorldState, PlayerLife, StimpakRequest,
                              StimpakUsed, RespawnRequest, PartyRespawn, PlayerArea, ContainerChange,
                              ContainerContents, Collected, OpenState, TriggerEnter, Destruction, QuestProgress,
-                             RadioLine>;
+                             RadioLine, KillXp, CatchUp, NpcGear>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

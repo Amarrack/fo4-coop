@@ -19,11 +19,13 @@
 #include "anim_drive.h"
 #include "anim_spy.h"
 #include "main_thread.h"
+#include "looks.h"
 #include "puppets.h"
 #include "shots.h"
 #include "triggers.h"
 #include "wp/interpolation.h"
 #include "quests.h"
+#include "rtti_peek.h"
 #include "xp.h"
 
 namespace wp::plugin::npcs {
@@ -47,6 +49,7 @@ std::atomic<bool> g_health{true};   // npc_health: guests show the host's health
 std::atomic<bool> g_deaths{true};   // npc_deaths: an actor dead on the host dies on guests
 std::atomic<bool> g_damage{true};   // npc_damage: a guest's own hits are sent to the host
 std::atomic<bool> g_playerDamage{true};  // player_damage
+std::atomic<bool> g_gearOn{true};        // npc_gear: guests' copies wear and hold what the host's do
 std::atomic<bool> g_spawned{true};       // npc_spawned: actors created while playing are sent / placed too
 std::atomic<bool> g_suppress{true};      // npc_suppress_local: a guest hides the actors only its own game created
 std::atomic<bool> g_restrain{false};     // npc_restrain: a guest's copies are also restrained by script
@@ -54,6 +57,9 @@ std::atomic<bool> g_cleanup{true};       // npc_cleanup: undo after a load what 
 std::atomic<bool> g_bodies{true};        // npc_bodies: a guest's bodies are moved to where the host's lie
 std::atomic<bool> g_companionTalk{false};  // guest_companion_talk: guests may talk to the host's companions
 std::atomic<bool> g_gaitFix{true};         // npc_gait_fix: a refused move event is retried after MoveStart
+std::atomic<int>  g_deadResend{15};        // npc_dead_resend: seconds between bursts that tell guests a body near them is dead (0 = off)
+std::atomic<bool> g_nativeKill{true};      // npc_native_kill: when script kills fail, the game's own kill is called
+std::atomic<int>  g_suppressAfter{2};      // npc_suppress_after: seconds an actor only our game has may stand before it is hidden
 
 // The host's companions (game thread): actors in one of these factions, or these references.
 std::vector<std::string>   g_companionFactionNames;
@@ -77,6 +83,16 @@ void publishDebug(std::vector<std::string> lines) {
 // Life states of the game (ACTOR_LIFE_STATE): 1 dying, 2 dead; 7 an essential actor that
 // is down, 8 bleeding out.
 bool isDead(const RE::Actor* a) { return a->lifeState == 1 || a->lifeState == 2; }
+
+// What an actor wears and holds (playable weapons and armour, each with its parts), in one
+// order on every PC so two lists can be compared.
+std::vector<EquippedItem> gearOf(RE::Actor* actor) {
+    auto items = looks::readEquipment(actor).items;
+    for (auto& it : items) std::sort(it.mods.begin(), it.mods.end());
+    std::sort(items.begin(), items.end(),
+              [](const EquippedItem& a, const EquippedItem& b) { return a.form != b.form ? a.form < b.form : a.mods < b.mods; });
+    return items;
+}
 bool isDown(const RE::Actor* a) { return a->lifeState == 7 || a->lifeState == 8; }
 
 RE::Actor* loadedActor(std::uint32_t refForm, const char** why = nullptr) {
@@ -144,8 +160,24 @@ struct Sent {
     clock::time_point deadSince{};   // first seen dead after its animation stopped
     bool              companion = false;
     clock::time_point companionAt{};  // when that was last looked at
+    // What it wears and holds, as last told to the guests (NpcGear).
+    std::vector<EquippedItem> gear;
+    clock::time_point gearLookAt{}, gearToldAt{};
+    bool              gearTold = false;
 };
 std::unordered_map<std::uint32_t, Sent> g_sent;  // by reference id
+std::uint64_t     g_gearTold = 0;
+// Every actor the host's game has seen dead this session, by reference id. Those near a
+// player are told again in a short burst now and then (INI npc_dead_resend): a guest who was
+// on a loading screen or in another area when it died, or whose game refused the kill, hears
+// it again, and its copy dies there too (Dec 21 test: a raider the host killed stood up again
+// on the guest's screen and fought on).
+struct Fallen {
+    std::uint32_t     base = 0;
+    clock::time_point burstAt{};
+    bool              inRange = false;
+};
+std::unordered_map<std::uint32_t, Fallen> g_fallen;
 clock::time_point g_hostSummaryAt{};
 int               g_hostRuntime = 0, g_hostFar = 0;
 
@@ -209,12 +241,16 @@ void configure(const Settings& s) {
     g_damage = s.npcDamage;
     g_playerDamage = s.playerDamage;
     g_spawned = s.npcSpawned;
+    g_gearOn = s.npcGear;
     g_suppress = s.npcSuppressLocal;
     g_restrain = s.npcRestrain;
     g_cleanup = s.npcCleanup;
     g_bodies = s.npcBodies;
     g_companionTalk = s.companionTalk;
     g_gaitFix = s.npcGaitFix;
+    g_deadResend = std::clamp(s.npcDeadResend, 0, 600);
+    g_nativeKill = s.npcNativeKill;
+    g_suppressAfter = std::clamp(s.npcSuppressAfter, 0, 30);
     main_thread::post([names = s.companionFactions, refs = s.companionRefs] {
         g_companionFactionNames = names;
         g_companionRefs = refs;
@@ -238,9 +274,9 @@ void configure(const Settings& s) {
               s.syncNpcs, g_range.load() / kUnitsPerMeter, g_max.load(), g_every.load(), g_place.load(),
               g_hold.load() ? "events" : "none", g_events.load());
         LOG_I(Sync, "npcs: npc_health {}, npc_deaths {}, npc_damage {}, player_damage {}, npc_spawned {}, npc_suppress_local {}, "
-                    "npc_restrain {}, npc_cleanup {}",
+                    "npc_restrain {}, npc_cleanup {}, npc_gear {}",
               g_health.load(), g_deaths.load(), g_damage.load(), g_playerDamage.load(), g_spawned.load(), g_suppress.load(),
-              g_restrain.load(), g_cleanup.load());
+              g_restrain.load(), g_cleanup.load(), g_gearOn.load());
     }
 }
 
@@ -367,12 +403,29 @@ std::vector<Sample> sampleHost(Tick tick) {
         if (sent.companion) s.flags |= ActorFlags::kCompanion;
         s.health = (s.flags & ActorFlags::kDead) ? 0.f : healthOf(actor);
         if (g_anim) sampleGraph(actor, vars, s);
+        if (s.flags & ActorFlags::kDead) g_fallen.try_emplace(c.id).first->second.base = smp.baseForm;
         if ((s.flags & ActorFlags::kDead) && !sent.deadLogged) {
             sent.deadLogged = true;
             LOG_I(Sync, "npcs: {:08X} ({}) is dead in our game", c.id, sent.name);
         }
         LOG_T(Sync, "npc {:08X} tick {} pos ({:.0f}, {:.0f}, {:.0f}) yaw {:.2f} speed {:.0f} flags {:02X} hp {:.2f}",
               c.id, tick, s.pos.x, s.pos.y, s.pos.z, s.yaw, speed, s.flags, s.health);
+        // What it wears and holds (each PC rolls a leveled raider's gun and armour itself):
+        // looked at once a second, told when it changed and every 8 s again.
+        if (g_gearOn && !(s.flags & ActorFlags::kDead) && now - sent.gearLookAt > std::chrono::seconds(1)) {
+            sent.gearLookAt = now;
+            auto items = gearOf(actor);
+            if (!sent.gearTold || items != sent.gear || now - sent.gearToldAt > std::chrono::seconds(8)) {
+                if (sent.gearTold && items != sent.gear)
+                    LOG_I(Sync, "npcs: {:08X} ({}) now wears and holds {} things; telling the guests", c.id, sent.name,
+                          items.size());
+                sent.gear = items;
+                sent.gearTold = true;
+                sent.gearToldAt = now;
+                smp.gear = std::move(items);
+                ++g_gearTold;
+            }
+        }
         out.push_back(std::move(smp));
     }
     // An actor whose animation stopped because it died: guests must still hear that it is
@@ -384,6 +437,7 @@ std::vector<Sample> sampleHost(Tick tick) {
         if (!actor || !isDead(actor)) continue;
         if (sent.deadSince == clock::time_point{}) sent.deadSince = now;
         if (now - sent.deadSince > std::chrono::seconds(6)) continue;
+        g_fallen.try_emplace(id).first->second.base = sent.base;
         if (!sent.deadLogged) {
             sent.deadLogged = true;
             LOG_I(Sync, "npcs: {:08X} ({}) is dead in our game", id, sent.name);
@@ -400,6 +454,42 @@ std::vector<Sample> sampleHost(Tick tick) {
         smp.state.health = 0.f;
         sent.lastSent = now;
         out.push_back(std::move(smp));
+    }
+    // Bodies told again (see g_fallen): each one near a player for 1.5 s, when it comes near
+    // and then every npc_dead_resend seconds.
+    if (const int resendEvery = g_deadResend.load(); resendEvery > 0 && !g_fallen.empty()) {
+        std::unordered_set<std::uint32_t> inOut;
+        for (const auto& smp : out) inOut.insert(smp.refForm);
+        int resent = 0;
+        for (auto& [id, f] : g_fallen) {
+            if (inOut.count(id)) continue;
+            auto* actor = loadedActor(id);
+            if (!actor || !isDead(actor)) {
+                f.inRange = false;
+                continue;
+            }
+            const auto p = actor->GetPosition();
+            float d = distance(centers[0], p);
+            for (std::size_t i = 1; i < centers.size(); ++i) d = (std::min)(d, distance(centers[i], p));
+            if (d > range) {
+                f.inRange = false;
+                continue;
+            }
+            if (!f.inRange || now - f.burstAt > std::chrono::seconds(resendEvery)) f.burstAt = now;
+            f.inRange = true;
+            if (now - f.burstAt > std::chrono::milliseconds(1500) || resent >= 32) continue;
+            ++resent;
+            Sample smp;
+            smp.refForm = id;
+            smp.baseForm = f.base;
+            smp.state.tick = tick;
+            smp.state.pos = {p.x, p.y, p.z};
+            smp.state.yaw = actor->data.angle.z;
+            smp.state.flags = ActorFlags::kDead;
+            if (xp::partyKill(id)) smp.state.flags |= ActorFlags::kPartyKill;
+            smp.state.health = 0.f;
+            out.push_back(std::move(smp));
+        }
     }
     for (auto it = g_sent.begin(); it != g_sent.end();) {
         if (!ids.count(it->first) && now - it->second.lastSent > std::chrono::seconds(2)) {
@@ -432,6 +522,7 @@ std::vector<Sample> sampleHost(Tick tick) {
 }
 
 void stopHost() {
+    g_fallen.clear();
     if (g_sent.empty()) return;
     LOG_I(Sync, "npcs: no longer sending the host's actors ({} were being sent)", g_sent.size());
     g_sent.clear();
@@ -443,6 +534,16 @@ void stopHost() {
 // Guest
 
 namespace {
+
+// Guest: what the host says each of its actors wears and holds, by net id (may come before
+// we have the actor), and whether it changed since our copy was last dressed.
+struct WantGear {
+    std::vector<EquippedItem> items;
+    std::uint32_t             revision = 0;
+};
+std::unordered_map<NetId, WantGear> g_wantGear;
+std::uint64_t g_gearDressed = 0, g_gearPieces = 0;
+int           g_gearLogs = 0;
 
 struct Mirror {
     std::uint32_t     refForm = 0, baseForm = 0;
@@ -456,12 +557,11 @@ struct Mirror {
     const char*       missingWhy = nullptr;  // last reason our copy could not be used
     bool              hostDead = false, deadLogged = false, ownDeadLogged = false;
     bool              partyKill = false;  // the host says one of the party killed it (kill XP for us too)
-    int               killTries = 0;
-    clock::time_point killAt{};
     bool              ownDeathReported = false;
     bool              haveHealth = false;
     float             lastSetHealth = 1.f;   // our copy's health fraction after our last look at it
     float             ownPending = 0.f;      // our own hits the host has not answered yet (fraction)
+    float             hostAtHit = 1.f;       // the host's health when the first of those hits left
     clock::time_point ownPendingAt{};
     int               hitsSent = 0, hitLogs = 0, ignoredLogs = 0, healthWrites = 0;
     // Which of our game's references shows it: the same id as on the host, or (an actor
@@ -477,6 +577,11 @@ struct Mirror {
     int               enableTries = 0;       // our own game still had it switched off (an ambush not started here)
     clock::time_point enableAt{};
     int               weaponTicks = 0, weaponTries = 0;
+    // Dressed as the host's (NpcGear): tries for the host's current list, last look.
+    int               gearTries = 0;
+    std::uint32_t     gearRev = 0;
+    clock::time_point gearAt{}, gearTryAt{};
+    bool              gearMatched = false;
     int               events = 0, eventsTaken = 0, eventLogs = 0;
     // Walk changes (npc_gait_fix). wantGait: the host's last one (MoveStart, ToTrotForward,
     // MoveStop ...); ourGait: the last one our copy took ("" = standing, after a reset).
@@ -518,6 +623,12 @@ void queueHit(NetId target, float fraction) {
 }
 
 // The host's health on our copy, and our own damage on the way to the host.
+//
+// Our own hit takes health off our copy at once; the host's number only shows it a round trip
+// later. Until the host's health has come down by what we sent (or 3 s have passed), our copy
+// is held at "the host's health then, minus our hits", and never lifted back up: the first
+// build put the old number back for a moment and a raider shot to 1% stood up at 6% again, and
+// a kill shot was kept alive at 1% until the host's kill came back (Dec 21 test).
 void syncHealth(RE::Actor* actor, Mirror& m, NetId id, float hostHealth, clock::time_point now) {
     auto* avs = RE::ActorValue::GetSingleton();
     if (!avs || !avs->health) return;
@@ -528,13 +639,17 @@ void syncHealth(RE::Actor* actor, Mirror& m, NetId id, float hostHealth, clock::
         const float drop = m.lastSetHealth - cur;
         if (drop > 0.004f) {
             if (g_damage && ownAttackRecent(now)) {
-                queueHit(id, drop);
+                // A shot that leaves nothing is a kill: the host gets all that is left and a
+                // little more, so a rounding there can't keep it standing.
+                const bool lethal = cur <= 0.005f;
+                queueHit(id, lethal ? m.lastSetHealth + 0.05f : drop);
+                if (m.ownPending <= 0.f) m.hostAtHit = hostHealth;
                 m.ownPending += drop;
                 m.ownPendingAt = now;
                 ++m.hitsSent;
-                if (m.hitLogs++ < 20)
-                    LOG_D(Sync, "npc {:08X} ({}): lost {:.0f} health ({:.1f}% of {:.0f}) to us; sent to the host", m.refForm,
-                          m.name, drop * maxHp, drop * 100.f, maxHp);
+                if (m.hitLogs++ < 20 || lethal)
+                    LOG_D(Sync, "npc {:08X} ({}): lost {:.0f} health ({:.1f}% of {:.0f}) to us{}; sent to the host", m.refForm,
+                          m.name, drop * maxHp, drop * 100.f, maxHp, lethal ? ", nothing left: a kill" : "");
             } else if (m.ignoredLogs++ < 6) {
                 LOG_D(Sync, "npc {:08X} ({}): lost {:.0f} health in our game while we were not attacking; not sent "
                             "(the host's game decides)",
@@ -542,16 +657,25 @@ void syncHealth(RE::Actor* actor, Mirror& m, NetId id, float hostHealth, clock::
             }
         }
     }
-    if (m.ownPending > 0.f && now - m.ownPendingAt > std::chrono::milliseconds(700)) m.ownPending = 0.f;
-    const float target = std::clamp(hostHealth - m.ownPending, 0.01f, 1.f);
-    const float diff = target - cur;
+    float target = hostHealth;
+    if (m.ownPending > 0.f) {
+        const float expected = m.hostAtHit - m.ownPending;
+        if (hostHealth <= expected + 0.015f || now - m.ownPendingAt > std::chrono::seconds(3)) m.ownPending = 0.f;
+        else target = expected;
+    }
+    target = std::clamp(target, 0.01f, 1.f);
+    float diff = target - cur;
+    // Never lifted while our own hits are on their way, nor after our own shot left nothing.
+    if (diff > 0.f && (m.ownPending > 0.f || (cur <= 0.005f && ownAttackRecent(now)))) diff = 0.f;
     if (std::abs(diff) > 0.012f) {
         if (diff > 0.f) actor->RestoreActorValue(*avs->health, diff * maxHp);
         else actor->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, *avs->health, diff * maxHp);
         const float after = actor->GetActorValue(*avs->health) / maxHp;
         if (m.healthWrites++ < 8)
-            LOG_D(Sync, "npc {:08X} ({}): health {:.0f}% in our game, {:.0f}% on the host: set, now {:.0f}%", m.refForm,
-                  m.name, cur * 100.f, hostHealth * 100.f, after * 100.f);
+            LOG_D(Sync, "npc {:08X} ({}): health {:.0f}% in our game, {:.0f}% on the host{}: set, now {:.0f}%", m.refForm,
+                  m.name, cur * 100.f, hostHealth * 100.f,
+                  m.ownPending > 0.f ? std::format(" ({:.0f}% of ours not there yet)", m.ownPending * 100.f) : std::string(),
+                  after * 100.f);
         m.lastSetHealth = after;
     } else {
         m.lastSetHealth = cur;
@@ -710,6 +834,59 @@ void onPlaced(NetId id, std::uint32_t ref) {
 // The host's companion (Dogmeat, a follower) can't be talked to or commanded on a guest's
 // PC: its dialogue and orders belong to the host's game. Once blocked, it stays so until the
 // session ends, also while the host is away from it.
+// Our copy wears and holds what the host's does: once a second it is compared, and what
+// differs is taken off (and out of its inventory, so its own roll is gone from its loot
+// too) or put on with the host's parts. Three tries per list the host sends.
+void dressLike(Mirror& m, NetId id, RE::Actor* actor, clock::time_point now) {
+    const auto want = g_wantGear.find(id);
+    if (want == g_wantGear.end() || now - m.gearAt < std::chrono::seconds(1)) return;
+    m.gearAt = now;
+    if (m.gearRev != want->second.revision) {
+        m.gearRev = want->second.revision;
+        m.gearTries = 0;
+        m.gearMatched = false;
+    }
+    const auto& wanted = want->second.items;
+    const auto worn = gearOf(actor);
+    if (worn == wanted) {
+        if (!m.gearMatched && m.gearTries > 0 && g_gearLogs < 200) {
+            ++g_gearLogs;
+            LOG_I(Sync, "npc {:08X} ({}): wears and holds what the host's does ({} things)", m.localRef, m.name, wanted.size());
+        }
+        m.gearMatched = true;
+        return;
+    }
+    // Three tries in a row, then again every 30 s (our game may dress it its own way again).
+    if (m.gearTries >= 3 && now - m.gearTryAt < std::chrono::seconds(30)) return;
+    if (m.gearTries >= 3) m.gearTries = 0;
+    ++m.gearTries;
+    m.gearTryAt = now;
+    m.gearMatched = false;
+    const auto has = [](const std::vector<EquippedItem>& list, const EquippedItem& it) {
+        return std::find(list.begin(), list.end(), it) != list.end();
+    };
+    std::string off, on;
+    for (const auto& w : worn)
+        if (!has(wanted, w)) {
+            takeOffItem(actor, w.form);
+            off += std::format(" {:08X}", w.form);
+            ++g_gearPieces;
+        }
+    for (const auto& w : wanted)
+        if (!has(worn, w)) {
+            const bool ok = equipItemLike(actor, w);
+            on += std::format(" {:08X}{}{}", w.form, w.mods.empty() ? "" : std::format(" ({} parts)", w.mods.size()),
+                              ok ? "" : " REFUSED");
+            ++g_gearPieces;
+        }
+    ++g_gearDressed;
+    if (g_gearLogs < 200) {
+        ++g_gearLogs;
+        LOG_I(Sync, "npc {:08X} ({}): dressed as the host's (try {}): off{}; on{}", m.localRef, m.name, m.gearTries,
+              off.empty() ? " nothing" : off, on.empty() ? " nothing" : on);
+    }
+}
+
 void holdTalk(RE::Actor* actor, std::uint32_t ref, const std::string& name, bool companion) {
     if (!companion || g_companionTalk || g_talkBlocked.count(ref)) return;
     const bool sent = scriptBlockActivation(actor, true, true);
@@ -801,6 +978,17 @@ void decide(Mirror& m, const View& v) {
         m.localRef = v.refForm;
         return;
     }
+    // Created while playing on the host, and already shown here before (a body the host tells
+    // us about again, or one that came back into range): the same copy of ours, not a new one.
+    if (const auto known = g_ourIdOfHost.find(v.refForm); known != g_ourIdOfHost.end() && known->second != v.refForm) {
+        auto* had = RE::TESForm::GetFormByID(known->second);
+        auto* hadActor = had ? had->As<RE::Actor>() : nullptr;
+        if (hadActor && !hadActor->IsDisabled()) {
+            m.localRef = known->second;
+            if (g_placed.count(m.localRef)) m.placed = m.localRef;
+            return;
+        }
+    }
     // Created while playing on the host. A save both PCs loaded holds such actors under the
     // same id, so the same id with the same record behind it is the same actor.
     auto* form = RE::TESForm::GetFormByID(v.refForm);
@@ -861,10 +1049,10 @@ void suppressLocalOnly(clock::time_point now) {
     // trigger box of the host's created in our game too (triggers.h) is hidden here.
     others.push_back(here);
     std::unordered_set<std::uint32_t> used;
-    bool placing = false;
+    std::unordered_set<std::uint32_t> placingBases;  // records a copy of ours is being placed from right now
     for (const auto& [id, m] : g_mirrors) {
         if (m.localRef) used.insert(m.localRef);
-        placing = placing || m.placePending;
+        if (m.placePending && m.baseForm) placingBases.insert(m.baseForm);
     }
     for (const auto id : anim_drive::liveActors(1500)) {
         if (id < 0xFF000000u || used.count(id) || g_placed.count(id) || g_hidden.count(id)) continue;
@@ -880,8 +1068,13 @@ void suppressLocalOnly(clock::time_point now) {
         }
         auto& first = g_localSeen[id];
         if (first == clock::time_point{}) first = now;
-        // Five seconds: time for the host to announce it, and for a copy of ours to report in.
-        if (placing || now - first < std::chrono::seconds(5)) continue;
+        // A moment (npc_suppress_after, 2 s) for the host to announce it, and for a copy of
+        // ours to report in. Only a copy being placed from the same record holds it longer: the
+        // first build waited while ANY copy was on its way, and a raider only the guest had
+        // shot at the guest for 40 s before it went (Dec 21 test).
+        if (placingBases.count(placeableBase(actor)) ||
+            now - first < std::chrono::seconds(g_suppressAfter.load()))
+            continue;
         const bool sent = scriptEnable(actor, false);
         g_hidden[id] = placeableBase(actor);
         saveLeftOvers();
@@ -891,6 +1084,132 @@ void suppressLocalOnly(clock::time_point now) {
     }
 }
 
+
+// Guest: actors that are dead in the host's game and still alive in ours, by OUR reference id.
+// Kept after the host stops sending them, so a copy that refused to die, or one whose area was
+// not loaded at the time, is killed as soon as it is in our world again. In the Dec 21 test
+// script kills "in our name" failed three times in a row on five raiders: they lay there alive,
+// got back up once the host stopped sending them, and the guest fought a bandit the host had
+// already killed. So the kill is tried in more ways, longer, and as the last resort our copy
+// is hidden: a dead enemy walking around in one game is worse than a missing body.
+struct DeathChase {
+    std::uint32_t     hostRef = 0;
+    std::string       name;
+    bool              party = false;
+    int               tries = 0;
+    clock::time_point nextAt{};
+    bool              gaveUp = false;
+};
+std::unordered_map<std::uint32_t, DeathChase> g_deathChase;
+constexpr int kKillTries = 6;
+
+// The game's own kill (Actor::KillImpl, slot 0x117 of its table in CommonLibF4's numbering,
+// which slot 0x110 in party_hits already proved on 1.11.240). The slot is checked to point
+// into the game first. Health goes to nothing first, which is how a hit kills.
+bool nativeKill(RE::Actor* actor, RE::Actor* killer) {
+    if (!g_nativeKill) return false;
+    constexpr std::size_t kKillImpl = 0x117;
+    const auto* vtbl = *reinterpret_cast<const std::uintptr_t* const*>(actor);
+    if (!vtbl || !rtti::inGameImage(reinterpret_cast<std::uintptr_t>(vtbl)) || !rtti::inGameImage(vtbl[kKillImpl]))
+        return false;
+    float hp = 100.f;
+    if (auto* avs = RE::ActorValue::GetSingleton(); avs && avs->health) {
+        hp = (std::max)(actor->GetActorValue(*avs->health), 1.f);
+        actor->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, *avs->health, -(hp + 10.f));
+    }
+    actor->KillImpl(killer, hp + 10.f, true, false);
+    return true;
+}
+
+std::string lifeInfo(RE::Actor* actor) {
+    float hp = -1.f;
+    if (auto* avs = RE::ActorValue::GetSingleton(); avs && avs->health) hp = actor->GetActorValue(*avs->health);
+    std::uint32_t flags = 0;  // Actor::BOOL_FLAGS, read raw for the log
+    std::memcpy(&flags, &actor->boolFlags, (std::min)(sizeof(flags), sizeof(actor->boolFlags)));
+    const auto* npc = actor->GetNPC();
+    return std::format("life state {}, health {:.0f}, essential {}, protected {}, record essential {}, in bleedout {}, "
+                       "kill move {}",
+                       static_cast<unsigned>(actor->lifeState), hp, (flags & (1u << 18)) != 0, (flags & (1u << 19)) != 0,
+                       npc && npc->IsEssential(), (flags & (1u << 6)) != 0, (flags & (1u << 14)) != 0);
+}
+
+void noteHostDead(std::uint32_t ourRef, std::uint32_t hostRef, const std::string& name, bool party, clock::time_point now) {
+    auto [it, isNew] = g_deathChase.try_emplace(ourRef);
+    auto& c = it->second;
+    c.party = c.party || party;
+    if (!isNew) return;
+    if (g_deathChase.size() > 4000) {  // a very long session: forget the oldest-looking half
+        for (auto i = g_deathChase.begin(); i != g_deathChase.end() && g_deathChase.size() > 2000;)
+            i = i->second.gaveUp ? g_deathChase.erase(i) : std::next(i);
+    }
+    c.hostRef = hostRef;
+    c.name = name;
+    // Who killed it may reach the host a moment after the death: unless the host already said
+    // it was one of us, a quarter second for that, so the kill is in our name when it should be.
+    c.nextAt = party ? now : now + std::chrono::milliseconds(250);
+}
+
+void chaseDeaths(clock::time_point now) {
+    if (!g_deaths || g_deathChase.empty()) return;
+    for (auto it = g_deathChase.begin(); it != g_deathChase.end();) {
+        auto& c = it->second;
+        const std::uint32_t ref = it->first;
+        auto* form = RE::TESForm::GetFormByID(ref);
+        auto* actor = form ? form->As<RE::Actor>() : nullptr;
+        if (!actor) {
+            it = g_deathChase.erase(it);
+            continue;
+        }
+        if (isDead(actor)) {
+            if (c.tries > 1)
+                LOG_I(Sync, "npc {:08X} ({}): our copy is dead now, as on the host (after {} tries)", c.hostRef, c.name,
+                      c.tries);
+            it = g_deathChase.erase(it);
+            continue;
+        }
+        if (c.gaveUp || actor->IsDisabled() || !actor->parentCell || !actor->Get3D() || now < c.nextAt) {
+            ++it;
+            continue;
+        }
+        ++c.tries;
+        c.nextAt = now + std::chrono::milliseconds(1500);
+        // Our character is named as the killer when the party killed it (kill XP here too);
+        // tries 2 and 4 name nobody, in case naming is what the game refuses.
+        RE::Actor* credit = nullptr;
+        if (c.party) credit = xp::creditFor(true, ref);  // none when our player was already paid for it
+        const char* how = "";
+        bool sent = false;
+        switch (c.tries) {
+            case 1:
+                sent = scriptKill(actor, credit);
+                how = credit ? "script kill in our name (kill XP)" : "script kill";
+                break;
+            case 2:
+            case 4:
+                sent = scriptKill(actor, nullptr);
+                how = "script kill, nobody named";
+                break;
+            default:
+                sent = nativeKill(actor, credit);
+                how = sent ? "the game's own kill" : "the game's own kill (not available; npc_native_kill = 0?)";
+                if (!sent) sent = scriptKill(actor, nullptr);
+                break;
+        }
+        LOG_I(Sync, "npc {:08X} ({}): dead on the host{}, alive in our game; {} (try {} of {}): {}; ours: {}", c.hostRef,
+              c.name, c.party ? ", killed by the party" : "", how, c.tries, kKillTries, sent ? "done" : "REFUSED",
+              lifeInfo(actor));
+        if (c.tries >= kKillTries) {
+            c.gaveUp = true;
+            const bool off = scriptEnable(actor, false);
+            g_hidden[ref] = placeableBase(actor);
+            saveLeftOvers();
+            LOG_W(Sync, "npc {:08X} ({}): dead on the host, but our copy would not die after {} tries; HIDDEN for the session "
+                        "so it can't fight on ({}); ours: {}",
+                  c.hostRef, c.name, kKillTries, off ? "call sent" : "call REFUSED", lifeInfo(actor));
+        }
+        ++it;
+    }
+}
 }  // namespace
 
 void apply(const std::vector<View>& views) {
@@ -908,12 +1227,8 @@ void apply(const std::vector<View>& views) {
         m.baseForm = v.baseForm;
         m.seen = true;
         const auto& s = v.state;
-        const bool wasDead = m.hostDead;
         m.hostDead = (s.flags & ActorFlags::kDead) != 0;
         m.partyKill = m.hostDead && (s.flags & ActorFlags::kPartyKill) != 0;
-        // The host may learn who killed it a moment after it is dead: wait a little before
-        // killing our copy, so it is killed in our player's name when the kill was the party's.
-        if (m.hostDead && !wasDead && m.killTries == 0) m.killAt = (std::max)(m.killAt, now + std::chrono::milliseconds(300));
 
         if (!m.decided) decide(m, v);
         if (!m.localRef) {
@@ -939,6 +1254,14 @@ void apply(const std::vector<View>& views) {
         }
         if (g_ourIdOfHost.size() < 20000 && g_ourIdOfHost.try_emplace(m.refForm, m.localRef).second)
             g_hostIdOfOurs[m.localRef] = m.refForm;
+        // Dead on the host while ours isn't loaded (another area, a loading screen): it is
+        // killed here once it is (chaseDeaths).
+        if (m.hostDead && g_deaths) {
+            auto* form = RE::TESForm::GetFormByID(m.localRef);
+            auto* known = form ? form->As<RE::Actor>() : nullptr;
+            if (known && !isDead(known))
+                noteHostDead(m.localRef, v.refForm, m.name.empty() ? nameOf(known) : m.name, m.partyKill, now);
+        }
         const char* why = nullptr;
         auto* actor = loadedActor(m.localRef, &why);
         if (!actor) {
@@ -954,6 +1277,16 @@ void apply(const std::vector<View>& views) {
         const float gap = distance(s.pos, own) / kUnitsPerMeter;
         if (!m.met || m.missingWhy) {
             m.name = nameOf(actor);
+            // A body the host tells us about again (npc_dead_resend), dead here too: nothing to say.
+            static std::unordered_set<std::uint32_t> bodiesLogged;
+            if (bodiesLogged.size() > 20000) bodiesLogged.clear();
+            const bool quiet = m.hostDead && isDead(actor) && !bodiesLogged.insert(v.refForm).second;
+            if (quiet) {
+                m.met = true;
+                m.missingWhy = nullptr;
+            }
+        }
+        if (!m.met || m.missingWhy) {
             const auto* npc = actor->GetNPC();
             const std::uint32_t ownBase = npc ? npc->GetFormID() : 0;
             // Records made while playing (FF ids: a leveled actor's own copy) differ per PC by design.
@@ -968,6 +1301,7 @@ void apply(const std::vector<View>& views) {
             m.missingWhy = nullptr;
         }
         holdTalk(actor, m.localRef, m.name, (s.flags & ActorFlags::kCompanion) != 0);
+        if (g_gearOn && g_place && !m.hostDead && !isDead(actor)) dressLike(m, v.id, actor, now);
         m.worstGap = (std::max)(m.worstGap, gap);
         m.target = s;
         m.targetAt = now;
@@ -976,23 +1310,14 @@ void apply(const std::vector<View>& views) {
         const bool ownDead = isDead(actor);
         if (!ownDead && !m.hostDead && g_health) syncHealth(actor, m, v.id, s.health, now);
         if (m.hostDead && !ownDead) {
-            // Dead on the host: it dies here too.
+            // Dead on the host: it dies here too (chaseDeaths, below, also after the host
+            // stops sending it).
             if (!g_deaths) {
                 if (!m.deadLogged)
                     LOG_W(Sync, "npc {:08X} ({}): dead on the host, alive in our game (npc_deaths = 0)", v.refForm, m.name);
                 m.deadLogged = true;
-            } else if (m.killTries < 3 && now >= m.killAt) {
-                ++m.killTries;
-                m.killAt = now + std::chrono::seconds(2);
-                auto* credit = xp::creditFor(m.partyKill);
-                const bool sent = scriptKill(actor, credit);
-                LOG_I(Sync, "npc {:08X} ({}): dead on the host{}; killing our copy{} (try {}): {}", v.refForm, m.name,
-                      m.partyKill ? ", killed by the party" : "", credit ? " in our name (kill XP)" : "", m.killTries,
-                      sent ? "call sent" : "call REFUSED");
-            } else if (m.killTries >= 3 && now >= m.killAt && !m.deadLogged) {
-                m.deadLogged = true;
-                LOG_W(Sync, "npc {:08X} ({}): dead on the host, but our copy is still alive after 3 tries", v.refForm,
-                      m.name);
+            } else {
+                noteHostDead(m.localRef, v.refForm, m.name, m.partyKill, now);
             }
         } else if (ownDead && !m.hostDead && !m.ownDeadLogged) {
             // It died in our game first. If that was our doing, the host has to hear the rest
@@ -1040,13 +1365,17 @@ void apply(const std::vector<View>& views) {
             if (actor->GetWeaponMagicDrawn() == wantDrawn) {
                 m.weaponTicks = 0;
                 m.weaponTries = 0;
-            } else if (++m.weaponTicks >= 10 && m.weaponTries < 3) {
+            } else if (++m.weaponTicks >= (m.weaponTries < 3 ? 10 : 60)) {
+                // Kept at until ours matches: a copy placed a moment ago refuses the first
+                // tries, and gave up after three before, so it stood in the fight with no gun
+                // while the host's fired (8 of 10 raider copies in the Dec 21 test).
                 m.weaponTicks = 0;
                 ++m.weaponTries;
                 anim_spy::Origin origin("the host's npc weapon");
                 actor->DrawWeaponMagicHands(wantDrawn);
-                LOG_D(Sync, "npc {:08X} ({}): the host's has its weapon {}, ours not: {} (try {})", v.refForm, m.name,
-                      wantDrawn ? "out" : "away", wantDrawn ? "drawing" : "putting away", m.weaponTries);
+                if (m.weaponTries <= 3 || m.weaponTries % 10 == 0)
+                    LOG_D(Sync, "npc {:08X} ({}): the host's has its weapon {}, ours not: {} (try {})", v.refForm, m.name,
+                          wantDrawn ? "out" : "away", wantDrawn ? "drawing" : "putting away", m.weaponTries);
             }
         }
 
@@ -1068,29 +1397,28 @@ void apply(const std::vector<View>& views) {
         }
         auto& m = it->second;
         letGo(m);
-        // A body lies where the host's lies: bodies fall their own way on every PC, so
-        // ours is moved once, when the host has stopped reporting it (npc_bodies).
+        // A body lies where the host's lies: bodies fall their own way on every PC. Dec 21
+        // test: SetPosition here never moved one (the same raiders lay 4.0, 1.2 and 5.4 m
+        // off a minute later), and a dead actor's reference doesn't follow its ragdoll, so
+        // these positions were no measure either. The host now tells where each body's
+        // centre bone lies (objects, every few seconds) and ours is moved through its
+        // physics; here it is only logged.
         if (g_bodies && m.hostDead && m.haveTarget && m.localRef) {
             auto* form = RE::TESForm::GetFormByID(m.localRef);
             auto* body = form ? form->As<RE::Actor>() : nullptr;
-            if (body && isDead(body) && body->Get3D() && objects::bodyInUse(m.localRef)) {
-                LOG_I(Sync, "npc {:08X} ({}): its body is being carried (or was just now); left to the carrier", m.refForm,
-                      m.name);
-            } else if (body && isDead(body) && body->Get3D()) {
-                const float off = distance(m.target.pos, body->GetPosition()) / kUnitsPerMeter;
-                const bool move = off > 1.f && off < 60.f;
-                const bool sent = move && scriptSetPosition(body, m.target.pos.x, m.target.pos.y, m.target.pos.z + 20.f);
-                LOG_I(Sync, "npc {:08X} ({}): its body lies {:.1f} m from the host's; {}", m.refForm, m.name, off,
-                      !move ? "left there" : sent ? "moved to the host's spot (call sent)" : "moving it was REFUSED");
-            }
+            if (body && isDead(body) && body->Get3D())
+                LOG_I(Sync, "npc {:08X} ({}): dead; the host stopped sending it; where its body lies comes with the host's "
+                            "body reports{}",
+                      m.refForm, m.name, objects::bodyInUse(m.localRef) ? " (it is being carried, or was just now)" : "");
         }
         if (m.placed) removeCopy(m.placed, "the host stopped sending its actor");
-        if (m.met)
+        if (m.met && !m.hostDead)
             LOG_I(Sync, "npc {:08X} ({}): the host stopped sending it; back to our own game ({} events replayed)",
                   m.refForm, m.name, m.events);
         it = g_mirrors.erase(it);
     }
 
+    chaseDeaths(now);
     suppressLocalOnly(now);
 
     if (now - g_guestSummaryAt > std::chrono::seconds(10)) {
@@ -1182,9 +1510,13 @@ void applyHit(std::uint32_t refForm, float fraction, NetId attacker) {
     actor->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, *avs->health, -points);
     const float after = actor->GetActorValue(*avs->health);
     aggro::noteHit(refForm, attacker, (std::min)(fraction, 1.2f));  // threat for the one who did it
-    const bool kill = after <= 0.f && !isDead(actor);
+    // A guest's shot that left it with a sliver (under 1% or half a point) killed it in the
+    // guest's game: it dies here too, now, not on the guest's next hit (Dec 21 test: "30 -> 0"
+    // stood for a second until the guest's "rest of its health" hit came).
+    const bool kill = after <= (std::max)(0.5f, maxHp * 0.01f) && !isDead(actor);
+    if (kill && after > 0.f) actor->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, *avs->health, -(after + 1.f));
     if (kill) xp::notePartyKill(refForm, "a guest's hit");
-    const bool sent = kill ? scriptKill(actor, xp::creditFor(true)) : false;
+    const bool sent = kill ? scriptKill(actor, xp::creditFor(true, refForm)) : false;
     if (logs < 200 || kill) {
         ++logs;
         LOG_D(Sync, "npcs: {:08X} ({}) hit by {} for {:.0f} ({:.1f}% of {:.0f}): health {:.0f} -> {:.0f}{}", refForm,
@@ -1213,6 +1545,7 @@ void hurtPlayer(float points) {
 }
 
 void clear() {
+    g_wantGear.clear();
     {
         std::scoped_lock lock(g_hitMtx);
         g_hits.clear();
@@ -1224,6 +1557,7 @@ void clear() {
         if (m.placed) removeCopy(m.placed, "session over");
     }
     g_mirrors.clear();
+    g_deathChase.clear();
     g_ourIdOfHost.clear();
     g_hostIdOfOurs.clear();
     for (const auto& [id, base] : g_hidden) {
@@ -1247,6 +1581,17 @@ void clear() {
     g_localSeen.clear();
     if (changed) saveLeftOvers();
     publishDebug({});
+}
+
+void applyGear(NetId id, const std::vector<EquippedItem>& items) {
+    auto sorted = items;
+    for (auto& it : sorted) std::sort(it.mods.begin(), it.mods.end());
+    std::sort(sorted.begin(), sorted.end(),
+              [](const EquippedItem& a, const EquippedItem& b) { return a.form != b.form ? a.form < b.form : a.mods < b.mods; });
+    auto& w = g_wantGear[id];
+    if (w.revision != 0 && w.items == sorted) return;
+    w.items = std::move(sorted);
+    ++w.revision;
 }
 
 std::uint32_t hostIdOf(std::uint32_t ours, bool weHost) {

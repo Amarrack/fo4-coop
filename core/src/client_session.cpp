@@ -164,8 +164,12 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (cb_.onContents) cb_.onContents(*holds);
     } else if (auto* got = std::get_if<Collected>(&*msg)) {
         if (got->player != id_ && got->item && cb_.onCollected) cb_.onCollected(*got);
+    } else if (auto* gear = std::get_if<NpcGear>(&*msg)) {
+        if (gear->npc != kInvalidNetId && cb_.onNpcGear) cb_.onNpcGear(*gear);
     } else if (auto* radio = std::get_if<RadioLine>(&*msg)) {
         if (radio->scene && radio->topic && cb_.onRadio) cb_.onRadio(*radio);
+    } else if (auto* kill = std::get_if<KillXp>(&*msg)) {
+        if (kill->player != id_ && kill->actor && kill->xp && kill->xp <= kMaxKillXp && cb_.onKillXp) cb_.onKillXp(*kill);
     } else if (auto* quest = std::get_if<QuestProgress>(&*msg)) {
         if (quest->player != id_ && quest->quest && cb_.onQuest) cb_.onQuest(*quest);
     } else if (auto* door = std::get_if<OpenState>(&*msg)) {
@@ -266,6 +270,11 @@ void ClientSession::useStimpak(PlayerId target) {
 void ClientSession::setArea(std::uint32_t area) {
     if (state_ == State::InSession) send(PlayerArea{id_, area});
 }
+bool ClientSession::catchUp() {
+    if (state_ != State::InSession) return false;
+    send(CatchUp{});
+    return true;
+}
 void ClientSession::giveUp() {
     if (state_ == State::InSession) send(RespawnRequest{});
 }
@@ -317,9 +326,13 @@ void ClientSession::sendContents(ContainerContents contents) {
     send(contents);
 }
 
-void ClientSession::sendCollected(std::uint32_t item) {
-    if (state_ == State::InSession && item) send(Collected{id_, item});
+void ClientSession::sendCollected(std::uint32_t item, std::uint32_t ref) {
+    if (state_ == State::InSession && item) send(Collected{id_, item, ref});
 }
+void ClientSession::sendKillXp(std::uint32_t actor, std::uint16_t xp) {
+    if (state_ == State::InSession && actor && xp && xp <= kMaxKillXp) send(KillXp{id_, actor, xp});
+}
+
 void ClientSession::sendQuest(std::uint32_t quest, QuestChange what, std::uint16_t value) {
     if (state_ == State::InSession && quest && validQuestChange(what)) send(QuestProgress{id_, quest, what, value, false});
 }

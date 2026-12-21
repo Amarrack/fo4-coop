@@ -14,5 +14,8 @@ namespace wp::plugin::load_watch {
 void configure(const Settings& s);  // any thread
 void install();                      // once, when the game's data is ready (game thread)
 bool loading();                      // a loading screen is up (any thread)
+// How many loading screens have ended since the game started (any thread). A change means
+// our character has just arrived somewhere: what the others did meanwhile is asked for.
+int  loadsDone();
 
 }  // namespace wp::plugin::load_watch

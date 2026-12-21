@@ -165,14 +165,17 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         if (!onward.states.empty()) broadcast(onward, peer.id);
     } else if (auto* moves = std::get_if<ObjectMoves>(&*msg)) {
         for (auto& o : moves->objects) o.owner = peer.id;  // whoever sent it owns it
+        noteObjects(moves->objects);
         if (cb_.onObjects) cb_.onObjects(moves->objects, false);
         broadcast(*moves, peer.id);
     } else if (auto* rest = std::get_if<ObjectRest>(&*msg)) {
         for (auto& o : rest->objects) o.owner = peer.id;
+        noteObjects(rest->objects);
         if (cb_.onObjects) cb_.onObjects(rest->objects, true);
         broadcast(*rest, peer.id);
     } else if (auto* gone = std::get_if<ObjectGone>(&*msg)) {
         // About its own object, or about a copy it has of someone else's (it picked it up).
+        noteGone(*gone);
         if (cb_.onObjectGone) cb_.onObjectGone(*gone);
         broadcast(*gone, peer.id);
     } else if (auto* holds = std::get_if<ContainerContents>(&*msg)) {
@@ -183,16 +186,29 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
     } else if (auto* got = std::get_if<Collected>(&*msg)) {
         if (!got->item) return;
         got->player = peer.id;            // a player speaks for itself only
-        if (!collectedIds_.insert(got->item).second) {
+        const bool newRecord = !collectedIds_.count(got->item);
+        if (!noteCollected(*got)) {
             log(LogLevel::Debug, std::format("host: player {} collected {:08X}, which the party already has",
                                              static_cast<int>(peer.id), got->item));
             return;
         }
-        collected_.push_back(*got);
-        log(LogLevel::Info, std::format("host: player {} collected {:08X}; everyone gets it ({} for the party so far)",
-                                        static_cast<int>(peer.id), got->item, collected_.size()));
+        log(LogLevel::Info,
+            newRecord ? std::format("host: player {} collected {:08X}{}; everyone gets it ({} for the party so far)",
+                                    static_cast<int>(peer.id), got->item,
+                                    got->ref ? std::format(" (world copy {:08X})", got->ref) : std::string(),
+                                    collectedIds_.size())
+                      : std::format("host: player {} picked up world copy {:08X} of {:08X}, which the party already has; "
+                                    "everyone switches that copy off",
+                                    static_cast<int>(peer.id), got->ref, got->item));
         if (cb_.onCollected) cb_.onCollected(*got);
         broadcast(*got, peer.id);
+    } else if (auto* kill = std::get_if<KillXp>(&*msg)) {
+        if (!kill->actor || !kill->xp || kill->xp > kMaxKillXp) return;
+        kill->player = peer.id;           // a player speaks for itself only
+        log(LogLevel::Debug, std::format("host: player {} was paid {} kill XP for {:08X}; every player gets it",
+                                         static_cast<int>(peer.id), kill->xp, kill->actor));
+        if (cb_.onKillXp) cb_.onKillXp(*kill);
+        broadcast(*kill, peer.id);
     } else if (auto* quest = std::get_if<QuestProgress>(&*msg)) {
         if (!quest->quest || !validQuestChange(quest->what)) return;
         quest->player = peer.id;          // a player speaks for itself only
@@ -239,6 +255,11 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         setLifeOf(peer.id, life->down);   // a player speaks for itself only
     } else if (auto* stim = std::get_if<StimpakRequest>(&*msg)) {
         decideStimpak(peer.id, stim->target);
+    } else if (std::holds_alternative<CatchUp>(*msg)) {
+        log(LogLevel::Info, std::format("host: player {} is past a loading screen; how the world stands is told again",
+                                        static_cast<int>(peer.id)));
+        sendCatchUp(peer);
+        if (cb_.onCatchUp) cb_.onCatchUp(peer.id);
     } else if (std::holds_alternative<RespawnRequest>(*msg)) {
         if (!down_.count(peer.id)) {
             log(LogLevel::Debug, std::format("host: player {} gives up, but isn't down; ignored", static_cast<int>(peer.id)));
@@ -420,6 +441,41 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
     for (const auto& [ref, open] : openStates_) sendTo(peer, OpenState{kNoPlayer, ref, open});
     // Barrels, cars... that burnt or blew up before this player came.
     for (const auto& [ref, stage] : destruction_) sendTo(peer, Destruction{kNoPlayer, ref, stage});
+    // Items of the world players took before this player came.
+    for (const auto& [ref, owner] : worldGone_) sendTo(peer, ObjectGone{owner, ref});
+}
+
+void HostSession::sendCatchUp(Peer& peer) {
+    // Where everyone is and who is down.
+    for (const auto& [id, area] : area_)
+        if (id != peer.id) sendTo(peer, PlayerArea{id, area});
+    for (PlayerId id : down_) sendTo(peer, PlayerLife{id, true});
+    if (world_) sendTo(peer, *world_);
+    // Doors and lids as they were left, broken things as far as they are broken, items
+    // taken from the world. Each is how it stands now: hearing it twice does no harm.
+    for (const auto& [ref, open] : openStates_) sendTo(peer, OpenState{kNoPlayer, ref, open});
+    for (const auto& [ref, stage] : destruction_) sendTo(peer, Destruction{kNoPlayer, ref, stage});
+    std::size_t gone = 0;
+    for (const auto& [ref, owner] : worldGone_)
+        if (owner != peer.id) {  // what it took itself its own game knows
+            sendTo(peer, ObjectGone{owner, ref});
+            ++gone;
+        }
+    log(LogLevel::Debug, std::format("host: told player {} again: {} doors/lids, {} broken things, {} items taken from the world",
+                                     static_cast<int>(peer.id), openStates_.size(), destruction_.size(), gone));
+}
+
+void HostSession::noteObjects(const std::vector<ObjectState>& objects) {
+    // An item of the world lying somewhere again (dropped back by whoever took it).
+    for (const auto& o : objects)
+        if (o.ref && o.ref < 0xFF000000u && o.itemOf == kNoPlayer) worldGone_.erase(o.ref);
+}
+
+void HostSession::noteGone(const ObjectGone& g) {
+    // Only items of the world itself: an id the game made while playing means another
+    // object in every game, and a copy's owner removes it at once.
+    if (!g.ref || g.ref >= 0xFF000000u) return;
+    if (worldGone_.size() < 20000 || worldGone_.count(g.ref)) worldGone_[g.ref] = g.owner;
 }
 
 void HostSession::onLeave(ConnId conn) {
@@ -553,6 +609,7 @@ std::size_t HostSession::publishMany(const std::vector<ActorState>& states) {
 
 void HostSession::sendObjects(std::vector<ObjectState> objects, bool rest) {
     for (auto& o : objects) o.owner = kHostPlayer;
+    noteObjects(objects);
     for (std::size_t i = 0; i < objects.size(); i += kMaxBatchObjects) {
         std::vector<ObjectState> part(objects.begin() + static_cast<std::ptrdiff_t>(i),
                                       objects.begin() + static_cast<std::ptrdiff_t>(std::min(objects.size(), i + kMaxBatchObjects)));
@@ -633,7 +690,9 @@ void HostSession::sendWorld(const WorldState& world) {
 }
 
 void HostSession::sendObjectGone(std::uint32_t ref, PlayerId owner) {
-    broadcast(ObjectGone{owner == kNoPlayer ? kHostPlayer : owner, ref});
+    const ObjectGone g{owner == kNoPlayer ? kHostPlayer : owner, ref};
+    if (owner == kNoPlayer) noteGone(g);  // the host's own: of the world, or its own drop
+    broadcast(g);
 }
 
 void HostSession::sendContents(ContainerContents contents) {
@@ -642,16 +701,34 @@ void HostSession::sendContents(ContainerContents contents) {
     broadcast(contents);
 }
 
-bool HostSession::sendCollected(std::uint32_t item, bool before) {
-    if (!item || !collectedIds_.insert(item).second) return false;
-    const Collected got{before ? kNoPlayer : kHostPlayer, item};
-    collected_.push_back(got);
+bool HostSession::noteCollected(const Collected& got) {
+    const bool newRecord = collectedIds_.insert(got.item).second;
+    const bool newRef = got.ref && collectedRefs_.insert(got.ref).second;
+    if (!newRecord && !newRef) return false;
+    // Kept for whoever joins later: the record once, and every world copy picked up, so
+    // their game switches those copies off too.
+    if (collected_.size() < 4096) collected_.push_back(got);
+    return true;
+}
+
+bool HostSession::sendCollected(std::uint32_t item, bool before, std::uint32_t ref) {
+    if (!item) return false;
+    const Collected got{before ? kNoPlayer : kHostPlayer, item, ref};
+    if (!noteCollected(got)) return false;
     broadcast(got);
     return true;
 }
 
 void HostSession::sendRadio(const RadioLine& line) {
     if (line.scene && line.topic) broadcast(line);
+}
+
+void HostSession::sendKillXp(std::uint32_t actor, std::uint16_t xp) {
+    if (actor && xp && xp <= kMaxKillXp) broadcast(KillXp{kHostPlayer, actor, xp});
+}
+
+void HostSession::sendNpcGear(const NpcGear& gear) {
+    if (gear.npc != kInvalidNetId) broadcast(gear);
 }
 
 bool HostSession::noteQuest(const QuestProgress& q) {

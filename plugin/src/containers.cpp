@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "crash_log.h"
+#include "furniture.h"
 #include "intro_skip.h"
 #include "npcs.h"
 #include "objects.h"
@@ -30,7 +31,7 @@ std::vector<ContainerChange>   g_out;
 std::vector<ContainerContents> g_outHolds;
 std::vector<std::uint32_t>     g_touched;  // containers our own character just took from or put into
 std::vector<ContainerChange>   g_outMade;  // moves with a holder the game created while playing: ids to translate
-std::atomic<std::uint64_t>   g_seen{0}, g_sent{0}, g_skippedTemp{0};
+std::atomic<std::uint64_t>   g_seen{0}, g_sent{0}, g_skippedTemp{0}, g_skippedSuit{0};
 
 // Game thread only.
 std::unordered_map<std::uint32_t, std::vector<ContainerChange>> g_waiting;  // by container not loaded here yet
@@ -44,6 +45,7 @@ std::unordered_map<std::uint32_t, ContainerContents> g_truth;     // guest: the 
 std::unordered_map<std::uint32_t, clock::time_point> g_touchedAt; // when we last changed a container ourselves
 std::unordered_map<std::uint32_t, int>               g_noList;    // guest: looks at a loaded container with no item list
 clock::time_point g_scanAt{};
+clock::time_point g_retellAt{};  // host: tell every container again then (a guest's CatchUp)
 std::unordered_set<std::uint32_t>                    g_everTouched; // containers a player took from or put into this session
 std::unordered_set<std::uint32_t>                    g_heardHost;   // guest: containers the host's own game has spoken for
 std::unordered_map<std::uint32_t, clock::time_point> g_firstSeen;   // guest: when a container first came near us
@@ -90,6 +92,14 @@ public:
         if (took == put || e.itemCount <= 0 || !e.baseObjectFormID) return RE::BSEventNotifyControl::kContinue;
         const auto other = took ? e.oldContainerFormID : e.newContainerFormID;
         if (other == kPlayerRef) return RE::BSEventNotifyControl::kContinue;
+        // The armor pieces and fusion core of a power armor suit move from the frame into
+        // our inventory as we get in, and back as we get out: that is the suit, not looting
+        // (Dec 21: the guest's copy of the frame was emptied while the host's stand-in
+        // stood next to it in loose T-45 pieces). Each stand-in wears its own copy's.
+        if (furniture::suitTransfer(other)) {
+            g_skippedSuit.fetch_add(1, std::memory_order_relaxed);
+            return RE::BSEventNotifyControl::kContinue;
+        }
         ++g_seen;
         std::scoped_lock lock(g_mtx);
         // A holder the game created while playing has another id in every game: a body of
@@ -106,11 +116,14 @@ public:
 };
 Sink g_sink;
 
-// Does it to our own container. False when it isn't loaded in our game right now.
+// Does it to our own container. False when it isn't loaded in our game right now: a
+// reference whose place is not loaded (we are in another one, or on a loading screen)
+// still exists, but what the console does to it then does not last (Dec 21 test: the host
+// looted a container while the guest was loading, and it stayed full for the guest).
 bool doNow(const ContainerChange& c, bool late) {
     auto* form = RE::TESForm::GetFormByID(c.container);
     auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
-    if (!ref || ref->IsDeleted()) return false;
+    if (!ref || ref->IsDeleted() || !ref->Get3D()) return false;
     const auto target = consoleId(c.container);
     const int count = c.count < 0 ? -c.count : c.count;
     intro_skip::runConsole(std::format("{}.{} {:08X} {}", target, c.count < 0 ? "removeitem" : "additem", c.item, count));
@@ -127,13 +140,31 @@ bool doNow(const ContainerChange& c, bool late) {
     return true;
 }
 
-// Everything a container holds, summed per item record and sorted by it. False when the
-// game has built no item list for it (yet).
+// A weapon's or armour's own parts (OMOD records, sorted), when its stack has its own build.
+std::vector<std::uint32_t> modsOf(RE::TESBoundObject* obj, RE::BGSInventoryItem::Stack* st) {
+    std::vector<std::uint32_t> mods;
+    if (!obj || !st || !st->extra) return mods;
+    const auto type = obj->GetFormType();
+    if (type != RE::ENUM_FORM_ID::kWEAP && type != RE::ENUM_FORM_ID::kARMO) return mods;
+    if (auto* inst = st->extra->GetByType<RE::BGSObjectInstanceExtra>())
+        for (const auto& m : inst->GetIndexData())
+            if (!m.disabled && m.objectID && mods.size() < kMaxModsPerItem) mods.push_back(m.objectID);
+    std::sort(mods.begin(), mods.end());
+    return mods;
+}
+
+bool itemLess(const ContainerItem& a, const ContainerItem& b) {
+    return a.item != b.item ? a.item < b.item : a.mods < b.mods;
+}
+
+// Everything a container holds, summed per item record (and per build, for weapons and
+// armour with their own parts) and sorted by it. False when the game has built no item
+// list for it (yet).
 bool readContents(RE::TESObjectREFR* ref, std::vector<ContainerItem>& out, bool* unrolled = nullptr) {
     auto* inv = ref ? ref->inventoryList : nullptr;
     if (!inv) return false;
     if (unrolled) *unrolled = false;
-    std::map<std::uint32_t, std::int32_t> sums;
+    std::map<std::pair<std::uint32_t, std::vector<std::uint32_t>>, std::int32_t> sums;
     {
         RE::BSAutoReadLock lock(inv->rwLock);
         for (auto& item : inv->data) {
@@ -142,17 +173,16 @@ bool readContents(RE::TESObjectREFR* ref, std::vector<ContainerItem>& out, bool*
             if (unrolled && item.object->Is(RE::ENUM_FORM_ID::kLVLI)) *unrolled = true;
             const auto id = item.object->GetFormID();
             if (id >= 0xFF000000u) continue;  // made while playing: another id in every game
-            std::int32_t n = 0;
             int stacks = 0;
             for (auto* st = item.stackData.get(); st && stacks < 4096; st = st->nextStack.get(), ++stacks)
-                n += static_cast<std::int32_t>(st->count);
-            if (n > 0) sums[id] += n;
+                if (st->count > 0) sums[{id, modsOf(item.object, st)}] += static_cast<std::int32_t>(st->count);
         }
     }
     out.clear();
-    for (const auto& [item, n] : sums) {
+    for (auto& [key, n] : sums) {
+        if (n <= 0) continue;
         if (out.size() >= kMaxContainerItems) break;
-        out.push_back({item, n});
+        out.push_back({key.first, n, key.second});
     }
     return true;
 }
@@ -168,9 +198,68 @@ std::uint64_t hashOf(const std::vector<ContainerItem>& items) {
     for (const auto& it : items) {
         mix(it.item);
         mix(static_cast<std::uint32_t>(it.count));
+        mix(static_cast<std::uint32_t>(it.mods.size()));
+        for (const auto m : it.mods) mix(m);
     }
     return h;
 }
+
+// Attaching parts to an item in an inventory needs three game functions the Address
+// Library has to know (as for the stand-ins' weapons).
+bool partsKnown() {
+    static const bool known = [] {
+        const auto write = RE::ID::BGSInventoryList::FindAndWriteStackDataForItem;
+        const auto data = RE::ID::BGSInventoryItem::GetInstanceData;
+        const auto table = RE::VTABLE::BGSInventoryItem__ModifyModDataFunctor[0];
+        const bool ok = crash_log::knowsId(write.id()) && rtti::inGameImage(write.address()) && crash_log::knowsId(data.id()) &&
+                        rtti::inGameImage(data.address()) && crash_log::knowsId(table.id()) && rtti::inGameImage(table.address());
+        if (!ok)
+            LOG_W(Sync, "containers: the Address Library lacks what attaching weapon parts needs; weapons and armour in "
+                        "containers and bodies are matched by record only, not by their parts");
+        return ok;
+    }();
+    return known;
+}
+
+// Where in an item's list of stacks the one stack without a build of its own is (the one
+// just added), or -1.
+int plainStackIndex(RE::TESObjectREFR* ref, const RE::TESBoundObject* obj) {
+    auto* inv = ref->inventoryList;
+    if (!inv) return -1;
+    RE::BSAutoReadLock lock(inv->rwLock);
+    for (auto& item : inv->data) {
+        if (item.object != obj) continue;
+        int i = 0;
+        for (auto* st = item.stackData.get(); st && i < 4096; st = st->nextStack.get(), ++i)
+            if (!st->extra || !st->extra->GetByType<RE::BGSObjectInstanceExtra>()) return i;
+    }
+    return -1;
+}
+
+// Gives the holder one of `obj` built with exactly these parts: a plain one is added, then
+// each part is attached to that stack with the game's own "change the parts of this
+// inventory item" step. How many parts went on.
+int addBuilt(RE::TESObjectREFR* ref, RE::TESBoundObject* obj, const std::vector<std::uint32_t>& mods) {
+    ref->AddObjectToContainer(obj, RE::BSTSmartPointer<RE::ExtraDataList>{}, 1, nullptr, RE::ITEM_REMOVE_REASON::kNone);
+    const int index = plainStackIndex(ref, obj);
+    if (index < 0) return 0;
+    int attached = 0;
+    for (const auto modId : mods) {
+        auto* modForm = RE::TESForm::GetFormByID(modId);
+        auto* mod = modForm ? modForm->As<RE::BGSMod::Attachment::Mod>() : nullptr;
+        if (!mod) continue;
+        bool ok = false;
+        RE::BGSInventoryItem::CheckStackIDFunctor which(static_cast<std::uint32_t>(index));
+        RE::BGSInventoryItem::ModifyModDataFunctor write(mod, 0, true, &ok);
+        ref->FindAndWriteStackDataForInventoryItem(obj, which, write);
+        if (ok) ++attached;
+    }
+    return attached;
+}
+
+// Per container and record: how many times its builds were made anew here. A build our
+// game won't take would otherwise be made again at every word.
+std::map<std::pair<std::uint32_t, std::uint32_t>, int> g_rebuilt;
 
 // Our own changes of the last moments, by container (game thread).
 void noteTouched(clock::time_point now) {
@@ -268,6 +357,19 @@ void tellContents(clock::time_point now) {
     }
 }
 
+// Changes heard while a container wasn't loaded here, no longer needed.
+void dropWaiting(std::uint32_t container) {
+    const auto w = g_waiting.find(container);
+    if (w == g_waiting.end()) return;
+    g_waitingCount -= (std::min)(g_waitingCount, w->second.size());
+    if (g_logs < 300) {
+        ++g_logs;
+        LOG_I(Sync, "containers: {:08X} now holds what the other game says; the {} changes kept for it are in that already",
+              container, w->second.size());
+    }
+    g_waiting.erase(w);
+}
+
 // Makes our own container hold what another game's holds: on a guest the host's, or
 // another guest's where the host has nothing loaded; on the host a guest's, for a
 // container the host's game has only now loaded. False when that has to wait (not loaded
@@ -305,30 +407,85 @@ bool makeEqual(const ContainerContents& c, clock::time_point now) {
         LOG_I(Sync, "containers: {:08X} ({}) had no item list in our game; emptied and filled with player {}'s {} kinds of items",
               c.container, nameOfRef(ref), static_cast<int>(c.from), c.items.size());
         g_told[c.container] = hashOf(c.items);
+        dropWaiting(c.container);
         return true;
     }
-    std::map<std::uint32_t, std::int32_t> diff;
-    for (const auto& it : c.items) diff[it.item] += it.count;
-    for (const auto& it : ours) diff[it.item] -= it.count;
-    int calls = 0, added = 0, removed = 0;
+    // By record, then by build: the same record with other parts counts as another item.
+    using Builds = std::map<std::vector<std::uint32_t>, std::int32_t>;
+    std::map<std::uint32_t, std::pair<Builds, Builds>> diff;  // record -> (theirs, ours)
+    for (const auto& it : c.items)
+        if (it.count > 0) diff[it.item].first[it.mods] += it.count;
+    for (const auto& it : ours)
+        if (it.count > 0) diff[it.item].second[it.mods] += it.count;
+    int calls = 0, added = 0, removed = 0, rebuilt = 0;
     bool more = false;
     std::string what;
-    for (const auto& [item, d] : diff) {
-        if (d == 0) continue;
+    const auto total = [](const Builds& b) {
+        std::int32_t n = 0;
+        for (const auto& [m, k] : b) n += k;
+        return n;
+    };
+    const auto anyBuild = [](const Builds& b) {
+        return std::any_of(b.begin(), b.end(), [](const auto& e) { return !e.first.empty(); });
+    };
+    for (const auto& [item, sides] : diff) {
+        const auto& [theirs, mine] = sides;
+        if (theirs == mine) continue;
         // A "one of these at random" list our game has not rolled yet is left alone.
-        if (const auto* f = RE::TESForm::GetFormByID(item); !f || f->Is(RE::ENUM_FORM_ID::kLVLI)) continue;
+        auto* f = RE::TESForm::GetFormByID(item);
+        if (!f || f->Is(RE::ENUM_FORM_ID::kLVLI)) continue;
         if (calls >= 80) {
             more = true;  // the rest at the next look
             break;
         }
+        const std::int32_t want = total(theirs), have = total(mine);
+        auto* obj = f->As<RE::TESBoundObject>();
+        auto& tries = g_rebuilt[{c.container, item}];
+        // Built differently (a pipe pistol here, a pipe rifle there): ours of that record
+        // are taken away and theirs are made, part by part.
+        if ((anyBuild(theirs) || anyBuild(mine)) && obj && tries < 2 && partsKnown()) {
+            ++tries;
+            ++rebuilt;
+            if (have > 0) {
+                intro_skip::runConsole(std::format("{}.removeitem {:08X} {}", target, item, have));
+                ++calls;
+            }
+            int made = 0, parts = 0, partsWanted = 0;
+            for (const auto& [mods, n] : theirs) {
+                if (mods.empty()) continue;
+                for (std::int32_t k = 0; k < n && made < 20; ++k, ++made) {
+                    parts += addBuilt(ref, obj, mods);
+                    partsWanted += static_cast<int>(mods.size());
+                    ++calls;
+                }
+            }
+            if (const auto plain = theirs.find(std::vector<std::uint32_t>{}); plain != theirs.end() && plain->second > 0) {
+                intro_skip::runConsole(std::format("{}.additem {:08X} {}", target, item, plain->second));
+                ++calls;
+            }
+            removed += have;
+            added += want;
+            if (g_truthLogs < 400) {
+                ++g_truthLogs;
+                LOG_I(Sync, "containers: {:08X} ({}): {} {} built differently here; ours ({}) taken away, theirs ({}) made with "
+                            "{} of {} parts attached",
+                      c.container, nameOfRef(ref), nameOf(item), want == 1 ? "is" : "are", have, want, parts, partsWanted);
+            }
+            continue;
+        }
+        const std::int32_t d = want - have;
+        if (d == 0) continue;
         ++calls;
         intro_skip::runConsole(std::format("{}.{} {:08X} {}", target, d > 0 ? "additem" : "removeitem", item, d > 0 ? d : -d));
         (d > 0 ? added : removed) += d > 0 ? d : -d;
         if (calls <= 8) what += std::format("{}{}{} {}", what.empty() ? "" : ", ", d > 0 ? "+" : "-", d > 0 ? d : -d, nameOf(item));
     }
+    if (rebuilt > 0) what += std::format("{}{} records rebuilt with their parts", what.empty() ? "" : ", ", rebuilt);
     // What we hold now is what they said: nothing to say back about it (a guest), and
     // for the host the next look tells everyone, as its own word.
     if (!more && !g_host) g_told[c.container] = hashOf(c.items);
+    // Changes kept for when it loaded are in that word already: done twice they'd be wrong.
+    if (!more) dropWaiting(c.container);
     if (calls == 0) {
         ++g_truthSame;
         return true;
@@ -408,7 +565,7 @@ void apply(const ContainerChange& in) {
         if (it != items.end()) it->count = (std::max)(0, it->count + c.count);
         else if (c.count > 0) items.push_back({c.item, c.count});
         std::erase_if(items, [](const ContainerItem& i) { return i.count <= 0; });
-        std::sort(items.begin(), items.end(), [](const ContainerItem& a, const ContainerItem& b) { return a.item < b.item; });
+        std::sort(items.begin(), items.end(), itemLess);
     }
     if (g_waitingCount >= 8000) return;
     g_waiting[c.container].push_back(c);
@@ -483,9 +640,24 @@ void playerJoined() {
         if (g_outHolds.size() < 2000) g_outHolds.push_back(c);  // keeps whose word it was
 }
 
+void catchUp(int player) {
+    if (!g_on || !g_truthOn || !g_host) return;
+    LOG_I(Sync, "containers: player {} is past a loading screen; the {} containers around the players are told again now and in 5 s",
+          player, g_told.size());
+    g_told.clear();
+    g_retellAt = clock::now() + std::chrono::seconds(5);
+    std::scoped_lock lock(g_mtx);
+    for (const auto& [id, c] : g_truth)
+        if (g_outHolds.size() < 2000) g_outHolds.push_back(c);  // guests' words about what we have not loaded
+}
+
 void onFrame() {
     if (!g_on || !g_active) return;
     const auto now = clock::now();
+    if (g_retellAt != clock::time_point{} && now >= g_retellAt) {
+        g_retellAt = {};
+        g_told.clear();  // the second round, for a guest whose character has only now arrived
+    }
     // Once a second, what the containers around the players hold.
     // Our own moves with a holder the game created while playing: the host's id of it, if
     // it is an actor npcs knows (a body); anything else has no id the others know.
@@ -516,7 +688,8 @@ void onFrame() {
     noteTouched(now);
     for (auto it = g_waiting.begin(); it != g_waiting.end();) {
         auto* form = RE::TESForm::GetFormByID(it->first);
-        if (!form || !form->As<RE::TESObjectREFR>()) {
+        auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
+        if (!ref || ref->IsDeleted() || !ref->Get3D()) {  // not loaded here yet
             ++it;
             continue;
         }
@@ -541,11 +714,11 @@ void onFrame() {
     if (now - g_summaryAt > std::chrono::seconds(30)) {
         g_summaryAt = now;
         LOG_D(Sync, "containers: so far {} moves between us and a container seen ({} sent, {} skipped because the holder was "
-                    "created while playing); {} heard from others, {} done here ({} of them after the container loaded), {} "
+                    "created while playing, {} left out as a power armor suit going on or off); {} heard from others, {} done here ({} of them after the container loaded), {} "
                     "waiting for {} containers to load. The host's word: {} told by us ({} of them bodies; {} looks found no rolled item list, {} empty untouched ones not told), "
                     "{} heard, {} already the same, {} made the same, {} waiting; as the host {} guests' words kept, {} not needed; "
                     "{} words about a body we have no actor for",
-              g_seen.load(), g_sent.load(), g_skippedTemp.load(), g_got, g_applied, g_late, g_waitingCount, g_waiting.size(),
+              g_seen.load(), g_sent.load(), g_skippedTemp.load(), g_skippedSuit.load(), g_got, g_applied, g_late, g_waitingCount, g_waiting.size(),
               g_toldCount, g_bodiesTold, g_unread, g_emptyUntold, g_truthGot, g_truthSame, g_truthFixed, g_truth.size(), g_wordKept,
               g_wordIgnored, g_bodiesUnknown);
     }
@@ -557,6 +730,7 @@ void clear() {  // game thread (posted by the session when it ends)
     g_waiting.clear();
     g_waitingCount = 0;
     g_told.clear();
+    g_retellAt = {};
     g_truth.clear();
     g_touchedAt.clear();
     g_noList.clear();

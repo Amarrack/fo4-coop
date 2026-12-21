@@ -37,6 +37,9 @@ bool companionKey(Settings& s, const std::string& key, const std::string& val) {
         for (const auto& id : splitList(val))
             if (!id.empty()) s.companionRefs.push_back(static_cast<std::uint32_t>(std::stoul(id, nullptr, 16)));
     } else if (key == "npc_gait_fix") s.npcGaitFix = toBool(val);
+    else if (key == "npc_dead_resend") s.npcDeadResend = std::stoi(val);
+    else if (key == "npc_native_kill") s.npcNativeKill = toBool(val);
+    else if (key == "npc_suppress_after") s.npcSuppressAfter = std::stoi(val);
     else return false;
     return true;
 }
@@ -171,6 +174,7 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "xp_share") s.xpShare = toBool(val);
         else if (key == "npc_damage") s.npcDamage = toBool(val);
         else if (key == "npc_spawned") s.npcSpawned = toBool(val);
+        else if (key == "npc_gear") s.npcGear = toBool(val);
         else if (key == "npc_suppress_local") s.npcSuppressLocal = toBool(val);
         else if (key == "npc_restrain") s.npcRestrain = toBool(val);
         else if (key == "npc_cleanup") s.npcCleanup = toBool(val);
@@ -198,8 +202,11 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "trigger_sync") s.triggerSync = toBool(val);
         else if (key == "sync_destruction") s.syncDestruction = toBool(val);
         else if (key == "radio_sync") s.radioSync = toBool(val);
+        else if (key == "radio_restart") s.radioRestart = toBool(val);
         else if (key == "sync_furniture") s.syncFurniture = toBool(val);
         else if (key == "furniture_lock") s.furnitureLock = toBool(val);
+        else if (key == "sync_power_armor") s.syncPowerArmor = toBool(val);
+        else if (key == "power_armor_animated") s.powerArmorAnimated = toBool(val);
         // A second chain: MSVC refuses one else-if chain longer than about 128 links (no key
         // of the chain above starts with "log_", which the last link below catches).
         if (key == "aggro_rules") s.aggroRules = toBool(val);

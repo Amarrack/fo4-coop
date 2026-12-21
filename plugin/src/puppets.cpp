@@ -976,6 +976,8 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
                 p.cooldown = 0;
             }
             p.seatUse = 0;
+            p.suitUse = 0;
+            p.suitTheirs = 0;
             continue;
         }
         if (p.away) {
@@ -984,9 +986,41 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
             p.cooldown = 0;
             LOG_I(Spawn, "avatar {} ('{}') is in our area again ({:08X}): placing its stand-in here", s.id, p.name, ourArea);
         }
+        // Our copy of the power armor frame its player is in or getting into: its stand-in
+        // gets into it, and nobody else here can (furniture.h).
+        const bool inSuit = (s.flags & ActorFlags::kPowerArmor) && s.furniture && furniture::powerArmorOn();
+        if (inSuit) {
+            // Once found it is kept: the frame is gone from the world while the stand-in wears it.
+            if (p.suitTheirs != s.furniture || !p.suitUse) {
+                auto* ours = furniture::findSuit(s.furniture, s.furnitureBase, s.pos);
+                // Both players got into the same suit at once: ours stays ours here.
+                if (ours && ours->GetFormID() == furniture::ownSuitId()) {
+                    if (p.suitMissing != s.furniture)
+                        LOG_W(Sync, "power armor: avatar {} ('{}') is in {:08X}, the suit our own character is in here; "
+                                    "its stand-in stays out of it",
+                              s.id, p.name, ours->GetFormID());
+                    ours = nullptr;
+                    p.suitMissing = s.furniture;
+                }
+                p.suitUse = ours ? ours->GetFormID() : 0;
+                p.suitTheirs = s.furniture;
+                if (!ours && p.suitMissing != s.furniture) {
+                    p.suitMissing = s.furniture;
+                    LOG_W(Sync, "power armor: avatar {} ('{}') is in {:08X} (record {:08X}), which our game doesn't have "
+                                "near there: its stand-in stays out of power armor",
+                          s.id, p.name, s.furniture, s.furnitureBase);
+                }
+            }
+        } else {
+            p.suitUse = 0;
+            p.suitTheirs = 0;
+            p.suitMissing = 0;
+        }
         // Our copy of the furniture its player is using: kept off-limits here (furniture_lock),
         // and its stand-in is put into it (sync_furniture).
-        {
+        if (s.flags & ActorFlags::kPowerArmor) {
+            p.seatUse = 0;  // a suit is never sat in (also with sync_power_armor = 0 here)
+        } else {
             auto* ours = (s.furniture && (furniture::syncOn() || furniture::lockOn()))
                              ? furniture::findOurs(s.furniture, s.furnitureBase, s.pos)
                              : nullptr;
@@ -1099,7 +1133,8 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
             logState(actor, s, p.animWrites, p.following, p.eventsPlayed, p.eventsRefused);
             p.animWrites = 0;
         }
-        if (!seat(actor, p, s)) {  // in furniture, the game places and animates it
+        // Getting into or out of power armor, then in furniture: the game places and animates it.
+        if (!suit(actor, p, s) && !seat(actor, p, s)) {
             trackDrift(actor, p, s);
             move(actor, p, s);
             straighten(actor, p.tiltLogs);
@@ -1111,7 +1146,9 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
         // onto a stand-in whose 3D is still being built is the prime suspect in the gear crash.
         if (actor->Get3D()) ++p.readyTicks;
         else p.readyTicks = 0;
-        if (syncGear_ && p.readyTicks >= 2 * kTickRate && view.gear && view.gear->revision != p.gearRevision) {
+        // Not while it climbs into or out of a suit: the game is moving the suit's pieces then.
+        const bool suitBusy = p.suitStage == 1 || p.suitStage == 2 || p.suitStage == 4;
+        if (syncGear_ && !suitBusy && p.readyTicks >= 2 * kTickRate && view.gear && view.gear->revision != p.gearRevision) {
             applyGear(p, actor, *view.gear);
             p.gearRevision = view.gear->revision;
         }
@@ -1144,8 +1181,11 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
     }
     {
         std::vector<furniture::User> users;
-        for (const auto& [id, p] : puppets_)
-            if (p.seatUse && seen.contains(id)) users.push_back({id, p.seatUse, p.name});
+        for (const auto& [id, p] : puppets_) {
+            if (!seen.contains(id)) continue;
+            if (p.seatUse) users.push_back({id, p.seatUse, p.name});
+            if (p.suitUse) users.push_back({id, p.suitUse, p.name});
+        }
         furniture::setUsers(users);
     }
     for (auto it = puppets_.begin(); it != puppets_.end();) {
@@ -1612,8 +1652,44 @@ void checkGear(RE::Actor* a, const std::vector<EquippedItem>& wanted) {
 
 }  // namespace
 
+// Another actor (a guest's copy of one of the host's) is given and equips this item, built
+// with these parts when it has any (as a stand-in's weapon).
+bool equipItemLike(RE::Actor* a, const EquippedItem& item) {
+    if (!a) return false;
+    anim_spy::Origin origin("our gear change");
+    if (!item.mods.empty() && nativeEquipModded(a, item.form, item.mods)) return true;
+    // A plain one: whatever build of it the actor has is replaced by the record's own.
+    if (hasItem(a, item.form)) intro_skip::runConsole(std::format("\"{:08X}\".removeitem {:08X} 99", a->GetFormID(), item.form));
+    return nativeEquip(a, item.form, true, true);
+}
+
+// ... and this item is taken off and out of its inventory.
+bool takeOffItem(RE::Actor* a, std::uint32_t formId) {
+    if (!a) return false;
+    anim_spy::Origin origin("our gear change");
+    nativeEquip(a, formId, false);
+    if (hasItem(a, formId)) intro_skip::runConsole(std::format("\"{:08X}\".removeitem {:08X} 99", a->GetFormID(), formId));
+    return true;
+}
+
+
 // Queues the calls that turn what the stand-in wears into what its player wears.
-void Puppets::applyGear(Puppet& p, RE::Actor* actor, const Equipment& gear) {
+void Puppets::applyGear(Puppet& p, RE::Actor* actor, const Equipment& sent) {
+    // Power armor pieces come with the suit: a stand-in wears them by getting into its own
+    // copy of its player's frame (furniture.h). Put on by hand they were loose T-45 parts
+    // on an unarmored body (Dec 21), and taken off by hand they would strip the suit.
+    static const auto* paPiece = RE::TESForm::GetFormByEditorID<RE::BGSKeyword>("ArmorTypePower");
+    Equipment gear = sent;
+    if (paPiece) {
+        const auto before = gear.items.size();
+        std::erase_if(gear.items, [](const EquippedItem& it) {
+            auto* form = RE::TESForm::GetFormByID(it.form);
+            auto* armor = form ? form->As<RE::TESObjectARMO>() : nullptr;
+            return armor && static_cast<RE::BGSKeywordForm*>(armor)->HasKeyword(paPiece);
+        });
+        if (gear.items.size() != before)
+            LOG_D(Gear, "{} power armor pieces left to the suit (not put on by hand)", before - gear.items.size());
+    }
     auto has = [](const std::vector<EquippedItem>& list, const EquippedItem& it) {
         return std::find(list.begin(), list.end(), it) != list.end();
     };
@@ -1744,7 +1820,8 @@ void Puppets::applyGear(Puppet& p, RE::Actor* actor, const Equipment& gear) {
         }});
     }
     p.wornItems = gear.items;
-    if (gearHidden_ && p.jobs.size() > firstJob) {
+    // Not hidden while in a suit: disabling an actor in power armor may drop it out of the suit.
+    if (gearHidden_ && p.suitStage == 0 && p.jobs.size() > firstJob) {
         // Hidden while it changes: the game builds the body once, with everything on.
         p.jobs.insert(p.jobs.begin() + static_cast<std::ptrdiff_t>(firstJob),
                       Job{"Disable (gear change)", [](RE::Actor* a, CallbackPtr cb) { return callOn(a, "Disable", cb, false); }});
@@ -1835,6 +1912,12 @@ void Puppets::remove(Puppet& p) {
         LOG_I(Spawn, "removing stand-in {:08X} ('{}')", ref->GetFormID(), p.name);
 
         p.following = false;
+        // A stand-in in power armor gets out first, so our copy of the frame stays in the world.
+        if (auto* a = ref->As<RE::Actor>(); a && p.suitRef && furniture::inPowerArmor(a)) {
+            const bool sent = scriptSwitchToPowerArmor(a, nullptr);
+            LOG_I(Sync, "power armor: stand-in {:08X} is taken away; out of {:08X} first ({})", a->GetFormID(), p.suitRef,
+                  sent ? "call sent" : "call NOT sent");
+        }
         anim_drive::release(ref->As<RE::Actor>());
         // Disable(bool abFadeOut): every argument must be given, or Papyrus logs
         // "Incorrect number of arguments passed. Expected 1, got 0" (retests 3-5).
@@ -1854,6 +1937,148 @@ void Puppets::remove(Puppet& p) {
     p.seatWait = 0;
     p.seatTries = 0;
     p.seatCheck = false;
+    p.suitRef = 0;
+    p.suitStage = 0;
+    p.suitWait = 0;
+    p.suitTries = 0;
+    p.suitLook = 0;
+    p.suitRefits = 0;
+    p.suitGaveUp = 0;
+}
+
+// Power armor (furniture.h). True while the stand-in climbs into or out of a suit: then
+// the game moves and animates it, and nothing of ours may. While it wears the suit its
+// movement is copied as always (false).
+bool Puppets::suit(RE::Actor* actor, Puppet& p, const ActorState& s) {
+    const std::uint32_t want = p.suitGaveUp != p.suitUse ? p.suitUse : 0;
+    if (!p.suitUse) p.suitGaveUp = 0;
+    const bool busy = p.suitStage == 1 || p.suitStage == 2 || p.suitStage == 4;
+    if (p.suitWait > 0) {
+        --p.suitWait;
+        return busy;
+    }
+    // Movement and animation start again from nothing: the suit has its own body and graph.
+    auto fresh = [&] {
+        if (p.driven) anim_drive::release(p.driven);
+        p.driven = nullptr;
+        p.haveFrameTarget = false;
+        p.animMoving = -1;
+        p.gait = -1;
+        p.sprintOn = -1;
+        p.weaponWant = -1;
+        p.sneakWant = -1;
+    };
+    const bool in = furniture::inPowerArmor(actor);
+    if (p.suitStage == 4) {  // getting out: done?
+        if (in && p.suitTries < 3) {
+            ++p.suitTries;
+            const bool sent = scriptSwitchToPowerArmor(actor, nullptr);
+            LOG_W(Sync, "power armor: avatar {}'s stand-in is still in its suit; out again, try {} ({})", s.id,
+                  p.suitTries, sent ? "call sent" : "call NOT sent");
+            p.suitWait = 3 * kTickRate;
+            return true;
+        }
+        LOG_I(Sync, "power armor: avatar {}'s stand-in is {} of its suit", s.id, in ? "STILL NOT out" : "out");
+        p.suitStage = 0;
+        p.suitTries = 0;
+        fresh();
+        return false;
+    }
+    if ((!want || want != p.suitRef) && p.suitRef) {
+        // Its player got out (or into another frame): the stand-in gets out where it stands,
+        // and our frame is left there, as its player's is.
+        const bool wasIn = p.suitStage == 3 || in;
+        p.suitRef = 0;
+        p.suitTries = 0;
+        p.suitRefits = 0;
+        if (!wasIn) {
+            p.suitStage = 0;
+            fresh();
+            return false;
+        }
+        fresh();
+        const bool sent = scriptSwitchToPowerArmor(actor, nullptr);
+        LOG_I(Sync, "power armor: avatar {} ('{}') got out of its suit; its stand-in gets out ({})", s.id, p.name,
+              sent ? "call sent" : "call NOT sent");
+        p.suitStage = 4;
+        p.suitWait = 3 * kTickRate;
+        return true;
+    }
+    if (!want) {
+        p.suitTries = 0;
+        p.suitRefits = 0;
+        return false;
+    }
+    auto* form = RE::TESForm::GetFormByID(want);
+    auto* frame = form ? form->As<RE::TESObjectREFR>() : nullptr;
+    if (want != p.suitRef) {
+        if (!actor->Get3D() || !frame) return false;
+        fresh();
+        const auto at = actor->GetPosition();
+        const auto fp = frame->GetPosition();
+        const float meters = std::hypot(at.x - fp.x, at.y - fp.y) / 70.f;
+        // The game's own way first (its enter animation, as on its player's PC); the frame
+        // has to be right there for that. Otherwise, and on any later try, at once.
+        const bool animated = furniture::powerArmorAnimated() && p.suitTries == 0 && meters < 3.f && frame->Get3D() &&
+                              !frame->IsDisabled();
+        const bool sent = animated ? scriptActivateBy(frame, actor) : scriptSwitchToPowerArmor(actor, frame);
+        ++p.suitTries;
+        LOG_I(Sync, "power armor: avatar {} ('{}') is in {:08X} (ours {:08X}, {:.1f} m from its stand-in); {}, try {} ({})",
+              s.id, p.name, s.furniture, want, meters,
+              animated ? "its stand-in climbs in (the frame's own activation)" : "its stand-in is put in at once (SwitchToPowerArmor)",
+              p.suitTries, sent ? "call sent" : "call NOT sent");
+        p.suitRef = want;
+        p.suitStage = animated ? 1 : 2;
+        p.suitWait = (animated ? 4 : 2) * kTickRate;
+        return true;
+    }
+    if (p.suitStage == 1 || p.suitStage == 2) {
+        if (in) {
+            LOG_I(Sync, "power armor: avatar {}'s stand-in is in {:08X} ({}, try {})", s.id, want,
+                  p.suitStage == 1 ? "climbed in" : "put in at once", p.suitTries);
+            p.suitStage = 3;
+            p.suitLook = 0;
+            fresh();
+            return false;
+        }
+        if (p.suitTries < 3) {
+            LOG_W(Sync, "power armor: avatar {}'s stand-in did NOT get into {:08X} ({}); trying again at once", s.id, want,
+                  p.suitStage == 1 ? "climbing in" : "put in at once");
+            p.suitRef = 0;  // the next update puts it in again
+            p.suitStage = 0;
+            return true;
+        }
+        LOG_W(Sync, "power armor: avatar {}'s stand-in did NOT get into {:08X} after {} tries; it stays out, and the "
+                    "frame stays blocked here while its player wears it",
+              s.id, want, p.suitTries);
+        p.suitGaveUp = want;
+        p.suitRef = 0;
+        p.suitStage = 0;
+        return false;
+    }
+    if (p.suitStage == 3 && ++p.suitLook >= kTickRate) {
+        p.suitLook = 0;
+        if (!in) {
+            // Its own AI may take an NPC out of power armor when there is no fight.
+            if (p.suitRefits < 5 && frame) {
+                ++p.suitRefits;
+                fresh();
+                const bool sent = scriptSwitchToPowerArmor(actor, frame);
+                LOG_W(Sync, "power armor: avatar {}'s stand-in left {:08X} by itself while its player is still in; put "
+                            "back at once ({} of 5) ({})",
+                      s.id, want, p.suitRefits, sent ? "call sent" : "call NOT sent");
+                p.suitStage = 2;
+                p.suitWait = 2 * kTickRate;
+                return true;
+            }
+            LOG_W(Sync, "power armor: avatar {}'s stand-in keeps leaving {:08X}; it stays out, the frame stays blocked here",
+                  s.id, want);
+            p.suitGaveUp = want;
+            p.suitRef = 0;
+            p.suitStage = 0;
+        }
+    }
+    return false;
 }
 
 // Furniture (furniture.h). True while the stand-in is in furniture (or being put in):
@@ -2223,6 +2448,12 @@ bool scriptBlockActivation(RE::TESObjectREFR* ref, bool blocked, bool hideText) 
 }
 bool scriptSnapInto(RE::Actor* actor, RE::TESObjectREFR* furniture) {
     return actor && furniture && fire(actor, "SnapIntoInteraction", furniture);
+}
+bool scriptSwitchToPowerArmor(RE::Actor* actor, RE::TESObjectREFR* frame) {
+    return actor && fire(actor, "SwitchToPowerArmor", frame);  // null frame = None: get out
+}
+bool scriptActivateBy(RE::TESObjectREFR* ref, RE::TESObjectREFR* by) {
+    return ref && by && fire(ref, "Activate", by, true);
 }
 
 }  // namespace wp::plugin
