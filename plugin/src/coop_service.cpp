@@ -479,6 +479,15 @@ void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
             s.furniture = seat.ref;
             s.furnitureBase = seat.base;
         }
+        // The power armor we are in or getting into: the others put our stand-in into their
+        // copy of that frame (and nobody else can take it). Same fields, kPowerArmor set.
+        if (furniture::powerArmorOn()) {
+            if (const auto suit = furniture::ownSuit(); suit.ref) {
+                s.furniture = suit.ref;
+                s.furnitureBase = suit.base;
+                s.flags |= ActorFlags::kPowerArmor;
+            }
+        }
 
         if (settings.animSync) sampleAnimation(player, s);
 

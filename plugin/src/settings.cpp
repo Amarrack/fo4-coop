@@ -202,6 +202,8 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "radio_restart") s.radioRestart = toBool(val);
         else if (key == "sync_furniture") s.syncFurniture = toBool(val);
         else if (key == "furniture_lock") s.furnitureLock = toBool(val);
+        else if (key == "sync_power_armor") s.syncPowerArmor = toBool(val);
+        else if (key == "power_armor_animated") s.powerArmorAnimated = toBool(val);
         // A second chain: MSVC refuses one else-if chain longer than about 128 links (no key
         // of the chain above starts with "log_", which the last link below catches).
         if (key == "aggro_rules") s.aggroRules = toBool(val);

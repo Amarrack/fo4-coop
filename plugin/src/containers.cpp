@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "crash_log.h"
+#include "furniture.h"
 #include "intro_skip.h"
 #include "npcs.h"
 #include "objects.h"
@@ -30,7 +31,7 @@ std::vector<ContainerChange>   g_out;
 std::vector<ContainerContents> g_outHolds;
 std::vector<std::uint32_t>     g_touched;  // containers our own character just took from or put into
 std::vector<ContainerChange>   g_outMade;  // moves with a holder the game created while playing: ids to translate
-std::atomic<std::uint64_t>   g_seen{0}, g_sent{0}, g_skippedTemp{0};
+std::atomic<std::uint64_t>   g_seen{0}, g_sent{0}, g_skippedTemp{0}, g_skippedSuit{0};
 
 // Game thread only.
 std::unordered_map<std::uint32_t, std::vector<ContainerChange>> g_waiting;  // by container not loaded here yet
@@ -91,6 +92,14 @@ public:
         if (took == put || e.itemCount <= 0 || !e.baseObjectFormID) return RE::BSEventNotifyControl::kContinue;
         const auto other = took ? e.oldContainerFormID : e.newContainerFormID;
         if (other == kPlayerRef) return RE::BSEventNotifyControl::kContinue;
+        // The armor pieces and fusion core of a power armor suit move from the frame into
+        // our inventory as we get in, and back as we get out: that is the suit, not looting
+        // (Dec 21: the guest's copy of the frame was emptied while the host's stand-in
+        // stood next to it in loose T-45 pieces). Each stand-in wears its own copy's.
+        if (furniture::suitTransfer(other)) {
+            g_skippedSuit.fetch_add(1, std::memory_order_relaxed);
+            return RE::BSEventNotifyControl::kContinue;
+        }
         ++g_seen;
         std::scoped_lock lock(g_mtx);
         // A holder the game created while playing has another id in every game: a body of
@@ -705,11 +714,11 @@ void onFrame() {
     if (now - g_summaryAt > std::chrono::seconds(30)) {
         g_summaryAt = now;
         LOG_D(Sync, "containers: so far {} moves between us and a container seen ({} sent, {} skipped because the holder was "
-                    "created while playing); {} heard from others, {} done here ({} of them after the container loaded), {} "
+                    "created while playing, {} left out as a power armor suit going on or off); {} heard from others, {} done here ({} of them after the container loaded), {} "
                     "waiting for {} containers to load. The host's word: {} told by us ({} of them bodies; {} looks found no rolled item list, {} empty untouched ones not told), "
                     "{} heard, {} already the same, {} made the same, {} waiting; as the host {} guests' words kept, {} not needed; "
                     "{} words about a body we have no actor for",
-              g_seen.load(), g_sent.load(), g_skippedTemp.load(), g_got, g_applied, g_late, g_waitingCount, g_waiting.size(),
+              g_seen.load(), g_sent.load(), g_skippedTemp.load(), g_skippedSuit.load(), g_got, g_applied, g_late, g_waitingCount, g_waiting.size(),
               g_toldCount, g_bodiesTold, g_unread, g_emptyUntold, g_truthGot, g_truthSame, g_truthFixed, g_truth.size(), g_wordKept,
               g_wordIgnored, g_bodiesUnknown);
     }

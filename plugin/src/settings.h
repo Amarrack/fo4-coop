@@ -174,6 +174,8 @@ struct Settings {
     bool                     restoreDifficulty = true; // ... and goes back to its own when the session ends
     bool                     syncFurniture = true;   // a stand-in goes into the crafting station, chair or bed its player uses
     bool                     furnitureLock = true;   // ... and nobody else can use that piece meanwhile
+    bool                     syncPowerArmor = true;  // a stand-in gets into and out of the same power armor frame as its player
+    bool                     powerArmorAnimated = true;  // ... with the game's enter animation first (else at once)
     bool                     npcCleanup = true;      // after a load: undo what a save kept from a session (copies, hidden actors)
     // Who enemies attack (host): see wp/threat.h. Percentages and seconds as in the INI.
     bool                     aggroRules = true;      // the host works out each enemy's target by the threat rules
