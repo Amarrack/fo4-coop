@@ -984,7 +984,7 @@ void apply(const std::vector<View>& views) {
             } else if (m.killTries < 3 && now >= m.killAt) {
                 ++m.killTries;
                 m.killAt = now + std::chrono::seconds(2);
-                auto* credit = xp::creditFor(m.partyKill);
+                auto* credit = xp::creditFor(m.partyKill, m.localRef);
                 const bool sent = scriptKill(actor, credit);
                 LOG_I(Sync, "npc {:08X} ({}): dead on the host{}; killing our copy{} (try {}): {}", v.refForm, m.name,
                       m.partyKill ? ", killed by the party" : "", credit ? " in our name (kill XP)" : "", m.killTries,
@@ -1184,7 +1184,7 @@ void applyHit(std::uint32_t refForm, float fraction, NetId attacker) {
     aggro::noteHit(refForm, attacker, (std::min)(fraction, 1.2f));  // threat for the one who did it
     const bool kill = after <= 0.f && !isDead(actor);
     if (kill) xp::notePartyKill(refForm, "a guest's hit");
-    const bool sent = kill ? scriptKill(actor, xp::creditFor(true)) : false;
+    const bool sent = kill ? scriptKill(actor, xp::creditFor(true, refForm)) : false;
     if (logs < 200 || kill) {
         ++logs;
         LOG_D(Sync, "npcs: {:08X} ({}) hit by {} for {:.0f} ({:.1f}% of {:.0f}): health {:.0f} -> {:.0f}{}", refForm,

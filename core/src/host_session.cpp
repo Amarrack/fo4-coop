@@ -193,6 +193,13 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
                                         static_cast<int>(peer.id), got->item, collected_.size()));
         if (cb_.onCollected) cb_.onCollected(*got);
         broadcast(*got, peer.id);
+    } else if (auto* kill = std::get_if<KillXp>(&*msg)) {
+        if (!kill->actor || !kill->xp || kill->xp > kMaxKillXp) return;
+        kill->player = peer.id;           // a player speaks for itself only
+        log(LogLevel::Debug, std::format("host: player {} was paid {} kill XP for {:08X}; every player gets it",
+                                         static_cast<int>(peer.id), kill->xp, kill->actor));
+        if (cb_.onKillXp) cb_.onKillXp(*kill);
+        broadcast(*kill, peer.id);
     } else if (auto* quest = std::get_if<QuestProgress>(&*msg)) {
         if (!quest->quest || !validQuestChange(quest->what)) return;
         quest->player = peer.id;          // a player speaks for itself only
@@ -652,6 +659,10 @@ bool HostSession::sendCollected(std::uint32_t item, bool before) {
 
 void HostSession::sendRadio(const RadioLine& line) {
     if (line.scene && line.topic) broadcast(line);
+}
+
+void HostSession::sendKillXp(std::uint32_t actor, std::uint16_t xp) {
+    if (actor && xp && xp <= kMaxKillXp) broadcast(KillXp{kHostPlayer, actor, xp});
 }
 
 bool HostSession::noteQuest(const QuestProgress& q) {

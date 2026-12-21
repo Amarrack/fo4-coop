@@ -11,7 +11,8 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 25;  // 25: RadioLine.liveMs (only heard stations are put in step)
+inline constexpr std::uint16_t kProtocolVersion = 26;  // 26: KillXp (kill XP paid to every player)
+                                                       // 25: RadioLine.liveMs (only heard stations are put in step)
                                                        // 23: ContainerContents/ContainerChange may name a body by the host's id (FF ids too)
                                                        // 22: QuestProgress (quest stages, objectives and completions shared)
                                                        // 21: skin tone, body tint and face tint layers in Appearance
@@ -62,6 +63,7 @@ enum class MsgType : std::uint8_t {
     Destruction = 60,  // fixed number: other branches add types after ContainerContents
     QuestProgress = 61,  // fixed number, for the same reason
     RadioLine = 62,      // fixed number, for the same reason
+    KillXp = 63,         // fixed number, for the same reason
 };
 
 enum class RejectReason : std::uint8_t {
@@ -533,13 +535,26 @@ struct RadioLine {
     bool          operator==(const RadioLine&) const = default;
 };
 
+// Kill XP is the party's (Nick, Dec 21: "If he kills something and i don't shoot or attack
+// it i still want the XP and vice versa"). A player's game was paid `xp` kill XP for actor
+// `actor` (the HOST's reference id of it). Every other game pays its own player the same,
+// unless its own game already paid it for that actor (see plugin xp.h). A guest's word is
+// passed on by the host to every other guest. Not kept for later joiners.
+struct KillXp {
+    PlayerId      player = kNoPlayer;
+    std::uint32_t actor = 0;
+    std::uint16_t xp = 0;
+    bool          operator==(const KillXp&) const = default;
+};
+inline constexpr std::uint16_t kMaxKillXp = 5000;  // more than any one kill pays
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat, ActorSnapshot,
                              OwnershipChange, InteractRequest, InteractResult, HitEvent, Chat, Appearance,
                              Equipment, Ping, Pong, AnimEvent, NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves,
                              ObjectRest, ObjectGone, Shots, WorldState, PlayerLife, StimpakRequest,
                              StimpakUsed, RespawnRequest, PartyRespawn, PlayerArea, ContainerChange,
                              ContainerContents, Collected, OpenState, TriggerEnter, Destruction, QuestProgress,
-                             RadioLine>;
+                             RadioLine, KillXp>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

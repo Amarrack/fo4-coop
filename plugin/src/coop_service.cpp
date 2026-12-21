@@ -718,6 +718,12 @@ void CoopService::Impl::run(std::stop_token stop) {
     cb.onDestruction = [](const Destruction& d) { main_thread::post([d] { destruction::apply(d); }); };
     // Guest: a radio line started in the host's game; ours plays the same, in step (radio.h).
     cb.onRadio = [](const RadioLine& r) { main_thread::post([r] { radio::apply(r); }); };
+    // Another player's game paid kill XP: ours pays the same unless it already did (xp.h).
+    cb.onKillXp = [&names](const KillXp& k) {
+        const auto it = names.find(k.player);
+        std::string who = it != names.end() ? it->second : std::format("Player {}", static_cast<int>(k.player));
+        main_thread::post([k, who] { xp::heard(k.actor, k.xp, who); });
+    };
     // Guest: the host's sky and clock (see world_sync.h).
     cb.onWorld = [](const WorldState& w) { main_thread::post([w] { world_sync::apply(w); }); };
     // Dying in co-op: who is down, stimpaks, respawns (see party_life.h).
@@ -1032,6 +1038,12 @@ void CoopService::Impl::run(std::stop_token stop) {
             for (const auto& c : quests::take()) {
                 if (host) host->sendQuest(c.quest, c.what, c.value);
                 else guest->sendQuest(c.quest, c.what, c.value);
+            }
+            // Kill XP our own game paid: every player gets the same (xp.h).
+            xp::setHost(host.has_value());
+            for (const auto& k : xp::take()) {
+                if (host) host->sendKillXp(k.actor, k.xp);
+                else guest->sendKillXp(k.actor, k.xp);
             }
             // Doors, fridges and lids our own character opened or closed.
             for (const auto& d : doors::take()) {
