@@ -635,7 +635,7 @@ void CoopService::Impl::run(std::stop_token stop) {
     // it what it keeps; our game tells the containers and loose objects around the players again.
     cb.onCatchUp = [](PlayerId p) {
         LOG_I(Net, "player {} is past a loading screen; telling it again how the world stands", static_cast<int>(p));
-        main_thread::post([p] {
+        main_thread::postKeep([p] {
             containers::catchUp(static_cast<int>(p));
             objects::playerJoined("a guest is past a loading screen");
         });
