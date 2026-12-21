@@ -47,7 +47,13 @@ std::atomic<action_t> g_origStart{nullptr}, g_origEnd{nullptr};
 std::mutex             g_mtx;  // g_out
 std::vector<RadioLine> g_out;
 
-// Game thread only.
+// Everything below is guarded by g_state. The game starts and ends radio actions on its
+// worker threads (several at once: the Dec 21 guest log has them on 6 threads), while
+// apply/onFrame run on the game thread. Unguarded, the maps below were changed from
+// two threads at once, which corrupted the heap: the guest crashed in Sanctuary running
+// a freed callback whose memory one of g_holds' freed nodes still pointed into.
+// Never held while calling into the game's scene code or the Papyrus VM (lock order).
+std::recursive_mutex g_state;
 // The lines of one topic we changed so the game plays the line we want: what they were.
 struct Saved {
     RE::TESTopicInfo*      info = nullptr;
@@ -89,13 +95,17 @@ std::mt19937  g_rng{std::random_device{}()};
 std::uint64_t g_started = 0, g_sent = 0, g_heard = 0, g_forced = 0, g_confirmed = 0, g_unconfirmed = 0,
               g_inStep = 0, g_restarts = 0, g_ownPicks = 0;
 clock::time_point g_summaryAt{};
-int g_logs = 0;
+std::atomic<int> g_logs{0};
 
-bool logMore() {
-    if (g_logs >= 300) return false;
-    ++g_logs;
-    return true;
-}
+bool logMore() { return g_logs.fetch_add(1, std::memory_order_relaxed) < 300; }
+
+// Scene calls asked for while g_state was held; made once it is let go.
+struct SceneCall {
+    std::uint32_t         scene = 0;
+    const char*           fn = "";
+    std::function<void()> then;
+};
+std::vector<SceneCall> g_calls;  // g_state
 
 std::uint16_t& flagsOf(RE::TESTopicInfo* info) {
     // TOPIC_INFO_DATA::flags is a 16-bit enum set (static_assert in TOPIC_INFO_DATA.h).
@@ -271,15 +281,30 @@ void restart(const RadioLine& line, const char* why) {
         if (quest && r.quest == quest && r.scene != line.scene &&
             std::find(others.begin(), others.end(), r.scene) == others.end())
             others.push_back(r.scene);
-    for (auto s : others) callScene(s, "Stop");
+    for (auto s : others) g_calls.push_back({s, "Stop", {}});
     const auto sceneId = line.scene;
-    const bool ok = callScene(sceneId, "Stop", [sceneId] {
-        if (!callScene(sceneId, "Start"))
-            LOG_W(Sync, "radio: scene {} stopped, but the game refused to start it again", sceneName(sceneId));
-    });
-    LOG_I(Sync, "radio: scene {} started over to play the host's line in step ({}){}{}", sceneName(line.scene), why,
-          others.empty() ? "" : std::format("; {} other scene(s) of the station stopped", others.size()),
-          ok ? "" : "; REFUSED by the game");
+    g_calls.push_back({sceneId, "Stop", [sceneId] {
+                           if (!callScene(sceneId, "Start"))
+                               LOG_W(Sync, "radio: scene {} stopped, but the game refused to start it again",
+                                     sceneName(sceneId));
+                       }});
+    LOG_I(Sync, "radio: scene {} started over to play the host's line in step ({}){}", sceneName(line.scene), why,
+          others.empty() ? "" : std::format("; {} other scene(s) of the station stopped", others.size()));
+}
+
+// Makes the scene calls restart() asked for. Called with g_state NOT held.
+void flushCalls() {
+    std::vector<SceneCall> calls;
+    {
+        std::scoped_lock lock(g_state);
+        calls.swap(g_calls);
+    }
+    for (auto& c : calls) {
+        const auto scene = c.scene;
+        const char* fn = c.fn;
+        if (!callScene(scene, fn, std::move(c.then)))
+            LOG_W(Sync, "radio: scene {}: {} REFUSED by the game", sceneName(scene), fn);
+    }
 }
 
 void startThunk(RE::BGSSceneActionRadio* self, RE::BGSScene* scene) {
@@ -291,8 +316,9 @@ void startThunk(RE::BGSSceneActionRadio* self, RE::BGSScene* scene) {
     }
     const auto now = clock::now();
     const auto sceneId = idOf(scene), topicId = topic->GetFormID();
-    ++g_started;
     RE::TESTopicInfo* forced = nullptr;
+    std::unique_lock state(g_state);
+    ++g_started;
     if (g_host) {
         auto* pick = choose(topic);
         if (pick && hold(topic, pick, self, true)) forced = pick;
@@ -324,14 +350,19 @@ void startThunk(RE::BGSSceneActionRadio* self, RE::BGSScene* scene) {
     }
     g_running[self] = Running{sceneId, topicId, topic->ownerQuest ? topic->ownerQuest->GetFormID() : 0u, now};
     g_lastStart[{sceneId, topicId}] = now;
+    state.unlock();
     if (orig) orig(self, scene);
     // The game may have picked the line already.
-    if (forced && forced->saidOnce) release(topicId, "picked as the action started");
+    if (forced) {
+        state.lock();
+        if (forced->saidOnce) release(topicId, "picked as the action started");
+    }
 }
 
 void endThunk(RE::BGSSceneActionRadio* self, RE::BGSScene* scene) {
     if (const auto orig = g_origEnd.load()) orig(self, scene);
     if (!self) return;
+    std::scoped_lock state(g_state);
     g_running.erase(self);
     for (auto it = g_holds.begin(); it != g_holds.end(); ++it)
         if (it->second.action == self) {
@@ -387,12 +418,16 @@ std::vector<RadioLine> take() {
     std::scoped_lock lock(g_mtx);
     std::vector<RadioLine> out;
     out.swap(g_out);
-    g_sent += out.size();
+    {
+        std::scoped_lock state(g_state);
+        g_sent += out.size();
+    }
     return out;
 }
 
-void apply(const RadioLine& line) {
-    if (!g_on || !g_guest || !line.scene || !line.topic) return;
+namespace {
+
+void applyLocked(const RadioLine& line) {
     ++g_heard;
     const auto now = clock::now();
     if (!line.info) {
@@ -414,7 +449,7 @@ void apply(const RadioLine& line) {
     g_expect.push_back(Expect{line, now + kInStepWait});
 }
 
-void onFrame() {
+void onFrameLocked() {
     if (g_holds.empty() && !(g_on && (g_guest || g_host))) return;
     const auto now = clock::now();
     // Held topics whose line the game took (or that waited too long): put back.
@@ -461,15 +496,38 @@ void onFrame() {
     }
 }
 
+}  // namespace
+
+void apply(const RadioLine& line) {
+    if (!g_on || !g_guest || !line.scene || !line.topic) return;
+    {
+        std::scoped_lock state(g_state);
+        applyLocked(line);
+    }
+    flushCalls();
+}
+
+void onFrame() {
+    {
+        std::scoped_lock state(g_state);
+        onFrameLocked();
+    }
+    flushCalls();
+}
+
 void clear() {
-    std::vector<std::uint32_t> ids;
-    for (const auto& [id, h] : g_holds) ids.push_back(id);
-    for (auto id : ids) release(id, "session over");
-    g_picks.clear();
-    g_expect.clear();
-    g_lastStart.clear();
-    g_restartedAt.clear();
-    g_running.clear();
+    {
+        std::scoped_lock state(g_state);
+        std::vector<std::uint32_t> ids;
+        for (const auto& [id, h] : g_holds) ids.push_back(id);
+        for (auto id : ids) release(id, "session over");
+        g_picks.clear();
+        g_expect.clear();
+        g_lastStart.clear();
+        g_restartedAt.clear();
+        g_running.clear();
+        g_calls.clear();
+    }
     g_guest = false;
     g_host = false;
     std::scoped_lock lock(g_mtx);
