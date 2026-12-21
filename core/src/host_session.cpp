@@ -727,6 +727,10 @@ void HostSession::sendKillXp(std::uint32_t actor, std::uint16_t xp) {
     if (actor && xp && xp <= kMaxKillXp) broadcast(KillXp{kHostPlayer, actor, xp});
 }
 
+void HostSession::sendNpcGear(const NpcGear& gear) {
+    if (gear.npc != kInvalidNetId) broadcast(gear);
+}
+
 bool HostSession::noteQuest(const QuestProgress& q) {
     const auto key = std::make_tuple(q.quest, static_cast<std::uint8_t>(q.what), q.value);
     auto it = questHeard_.find(key);

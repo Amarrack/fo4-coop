@@ -189,6 +189,20 @@ struct Body {
     bool              reloaded = false;
 };
 std::unordered_map<std::uint32_t, Body> g_bodies;  // by our reference id
+// ObjectState.count of a body report that is the host's word on where its body lies (not a
+// carry): the host tells the bodies around the players every few seconds, so a body that
+// fell, was blown away or was moved while a guest was loading lies the same everywhere.
+constexpr std::uint16_t kBodyLies = 1;
+constexpr float         kLieSlack = 0.4f * kUnitsPerMeter;  // closer than this counts as the same place
+struct Lying {
+    RE::NiPoint3      last, told;
+    clock::time_point lookAt{}, toldAt{}, stillSince{};
+    bool              everTold = false;
+};
+std::unordered_map<std::uint32_t, Lying> g_lying;  // host: bodies around the players, by our id
+clock::time_point g_lieScanAt{};
+std::uint64_t     g_liesSent = 0, g_liesGot = 0, g_liesMoved = 0;
+int               g_lieLogs = 0;
 std::uint64_t g_bodyMovesSent = 0, g_bodyRestsSent = 0, g_bodyMovesGot = 0, g_bodyRestsGot = 0, g_bodyCalls = 0;
 int           g_bodyLogs = 0;
 
@@ -223,23 +237,89 @@ std::string bodyName(RE::TESObjectREFR* ref) {
     return name.empty() ? std::string("a body") : std::format("{}'s body", name);
 }
 
-// Put a body (its reference) where its mover's centre bone is. Dec 20 test: the reference
-// was put at "its location + (wanted - its centre bone now)"; right after a move the bone
-// hadn't followed yet, so every call added the whole gap again, and calls made ten times a
-// second while the body was being reloaded left it with no 3D at all ("it disappeared").
-// Now the reference goes to the spot itself, a little above it (a lying body's centre bone
-// is a hand's width off the ground, the reference sits on the ground), and is not moved
-// again while it has no 3D.
-// Second Dec 20 test (guest log): SetPosition did not move the raider's ragdoll at all (it
-// lay 1.8 m off after both tries, and the guest saw it where it was). The game's MoveTo
-// moves a dead actor's ragdoll with it (as the console's "moveto player" does), so a body
-// is put with MoveTo, at an offset from our own character. `reload`: also switched off and
-// on, which loads it anew where its reference is, for a body that still lies elsewhere.
+// Moving a ragdoll through its physics. Dec 21 test (both logs): neither SetPosition nor
+// MoveTo nor switching the body off and on moved a dead raider at all: after three tries
+// on the host and two on the guest it lay exactly 2.1 m off each time, and the bodies the
+// host's npc sync "moved" lay the same 4.0 m, 1.2 m and 5.4 m off a minute later. A dead
+// actor's bones are rigid bodies in the physics world and the reference follows them, not
+// the other way round. So every bone's physics body is put somewhere else by the same
+// offset, the game's own way (bhkNPCollisionObject::SetTransform), which carries the whole
+// ragdoll there as it lies.
+bool shiftKnown() {
+    static const bool known = [] {
+        const auto get = RE::ID::bhkNPCollisionObject::GetTransform;
+        const auto set = RE::ID::bhkNPCollisionObject::SetTransform;
+        const auto kind = RE::Ni_RTTI::bhkNPCollisionObject;
+        const bool ok = crash_log::knowsId(get.id()) && rtti::inGameImage(get.address()) && crash_log::knowsId(set.id()) &&
+                        rtti::inGameImage(set.address()) && crash_log::knowsId(kind.id()) && rtti::inGameImage(kind.address());
+        LOG_I(Sync, "objects: bodies are moved {}", ok ? "through their physics (each bone's body)"
+                                                       : "with the game's script calls: the Address Library lacks the physics "
+                                                         "calls (ids " + std::to_string(get.id()) + ", " +
+                                                             std::to_string(set.id()) + ")");
+        return ok;
+    }();
+    return known;
+}
+
+int shiftTree(RE::NiAVObject* obj, const RE::hkVector4f& by, int depth) {
+    if (!obj || depth > 80) return 0;
+    int moved = 0;
+    if (auto* co = obj->collisionObject.get())
+        if (auto* body = netimmerse_cast<RE::bhkNPCollisionObject*>(co)) {
+            RE::hkTransformf t;
+            if (body->GetTransform(t)) {
+                t.m_translation += by;
+                if (body->SetTransform(t)) ++moved;
+            }
+        }
+    if (auto* node = obj->IsNode())
+        for (auto& child : node->children) moved += shiftTree(child.get(), by, depth + 1);
+    return moved;
+}
+
+std::uint64_t g_shifts = 0, g_shiftNone = 0;
+int           g_shiftLogs = 0;
+
+// Moves a body so that its centre bone is at `want`. How many physics bodies moved (0: none,
+// the caller falls back on the script calls).
+int shiftBody(RE::Actor* actor, const RE::NiPoint3& want) {
+    if (!shiftKnown()) return 0;
+    auto* root = actor->Get3D();
+    RE::NiPoint3 at;
+    if (!root || !bodyPoint(actor, at)) return 0;
+    const RE::NiPoint3 d{want.x - at.x, want.y - at.y, want.z + 3.f - at.z};
+    const RE::hkVector4f by(d.x * RE::BS_TO_HK_SCALE, d.y * RE::BS_TO_HK_SCALE, d.z * RE::BS_TO_HK_SCALE, 0.f);
+    const int moved = shiftTree(root, by, 0);
+    if (moved > 0) {
+        ++g_shifts;
+        // The reference goes along, so what is near it (looting, the next look) agrees.
+        actor->data.location.x += d.x;
+        actor->data.location.y += d.y;
+        actor->data.location.z += d.z;
+    } else {
+        ++g_shiftNone;
+    }
+    if (g_shiftLogs < 30 && (moved == 0 || g_shifts <= 3)) {
+        ++g_shiftLogs;
+        LOG_I(Sync, "objects: {} ({:08X}) moved {:.1f} m through its physics: {} bone bodies moved{}", bodyName(actor),
+              actor->GetFormID(), gapOf(want, at) / kUnitsPerMeter, moved,
+              moved == 0 ? " (it has none: the script calls are used instead)" : "");
+    }
+    return moved;
+}
+
+// Put a body where its mover's centre bone is: through its physics (above), else as
+// before with the game's MoveTo at an offset from our own character. `reload`: also
+// switched off and on, which loads it anew where its reference is (the last try).
 bool putBody(RE::Actor* actor, Body& b, const RE::NiPoint3& want, clock::time_point now, bool reload = false) {
     if (!actor->Get3D()) return false;
     auto* player = RE::PlayerCharacter::GetSingleton();
     if (!player) return false;
     b.placedAt = now;
+    if (!reload && shiftBody(actor, want) > 0) {
+        ++g_bodyCalls;
+        return true;
+    }
     if (reload) {
         g_bodyCalls += 3;
         scriptSetPosition(actor, want.x, want.y, want.z + 15.f);
@@ -826,8 +906,8 @@ Report sample(PlayerId we) {
             if (off > kUnitsPerMeter && b.restTries < 3 && g_place) {
                 ++b.restTries;
                 b.restAt = now + std::chrono::milliseconds(b.restTries >= 2 ? 2500 : 900);
-                // The last tries load it anew at the spot.
-                const bool reload = b.restTries >= 2;
+                // The last try loads it anew at the spot (the last two without the physics calls).
+                const bool reload = b.restTries >= (shiftKnown() ? 3 : 2);
                 putBody(actor, b, want, now, reload);
                 if (g_bodyLogs < 60) {
                     ++g_bodyLogs;
@@ -896,6 +976,53 @@ Report sample(PlayerId we) {
                       bodyName(actor), id, hostId, p.x, p.y, p.z);
             }
         }
+    }
+    // Host: where the bodies around the players lie, told once each has settled somewhere
+    // new and every 6 s again (a guest that was loading, or came near later, hears it then).
+    // Nick, Dec 21: "The raider body across the bridge still didn't sync up"; a body falls
+    // its own way on every PC and only a carry was ever told.
+    if (isHost && g_bodyOn && now - g_lieScanAt > std::chrono::seconds(1)) {
+        g_lieScanAt = now;
+        int told = 0;
+        std::unordered_set<std::uint32_t> seen;
+        for (const auto& r : nearbyBodies(60.f)) {
+            auto* actor = deadActor(r.get());
+            if (!actor || actor->IsDisabled() || !actor->Get3D()) continue;
+            const auto id = actor->GetFormID();
+            seen.insert(id);
+            if (const auto b = g_bodies.find(id); b != g_bodies.end() &&
+                                                  (b->second.ours || b->second.restCheck || b->second.restWaiting ||
+                                                   now - b->second.drivenAt < std::chrono::seconds(3)))
+                continue;  // being moved: its mover tells where it ends up
+            RE::NiPoint3 p;
+            if (!bodyPoint(actor, p)) continue;
+            auto [it, fresh] = g_lying.try_emplace(id);
+            auto& l = it->second;
+            if (fresh || gapOf(p, l.last) > 8.f) l.stillSince = now;
+            l.last = p;
+            if (now - l.stillSince < std::chrono::milliseconds(1500)) continue;  // still falling or sliding
+            const bool moved = !l.everTold || gapOf(p, l.told) > kLieSlack * 0.5f;
+            if (!moved && now - l.toldAt < std::chrono::seconds(6)) continue;
+            if (told >= 24) continue;  // the others in the next second
+            ++told;
+            ObjectState o;
+            o.ref = id;
+            o.base = kBodyBase;
+            o.pos = {p.x, p.y, p.z};
+            o.angle = {actor->data.angle.x, actor->data.angle.y, actor->data.angle.z};
+            o.count = kBodyLies;
+            out.rest.push_back(o);
+            ++g_liesSent;
+            if (moved && g_lieLogs < 80) {
+                ++g_lieLogs;
+                LOG_I(Sync, "objects: {} ({:08X}) lies at ({:.0f}, {:.0f}, {:.0f}){}; told the others", bodyName(actor), id, p.x,
+                      p.y, p.z, l.everTold ? " (it moved)" : "");
+            }
+            l.told = p;
+            l.toldAt = now;
+            l.everTold = true;
+        }
+        std::erase_if(g_lying, [&seen](const auto& e) { return !seen.count(e.first); });
     }
     int announced = 0, baselined = 0;
     for (auto it = g_objects.begin(); it != g_objects.end();) {
@@ -1111,12 +1238,15 @@ Report sample(PlayerId we) {
                                 "{} moves, {} rests, {} gone; got {} moves, {} rests; {} copies placed; {} script calls ({} "
                                 "refused); host's world: {} told, {} already matched here, {} put right, {} waiting for "
                                 "their area to load, {} of our own hidden; pickups: {} told, {} heard; taken out of our "
-                                "physics for a mover {} times (given back {}); fell out of the world here {}; bodies carried: sent {} moves, {} rests, got {} moves, {} rests, {} calls{}",
+                                "physics for a mover {} times (given back {}); fell out of the world here {}; bodies carried: sent {} moves, {} rests, got {} moves, {} rests, {} calls{}; bodies "
+                                "moved through their physics {} times ({} found no physics); where bodies lie: {} told, {} "
+                                "heard, {} put right here",
                                 g_objects.size(), moving, driven, g_movesSent, g_restsSent, g_goneSent, g_movesGot, g_restsGot,
                                 g_copiesPlaced, g_calls, g_refused, g_baselineSent, g_baselineSame, g_baselineMoved,
                                 g_pendingRest.size(), g_hiddenOwn.size(), g_pickupsSent, g_pickupsGot, g_holds, g_releases,
                                 g_lostCount, g_bodyMovesSent, g_bodyRestsSent, g_bodyMovesGot, g_bodyRestsGot, g_bodyCalls,
-                                g_glideFails ? " (gliding doesn't move bodies here: put at each report)" : "");
+                                g_glideFails ? " (gliding doesn't move bodies here: put at each report)" : "", g_shifts,
+                                g_shiftNone, g_liesSent, g_liesGot, g_liesMoved);
         LOG_D(Sync, "{}", line);
         std::scoped_lock lock(g_debugMtx);
         g_debug = {std::move(line)};
@@ -1133,6 +1263,38 @@ void applyBody(const ObjectState& o, bool rest, PlayerId we, clock::time_point n
     const auto id = npcs::ourIdOf(o.ref, we == kHostPlayer);
     auto* form = id ? RE::TESForm::GetFormByID(id) : nullptr;
     auto* actor = deadActor(form ? form->As<RE::TESObjectREFR>() : nullptr);
+    // Nobody else's word moves a body in our own hands.
+    if (id && id == g_carried) return;
+    // The host's word on where one of its bodies lies (told every few seconds, not only
+    // after a carry): ours goes there, unless someone is moving it right now.
+    if (o.count == kBodyLies) {
+        ++g_liesGot;
+        if (!actor || actor->IsDisabled() || !actor->Get3D() || !g_place) return;
+        if (const auto b = g_bodies.find(id); b != g_bodies.end() &&
+                                              (b->second.ours || b->second.restCheck || now - b->second.drivenAt < std::chrono::seconds(3)))
+            return;
+        RE::NiPoint3 own;
+        if (!bodyPoint(actor, own)) return;
+        const RE::NiPoint3 want{o.pos.x, o.pos.y, o.pos.z};
+        const float gap = gapOf(want, own);
+        if (gap <= kLieSlack) return;
+        auto& b = g_bodies[id];
+        if (!b.ref) b.ref = RE::NiPointer<RE::TESObjectREFR>(actor);
+        b.drivenBy = o.owner;
+        putBody(actor, b, want, now);
+        b.drivenAt = now - std::chrono::seconds(12);  // forgotten soon after its check
+        b.restCheck = true;
+        b.restTries = 0;
+        b.restAt = now + std::chrono::milliseconds(900);
+        b.restPos = o.pos;
+        ++g_liesMoved;
+        if (g_lieLogs < 80) {
+            ++g_lieLogs;
+            LOG_I(Sync, "objects: {} ({:08X}, the host's {:08X}) lay {:.1f} m from where the host's lies; put there",
+                  bodyName(actor), id, o.ref, gap / kUnitsPerMeter);
+        }
+        return;
+    }
     // Ours of a body we have been moving and that is reloading its 3D right now: the word
     // is kept (a "put down") or skipped (a move), not dropped (Dec 20 test: the put-down came
     // while the guest's body had no 3D, was dropped, and the body never showed again).
@@ -1198,13 +1360,14 @@ void applyBody(const ObjectState& o, bool rest, PlayerId we, clock::time_point n
     }
     b.restCheck = false;
     const int mode = g_bodyMove.load();
-    const bool place = mode == 2 || (mode == 0 && g_glideFails);
-    // Put at its carrier's place at most three times a second, and only once it has shown
-    // up again after the last put (each put loads the body anew; ten a second left it with
-    // no 3D at all).
-    if (now - b.calledAt < std::chrono::milliseconds(place ? 330 : 45)) return;
+    const bool physics = shiftKnown();
+    const bool place = physics || mode == 2 || (mode == 0 && g_glideFails);
+    // Through its physics: at every report. Else put at its carrier's place at most three
+    // times a second, and only once it has shown up again after the last put (each put
+    // loads the body anew; ten a second left it with no 3D at all).
+    if (now - b.calledAt < std::chrono::milliseconds(place && !physics ? 330 : 45)) return;
     if (place) {
-        if (gap > 0.75f * kUnitsPerMeter) {
+        if (gap > (physics ? 0.1f : 0.75f) * kUnitsPerMeter) {
             b.calledAt = now;
             putBody(actor, b, want, now);
         }
@@ -1494,6 +1657,7 @@ void clear() {
     for (auto& [id, b] : g_bodies)
         if (b.glided && b.ref && !b.ref->IsDeleted()) scriptStopTranslation(b.ref.get());
     g_bodies.clear();
+    g_lying.clear();
     g_glideFails = true;
     g_sessionAt = {};
     g_lastCell = nullptr;

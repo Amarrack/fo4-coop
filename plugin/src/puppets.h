@@ -306,6 +306,10 @@ bool placeObject(std::uint32_t baseForm, std::function<void(std::uint32_t)> done
 bool scriptTranslateTo(RE::TESObjectREFR* ref, float x, float y, float z, float ax, float ay, float az, float speed);
 bool scriptStopTranslation(RE::TESObjectREFR* ref);
 bool scriptSetPosition(RE::TESObjectREFR* ref, float x, float y, float z);
+// The engine's own equip on any actor: given and equipped (built with the item's parts),
+// or taken off and out of its inventory. Game thread.
+bool equipItemLike(RE::Actor* a, const EquippedItem& item);
+bool takeOffItem(RE::Actor* a, std::uint32_t formId);
 bool scriptSetAngle(RE::TESObjectREFR* ref, float ax, float ay, float az);
 // 1 = dynamic (the game's physics moves it), 2 = keyframed (gravity and bumps leave it alone).
 bool scriptSetMotionType(RE::TESObjectREFR* ref, int type);

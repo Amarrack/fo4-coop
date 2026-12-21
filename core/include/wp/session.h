@@ -91,6 +91,8 @@ struct SessionCallbacks {
     // Another player's game paid kill XP for an actor: ours pays the same unless it already
     // did (see KillXp).
     std::function<void(const KillXp&)>                   onKillXp;
+    // Guest: what one of the host's actors wears and holds (NpcGear).
+    std::function<void(const NpcGear&)>                  onNpcGear;
     // Host: a guest's character walked into a trigger box of the world; the host's game
     // is to run it. Guest: the host's game ran a trigger box; ours runs it too (see
     // TriggerEnter in messages.h).
@@ -219,6 +221,8 @@ public:
     void sendRadio(const RadioLine& line);
     // Our own game paid `xp` kill XP for actor `actor` (our id of it): every guest hears.
     void sendKillXp(std::uint32_t actor, std::uint16_t xp);
+    // What one of our actors wears and holds, to every guest.
+    void sendNpcGear(const NpcGear& gear);
     // Our own character opened (`open`) or closed a door, a fridge, a box lid...
     void sendOpenState(std::uint32_t ref, bool open);
     // Shots our own actors fired and where they landed. Each shot gets its number written

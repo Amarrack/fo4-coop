@@ -14,6 +14,8 @@ namespace wp {
 inline constexpr std::uint16_t kProtocolVersion = 28;  // 28: KillXp (kill XP paid to every player); Collected.ref (the world's copy
                                                        //     of a picked-up collectible goes for everyone); CatchUp (after a loading
                                                        //     screen, what changed meanwhile is told again)
+                                                       //     ContainerItem.mods (a weapon's or armour's parts in container/body contents);
+                                                       //     NpcGear (what the host's living NPCs wear and hold)
                                                        // 25: RadioLine.liveMs (only heard stations are put in step)
                                                        // 23: ContainerContents/ContainerChange may name a body by the host's id (FF ids too)
                                                        // 22: QuestProgress (quest stages, objectives and completions shared)
@@ -67,6 +69,7 @@ enum class MsgType : std::uint8_t {
     RadioLine = 62,      // fixed number, for the same reason
     KillXp = 63,         // fixed number, for the same reason
     CatchUp = 64,        // fixed number, for the same reason
+    NpcGear = 70,        // fixed number, kept apart from other branches' new types
 };
 
 enum class RejectReason : std::uint8_t {
@@ -341,6 +344,15 @@ struct Equipment {
     std::uint32_t             revision = 0;  // local bookkeeping, not sent
 };
 
+// Host -> guests: what one of the host's actors wears and holds (weapon and armour, each
+// with its parts), so a guest's copy of a raider carries the same gun and armour as the
+// host's (Dec 21 test: each PC rolled its own). Sent when it changes and every few seconds.
+struct NpcGear {
+    NetId                     npc = kInvalidNetId;
+    std::vector<EquippedItem> items;
+    bool                      operator==(const NpcGear&) const = default;
+};
+
 // The host's sky and clock: every guest shows the same weather at the same time of day.
 // `weather` is the weather record now showing on the host (0 = unknown, leave alone);
 // `gameHour` the host's hour of the day, 0..24 (negative = unknown); `timeScale` how many
@@ -424,6 +436,10 @@ struct ContainerChange {
 struct ContainerItem {
     std::uint32_t item = 0;    // the item's record
     std::int32_t  count = 0;
+    // A weapon's or armour's parts (OMOD records, sorted), when its stack has its own build:
+    // the same record with other parts is another entry (Dec 21 test: both bodies of a
+    // raider held a "Pipe", built differently on each PC, so the loot showed another gun).
+    std::vector<std::uint32_t> mods;
     bool          operator==(const ContainerItem&) const = default;
 };
 inline constexpr std::size_t kMaxContainerItems = 600;
@@ -572,7 +588,7 @@ using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, H
                              ObjectRest, ObjectGone, Shots, WorldState, PlayerLife, StimpakRequest,
                              StimpakUsed, RespawnRequest, PartyRespawn, PlayerArea, ContainerChange,
                              ContainerContents, Collected, OpenState, TriggerEnter, Destruction, QuestProgress,
-                             RadioLine, KillXp, CatchUp>;
+                             RadioLine, KillXp, CatchUp, NpcGear>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

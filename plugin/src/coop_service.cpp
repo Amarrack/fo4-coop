@@ -737,6 +737,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         std::string who = it != names.end() ? it->second : std::format("Player {}", static_cast<int>(k.player));
         main_thread::post([k, who] { xp::heard(k.actor, k.xp, who); });
     };
+    cb.onNpcGear = [](const NpcGear& g) { main_thread::post([g] { npcs::applyGear(g.npc, g.items); }); };
     // Guest: the host's sky and clock (see world_sync.h).
     cb.onWorld = [](const WorldState& w) { main_thread::post([w] { world_sync::apply(w); }); };
     // Dying in co-op: who is down, stimpaks, respawns (see party_life.h).
@@ -1166,6 +1167,7 @@ void CoopService::Impl::run(std::stop_token stop) {
                 npcIds[smp.refForm] = {id, tick};
                 npcRefs[id] = smp.refForm;
                 smp.state.id = id;
+                if (smp.gear) host->sendNpcGear(NpcGear{id, std::move(*smp.gear)});
                 npcStates.push_back(smp.state);
                 ++npcSnapshotsSent;
             }

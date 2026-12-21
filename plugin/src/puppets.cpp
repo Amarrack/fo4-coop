@@ -1612,6 +1612,27 @@ void checkGear(RE::Actor* a, const std::vector<EquippedItem>& wanted) {
 
 }  // namespace
 
+// Another actor (a guest's copy of one of the host's) is given and equips this item, built
+// with these parts when it has any (as a stand-in's weapon).
+bool equipItemLike(RE::Actor* a, const EquippedItem& item) {
+    if (!a) return false;
+    anim_spy::Origin origin("our gear change");
+    if (!item.mods.empty() && nativeEquipModded(a, item.form, item.mods)) return true;
+    // A plain one: whatever build of it the actor has is replaced by the record's own.
+    if (hasItem(a, item.form)) intro_skip::runConsole(std::format("\"{:08X}\".removeitem {:08X} 99", a->GetFormID(), item.form));
+    return nativeEquip(a, item.form, true, true);
+}
+
+// ... and this item is taken off and out of its inventory.
+bool takeOffItem(RE::Actor* a, std::uint32_t formId) {
+    if (!a) return false;
+    anim_spy::Origin origin("our gear change");
+    nativeEquip(a, formId, false);
+    if (hasItem(a, formId)) intro_skip::runConsole(std::format("\"{:08X}\".removeitem {:08X} 99", a->GetFormID(), formId));
+    return true;
+}
+
+
 // Queues the calls that turn what the stand-in wears into what its player wears.
 void Puppets::applyGear(Puppet& p, RE::Actor* actor, const Equipment& gear) {
     auto has = [](const std::vector<EquippedItem>& list, const EquippedItem& it) {
