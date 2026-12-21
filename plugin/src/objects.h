@@ -25,7 +25,8 @@
 //
 //  - A body someone carries (grab key on a dead actor) is reported like a carried item:
 //    where its centre bone is, while carried and until it settles, then where it came to
-//    rest; the others move their body of the same actor there (body_carry, body_move).
+//    rest; the others move their body of the same actor there (body_carry, body_move):
+//    steered after the carrier's every frame through its physics, so it doesn't stutter.
 //
 // Not covered here: bodies that only fall (npcs.h moves a guest's body to where the host's
 // came to lie), thrown grenades and mines (those are projectiles of the attack), and what the host took
@@ -64,6 +65,9 @@ void playerJoined(const char* why = "a player joined");
 // A body (our reference id) that someone carries, or carried in the last seconds: npcs.h
 // leaves it to them. Game thread.
 bool bodyInUse(std::uint32_t ours);
+// Every frame, game thread: a body another player carries is steered after it, so it moves
+// smoothly between two of their reports.
+void onFrame();
 // Session over: nothing is driven anymore.
 void clear();
 

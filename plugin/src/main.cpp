@@ -27,6 +27,7 @@
 #include "menu_pause.h"
 #include "vats.h"
 #include "npcs.h"
+#include "objects.h"
 #include "overlay.h"
 #include "puppets.h"
 #include "settings.h"
@@ -119,6 +120,7 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::main_thread::everyFrame([] { wp::plugin::menu_pause::onFrame(); });
             wp::plugin::vats::configure(settings);
             wp::plugin::main_thread::everyFrame([] { wp::plugin::vats::onFrame(); });
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::objects::onFrame(); });
             wp::plugin::shots::install(settings);
             wp::plugin::party_hits::install(settings);
             wp::plugin::containers::configure(settings);
