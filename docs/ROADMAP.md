@@ -91,7 +91,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] ⬜ NPC combat state: stagger, knockdown, crippled limbs, fleeing
 - [ ] ⬜ Desync detector with auto-correct
 - [ ] 🔨 Missing forms: unknown records are logged; skipping them cleanly everywhere is not checked
-- [ ] 🧪 Shared kill XP for the party (PR 4)
+- [ ] 🧪 Shared kill XP for the party (PR 4); every kill pays every player, hit or not, near or far (KillXp, protocol 26)
 - [ ] 🧪 Companions: guests can't talk to the host's companions; Dogmeat keeps up (PR 11, in the test build)
 
 ### The world

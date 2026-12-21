@@ -312,6 +312,12 @@ struct Encoder {
         w.writeU16(m.phase);
         w.writeU16(m.liveMs);
     }
+    void operator()(const KillXp& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::KillXp));
+        w.writeU8(m.player);
+        w.writeU32(m.actor);
+        w.writeU16(m.xp);
+    }
     void operator()(const QuestProgress& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::QuestProgress));
         w.writeU8(m.player);
@@ -692,6 +698,14 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.info = r.readU32();
             m.phase = r.readU16();
             m.liveMs = r.readU16();
+            out = m;
+            break;
+        }
+        case MsgType::KillXp: {
+            KillXp m;
+            m.player = r.readU8();
+            m.actor = r.readU32();
+            m.xp = r.readU16();
             out = m;
             break;
         }

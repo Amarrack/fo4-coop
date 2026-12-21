@@ -1703,3 +1703,55 @@ TEST_CASE("radio: a line the host's radio starts reaches every guest, not later 
     CHECK(std::get<RadioLine>(*back2).liveMs == 312);
     CHECK(isReliable(RadioLine{}));
 }
+
+TEST_CASE("kill XP: what one player's game paid for a kill reaches every other player") {
+    std::vector<KillXp> hostHeard, aHeard, bHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb;
+    hostCb.onKillXp = [&](const KillXp& k) { hostHeard.push_back(k); };
+    aCb.onKillXp = [&](const KillXp& k) { aHeard.push_back(k); };
+    bCb.onKillXp = [&](const KillXp& k) { bHeard.push_back(k); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    // The host killed a raider: both guests hear it, the host doesn't hear itself.
+    host.sendKillXp(0x0001FA04u, 10);
+    host.sendKillXp(0, 10);           // nothing: no actor
+    host.sendKillXp(0x0001FA04u, 0);  // nothing: no XP
+    pump();
+    REQUIRE(aHeard.size() == 1);
+    CHECK(aHeard[0] == KillXp{kHostPlayer, 0x0001FA04u, 10});
+    REQUIRE(bHeard.size() == 1);
+    CHECK(hostHeard.empty());
+
+    // Guest A killed a deathclaw: the host and guest B hear it, named as A's; A doesn't.
+    a.sendKillXp(0x0001F15Bu, 72);
+    pump();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK(hostHeard[0].actor == 0x0001F15Bu);
+    CHECK(hostHeard[0].xp == 72);
+    CHECK(hostHeard[0].player != kHostPlayer);
+    REQUIRE(bHeard.size() == 2);
+    CHECK(bHeard[1] == hostHeard[0]);
+    CHECK(aHeard.size() == 1);
+
+    const auto back = decode(encode(KillXp{2, 0xFF001370u, 33}));
+    REQUIRE(back.has_value());
+    CHECK((std::get<KillXp>(*back) == KillXp{2, 0xFF001370u, 33}));
+    CHECK(isReliable(KillXp{}));
+}
