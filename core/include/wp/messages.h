@@ -11,7 +11,8 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 25;  // 25: RadioLine.liveMs (only heard stations are put in step)
+inline constexpr std::uint16_t kProtocolVersion = 26;  // 26: Collected.ref (the world's copy of a picked-up collectible goes for everyone)
+                                                       // 25: RadioLine.liveMs (only heard stations are put in step)
                                                        // 23: ContainerContents/ContainerChange may name a body by the host's id (FF ids too)
                                                        // 22: QuestProgress (quest stages, objectives and completions shared)
                                                        // 21: skin tone, body tint and face tint layers in Appearance
@@ -434,9 +435,14 @@ struct ContainerContents {
 // list for the whole session, starting with what its own save already has, and tells it to
 // whoever joins later. Each record counts once per session. `player` is who found it (the
 // host fills it in for guests); kNoPlayer = the host's save had it before the session.
+// `ref` is the world's copy it was picked up from (0: out of a container, or not known):
+// every other game switches its own copy of that reference off, so nobody can pick the
+// same bobblehead up a second time (Dec 21 test: the guest did, and had two). A pick-up of
+// a record the party already has still travels when it names a reference, for that alone.
 struct Collected {
     PlayerId      player = kNoPlayer;
     std::uint32_t item = 0;   // the magazine's (BOOK) or bobblehead's (MISC) record
+    std::uint32_t ref = 0;    // the world reference it was picked up from, 0 = none
     bool          operator==(const Collected&) const = default;
 };
 // A door, a fridge, a box lid or anything else in the world that opens and closes was

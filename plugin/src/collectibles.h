@@ -16,9 +16,14 @@
 //    stat did not rise gets its +1 (collectible_fallback). What a skill bobblehead does is
 //    not known to us; the log says whether anything happened.
 //  - Each record counts once: a player who already has the magazine's perk or carries
-//    that bobblehead gets nothing twice. The world's copy of an item someone picked up is
-//    switched off for everyone by objects.h (object_pickups), and a container's by
-//    containers.h, so nobody can collect the same one again.
+//    that bobblehead gets nothing twice. The world's copy someone picked up travels with
+//    the record (Collected.ref) and every other game switches its own copy off, so nobody
+//    can collect the same one again (Dec 21 test: the loose-object watch missed the
+//    museum's Perception bobblehead on the host, the guest picked up its own copy and had
+//    two, and its Perception went up twice). A container's copy is containers.h's.
+//  - Should a player still pick up a world copy of a record the party already has (it was
+//    not switched off in time), the extra one is taken back out of their inventory and a
+//    SPECIAL stat it raised a second time is put back (collectible_fallback).
 //
 // Not covered: bobbleheads the host has put on a display stand (they are not carried, so
 // the start-of-session look doesn't see them); a guest's collection from before the
@@ -39,6 +44,7 @@ void install();                      // once, when the game's data is ready (gam
 struct Found {
     std::uint32_t item = 0;
     bool          before = false;    // our save had it before the session (host's look at the start)
+    std::uint32_t ref = 0;           // the world's copy it was picked up from, 0 = none
 };
 // Session thread, every tick of a session: what our own character collected since the
 // last call.

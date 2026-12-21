@@ -303,6 +303,7 @@ struct Encoder {
         w.writeU8(static_cast<std::uint8_t>(MsgType::Collected));
         w.writeU8(m.player);
         w.writeU32(m.item);
+        w.writeU32(m.ref);
     }
     void operator()(const RadioLine& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::RadioLine));
@@ -682,6 +683,7 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             Collected m;
             m.player = r.readU8();
             m.item = r.readU32();
+            m.ref = r.readU32();
             out = m;
             break;
         }

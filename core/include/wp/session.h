@@ -198,9 +198,11 @@ public:
     void sendDestruction(std::uint32_t ref, std::uint8_t stage);
     void sendContents(ContainerContents contents);
     // Our own character collected a magazine or a bobblehead (`before`: our save had it
-    // before the session). Every guest gets it, and every guest who joins later. False
-    // when the party already has it.
-    bool sendCollected(std::uint32_t item, bool before = false);
+    // before the session; `ref`: the world's copy it was picked up from, which every
+    // other game switches off). Every guest gets it, and every guest who joins later.
+    // False when it is no news: the party has the record already and no new world copy
+    // of it was picked up.
+    bool sendCollected(std::uint32_t item, bool before = false, std::uint32_t ref = 0);
     const std::vector<Collected>& collected() const { return collected_; }
     // A quest moved on in our own game. Every guest's game does the same, and every guest
     // who joins later. False when it is no news (the same change was passed on a moment ago).
@@ -316,6 +318,9 @@ private:
     // Magazines and bobbleheads the party collected, in order, and their records.
     std::vector<Collected>            collected_;
     std::unordered_set<std::uint32_t> collectedIds_;
+    std::unordered_set<std::uint32_t> collectedRefs_;   // world copies of collectibles picked up
+    // Is this pick-up news for the party (a new record, or a new world copy of one)? Keeps it.
+    bool noteCollected(const Collected& got);
     // Quest progress this session, in order (told to whoever joins later), and when each
     // change was last passed on: the same one again within kQuestRepeatTicks is an echo.
     std::vector<QuestProgress>        quests_;
@@ -372,8 +377,9 @@ public:
     // Something breakable near our own character reached destruction stage `stage`.
     void sendDestruction(std::uint32_t ref, std::uint8_t stage);
     void sendContents(ContainerContents contents);
-    // Our own character collected a magazine or a bobblehead: the host passes it on.
-    void sendCollected(std::uint32_t item);
+    // Our own character collected a magazine or a bobblehead (`ref`: the world's copy it
+    // was picked up from, 0 = none): the host passes it on.
+    void sendCollected(std::uint32_t item, std::uint32_t ref = 0);
     // A quest moved on in our own game: the host passes it on.
     void sendQuest(std::uint32_t quest, QuestChange what, std::uint16_t value);
     // Our own character opened (`open`) or closed a door, a fridge, a box lid...

@@ -615,7 +615,7 @@ void CoopService::Impl::run(std::stop_token stop) {
     cb.onPlayerJoined = [this](const PlayerInfo& p, NetId av) {
         LOG_I(Net, "{} joined as player {} (avatar {})", p.name, static_cast<int>(p.id), av);
         owner.addChatLine(std::format("* {} joined", p.name));
-        main_thread::post([] {
+        main_thread::postKeep([] {
             objects::playerJoined();
             containers::playerJoined();
         });
@@ -678,14 +678,17 @@ void CoopService::Impl::run(std::stop_token stop) {
     // Loose objects another player's game is moving (see objects.h).
     PlayerId ownPlayer = kNoPlayer;  // refreshed every tick
     cb.onObjects = [&ownPlayer](const std::vector<ObjectState>& objs, bool rest) {
-        main_thread::post([objs, rest, we = ownPlayer] { objects::apply(objs, rest, we); });
+        // Where an object came to rest is said once: kept while the game is paused.
+        auto job = [objs, rest, we = ownPlayer] { objects::apply(objs, rest, we); };
+        if (rest) main_thread::postKeep(std::move(job));
+        else main_thread::post(std::move(job));
     };
     cb.onObjectGone = [&ownPlayer](const ObjectGone& g) {
-        main_thread::post([g, we = ownPlayer] { objects::gone(g, we); });
+        main_thread::postKeep([g, we = ownPlayer] { objects::gone(g, we); });
     };
     // What another player took out of or put into a container (see containers.h).
-    cb.onContainer = [](const ContainerChange& c) { main_thread::post([c] { containers::apply(c); }); };
-    cb.onContents = [](const ContainerContents& c) { main_thread::post([c] { containers::applyContents(c); }); };
+    cb.onContainer = [](const ContainerChange& c) { main_thread::postKeep([c] { containers::apply(c); }); };
+    cb.onContents = [](const ContainerContents& c) { main_thread::postKeep([c] { containers::applyContents(c); }); };
     // A magazine or bobblehead another player collected: ours too (see collectibles.h).
     cb.onCollected = [&names](const Collected& g) {
         std::string who;
@@ -693,9 +696,9 @@ void CoopService::Impl::run(std::stop_token stop) {
             const auto it = names.find(g.player);
             who = it != names.end() ? it->second : std::format("Player {}", static_cast<int>(g.player));
         }
-        main_thread::post([g, who] { collectibles::apply(g, who); });
+        main_thread::postKeep([g, who] { collectibles::apply(g, who); });
     };
-    cb.onOpenState = [](const OpenState& o) { main_thread::post([o] { doors::apply(o); }); };
+    cb.onOpenState = [](const OpenState& o) { main_thread::postKeep([o] { doors::apply(o); }); };
     // A quest moved on in another player's game: ours does the same (see quests.h).
     cb.onQuest = [&names](const QuestProgress& q) {
         std::string who;
@@ -703,29 +706,29 @@ void CoopService::Impl::run(std::stop_token stop) {
             const auto it = names.find(q.player);
             who = it != names.end() ? it->second : std::format("Player {}", static_cast<int>(q.player));
         }
-        main_thread::post([q, who] { quests::apply(q, who); });
+        main_thread::postKeep([q, who] { quests::apply(q, who); });
     };
     // Host: a guest walked into a trigger box (an ambush ...); our game runs it. Guest:
     // the host's game ran one; ours runs it too (triggers.h).
     const bool hosting = settings.mode == "host";
     cb.onTrigger = [hosting](const TriggerEnter& t) {
-        main_thread::post([t, hosting] {
+        main_thread::postKeep([t, hosting] {
             if (hosting) triggers::runForGuest(t.trigger, t.slot, static_cast<int>(t.player));
             else triggers::runForHost(t.trigger, t.slot, static_cast<int>(t.player));
         });
     };
     // Barrels, cars... another player's game saw burn or blow up (see destruction.h).
-    cb.onDestruction = [](const Destruction& d) { main_thread::post([d] { destruction::apply(d); }); };
+    cb.onDestruction = [](const Destruction& d) { main_thread::postKeep([d] { destruction::apply(d); }); };
     // Guest: a radio line started in the host's game; ours plays the same, in step (radio.h).
     cb.onRadio = [](const RadioLine& r) { main_thread::post([r] { radio::apply(r); }); };
     // Guest: the host's sky and clock (see world_sync.h).
     cb.onWorld = [](const WorldState& w) { main_thread::post([w] { world_sync::apply(w); }); };
     // Dying in co-op: who is down, stimpaks, respawns (see party_life.h).
-    cb.onLife = [](const PlayerLife& l) { main_thread::post([l] { party_life::onLife(l); }); };
-    cb.onStimpak = [](const StimpakUsed& u) { main_thread::post([u] { party_life::onStimpak(u); }); };
-    cb.onRespawn = [](const PartyRespawn& r) { main_thread::post([r] { party_life::onRespawn(r); }); };
-    cb.onWipe = [] { main_thread::post([] { party_life::onWipe(); }); };
-    cb.onGiveUp = [](PlayerId p) { main_thread::post([p] { party_life::onGiveUp(p); }); };
+    cb.onLife = [](const PlayerLife& l) { main_thread::postKeep([l] { party_life::onLife(l); }); };
+    cb.onStimpak = [](const StimpakUsed& u) { main_thread::postKeep([u] { party_life::onStimpak(u); }); };
+    cb.onRespawn = [](const PartyRespawn& r) { main_thread::postKeep([r] { party_life::onRespawn(r); }); };
+    cb.onWipe = [] { main_thread::postKeep([] { party_life::onWipe(); }); };
+    cb.onGiveUp = [](PlayerId p) { main_thread::postKeep([p] { party_life::onGiveUp(p); }); };
     // Which area of the world each other player is in (a cellar has its own coordinates):
     // a stand-in only stands here while its player is in our area (see Puppets::sync).
     std::uint32_t areaSent = 0;
@@ -1025,8 +1028,8 @@ void CoopService::Impl::run(std::stop_token stop) {
                 main_thread::post([] { collectibles::reportOwn(); });
             }
             for (const auto& f : collectibles::take()) {
-                if (host) host->sendCollected(f.item, f.before);
-                else guest->sendCollected(f.item);
+                if (host) host->sendCollected(f.item, f.before, f.ref);
+                else guest->sendCollected(f.item, f.ref);
             }
             // Quest stages, objectives and completions of our own game: the party's.
             for (const auto& c : quests::take()) {
