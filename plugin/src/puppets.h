@@ -57,6 +57,12 @@ public:
     // After a save has loaded: our own character's animation set is reset a few seconds
     // in (INI fix_slow_run), instead of waiting until the slow run shows.
     void resetPlayerAnimSoon();
+    // Our own character's head on our own screen (INI own_head_fix). Logs the shapes its
+    // head is built from and rebuilds its 3D when they aren't its own face, or always
+    // when asked (the end of the intro skip). Game thread. True = a rebuild was queued.
+    bool checkOwnHead(const char* why, bool always);
+    // The same check a few seconds after a save has loaded. Any thread.
+    void checkOwnHeadSoon();
     // Game thread: a one-off animation event of this avatar's player (jump, attack ...).
     void playEvent(NetId avatar, const std::string& name);
     void clear();
@@ -272,6 +278,11 @@ private:
     bool standinTraits_ = false;
     bool runtimeHead_ = true;
     bool headCheck_ = true;
+    int ownHeadFix_ = 2;
+    std::atomic<bool> ownHeadAsked_{false};  // set from the thread that loads the save
+    std::chrono::steady_clock::time_point ownHeadCheckAt_{};    // after a load: when to look (0 = not due)
+    std::chrono::steady_clock::time_point ownHeadRecheckAt_{};  // after a rebuild: when to describe it again
+    int ownHeadRebuilds_ = 0;  // this run of the game; a head that stays wrong is not rebuilt forever
     std::vector<RE::BSFixedString> animFloats_;
     std::vector<RE::BSFixedString> animBools_;
 };
