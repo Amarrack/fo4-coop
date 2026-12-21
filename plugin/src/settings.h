@@ -96,6 +96,12 @@ struct Settings {
     // Three seconds after a stand-in appears, check that its head was built from its own
     // face part; if not, have the game rebuild its 3D once (Dec 21: male head on a woman).
     bool                     standinHeadCheck = true;
+    // Our own character's head, as drawn on our own screen. 0 = only log what it is built
+    // from; 1 = rebuild our character's 3D once when its head isn't built from its own face
+    // part (checked a few seconds after a load); 2 = also rebuild it once at the end of
+    // every intro skip (Dec 21: a new female character looked right to the other player
+    // but kept the wrong head on its own player's screen).
+    int                      ownHeadFix = 2;
     // What the custom base is copied from: player (your own base: a complete,
     // non-templated human whose face the game builds at runtime) or puppet_base.
     std::string              standinTemplate = "player";

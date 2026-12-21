@@ -433,6 +433,7 @@ void Puppets::configure(const Settings& s) {
     standinTraits_ = s.standinTraits;
     runtimeHead_ = s.standinRuntimeHead;
     headCheck_ = s.standinHeadCheck;
+    ownHeadFix_ = s.ownHeadFix;
     // Say whether the stand-in plugin is loaded, whatever standin_plugin is set to.
     if (auto* dh = RE::TESDataHandler::GetSingleton()) {
         const auto index = dh->GetLoadedLightModIndex("WastelandParty.esl");
@@ -639,6 +640,53 @@ void Puppets::setSprint(RE::Actor* actor, Puppet& p, NetId id, bool on, const ch
 // second, frames more often).
 void Puppets::resetPlayerAnimSoon() { playerResetAsked_ = true; }
 
+void Puppets::checkOwnHeadSoon() { ownHeadAsked_ = true; }
+
+// Our own character as our own screen draws it. The other players get our look from the
+// base record (sex, head parts, sliders) and build a fresh head from it; our own head was
+// built once, by the game, and is only built again when something asks. Dec 21 test: a
+// female character made at the mirror and sent on by the intro skip looked right on the
+// other player's screen while its own player still saw the wrong head, with the record
+// (as both logs show) holding the right, female parts all along. The mirror edits the
+// record, and the skip jumps over whatever the intro does afterwards to bring the body on
+// screen in step with it. So: say what the head is built from, and have the game build
+// body and head again from the record when that isn't our own face, or when asked to.
+bool Puppets::checkOwnHead(const char* why, bool always) {
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    const auto* npc = player ? player->GetNPC() : nullptr;
+    auto* obj = player ? player->Get3D(false) : nullptr;  // the third-person body, also in first person
+    if (!npc || !obj) {
+        LOG_I(Looks, "own head ({}): our character has no body to look at yet", why);
+        return false;
+    }
+    std::vector<std::string> shapes;
+    faceShapes(obj, shapes, false, 0);
+    const auto* face = facePart(npc);
+    const char* want = face ? face->formEditorID.c_str() : nullptr;
+    bool found = false;
+    std::string list;
+    for (const auto& n : shapes) {
+        if (want && *want && n == want) found = true;
+        if (!list.empty()) list += ", ";
+        list += n;
+    }
+    const bool wrong = !found && want && *want && !shapes.empty();
+    LOG_I(Looks, "own head ({}): our character is {}, {} shapes [{}]; its face part {}{}", why,
+          npc->IsFemale() ? "female" : "male", shapes.size(), list, looks::describeHeadPart(face),
+          found ? " is there" : shapes.empty() ? "; no head shapes found" : " is NOT among them");
+    if (ownHeadFix_ <= 0 || !(wrong || (always && ownHeadFix_ >= 2))) return false;
+    if (ownHeadRebuilds_ >= 3) {
+        LOG_W(Looks, "own head ({}): rebuilt {} times already since the game started; left alone", why, ownHeadRebuilds_);
+        return false;
+    }
+    ++ownHeadRebuilds_;
+    LOG_I(Looks, "own head ({}): rebuilding our character's body and head from its record ({})", why,
+          wrong ? "the head is built from other parts" : "own_head_fix = 2");
+    player->Reset3D(true, 0, true, 0);
+    ownHeadRecheckAt_ = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+    return true;
+}
+
 void Puppets::frame() {
     // A character made by skipping the intro keeps the pre-war casual walk in its save:
     // with the weapon away it only jogs (about 115 to 155) and can't sprint. The reset
@@ -658,6 +706,30 @@ void Puppets::frame() {
                   sent ? "call sent" : "call REFUSED");
         } else {
             playerResetAt_ = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        }
+    }
+    // Our own head: looked at five seconds after a load, and once more after a rebuild.
+    if (ownHeadAsked_.exchange(false)) ownHeadCheckAt_ = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    if (ownHeadCheckAt_ != std::chrono::steady_clock::time_point{} || ownHeadRecheckAt_ != std::chrono::steady_clock::time_point{}) {
+        const auto t = std::chrono::steady_clock::now();
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        auto* ui = RE::UI::GetSingleton();
+        const bool there = player && player->parentCell && player->Get3D(false) && !(ui && ui->GetMenuOpen("LoadingMenu"));
+        if (ownHeadCheckAt_ != std::chrono::steady_clock::time_point{} && t >= ownHeadCheckAt_) {
+            if (there) {
+                ownHeadCheckAt_ = {};
+                checkOwnHead("game loaded", false);
+            } else {
+                ownHeadCheckAt_ = t + std::chrono::seconds(1);
+            }
+        } else if (ownHeadRecheckAt_ != std::chrono::steady_clock::time_point{} && t >= ownHeadRecheckAt_) {
+            if (there) {
+                ownHeadRecheckAt_ = {};
+                // Only describes it, unless the head is still built from other parts.
+                checkOwnHead("after the rebuild", false);
+            } else {
+                ownHeadRecheckAt_ = t + std::chrono::seconds(1);
+            }
         }
     }
     sweepStrays();

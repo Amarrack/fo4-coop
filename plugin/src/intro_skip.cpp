@@ -198,6 +198,11 @@ void afterArrival() {
         if (!walked && now - g_arrivedAt < std::chrono::seconds(45)) return;
         if (walked) {
             LOG_I(Core, "intro skip: our character walks ({:.1f} m); state bits {}", moved / 70.f, stateBits(player));
+            // The mirror changed our character's record (sex, head, face); the body on
+            // our own screen is built again from it, or we keep seeing the old head while
+            // the other players see the right one (Dec 21 test). Before the animation
+            // reset below, which waits for the body to be there.
+            Puppets::get().checkOwnHead("end of the intro skip", true);
             // The pre-war part of the intro gives the player a casual walk; the stage that
             // takes it off again was jumped over with the rest. Reset in three seconds.
             Puppets::get().resetPlayerAnimSoon();

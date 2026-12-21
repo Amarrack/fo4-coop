@@ -162,6 +162,7 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             if (msg->type == F4SE::MessagingInterface::kNewGame) wp::plugin::intro_skip::onNewGame();
             else {
                 wp::plugin::Puppets::get().resetPlayerAnimSoon();  // a new game gets it at the end of the intro skip
+                wp::plugin::Puppets::get().checkOwnHeadSoon();     // our own head on our own screen (own_head_fix)
                 wp::plugin::intro_skip::afterLoad();               // radio stations in an older skipped game
             }
             wp::plugin::screen_fx::onGameLoaded(msg->type == F4SE::MessagingInterface::kNewGame);
