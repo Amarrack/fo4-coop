@@ -168,6 +168,7 @@ struct Settings {
     bool                     syncDoors = true;       // doors, fridges and lids a player opens or closes do the same on every PC
     bool                     syncDestruction = true; // barrels, cars... that burn or blow up in one game do so in every game
     bool                     radioSync = true;       // every PC's radio stations play the host's lines, in step (radio.h)
+    bool                     radioRestart = true;    // guest: a station out of step is started over (radio.h)
     bool                     forceDifficulty = true;   // a guest's game plays on the host's difficulty (Survival included) for the session
     bool                     restoreDifficulty = true; // ... and goes back to its own when the session ends
     bool                     syncFurniture = true;   // a stand-in goes into the crafting station, chair or bed its player uses

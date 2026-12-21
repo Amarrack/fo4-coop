@@ -37,7 +37,13 @@
 // did not play at once started its scene over: the guests' relay tower scenes restarted
 // every ~12 s, and a song a guest was listening to was cut whenever the host's (unheard)
 // copy of the station moved on.
-// INI radio_sync. Log lines start "radio:".
+// Dec 21 (second test): a guest's Diamond City Radio went silent for good after its scene
+// was started over: Start came while the stopped scene was still ending, and was ignored.
+// Now Start is made once the scene is over, asked again (ForceStart) every 2 s until the
+// scene or another scene of the station plays (6 tries, then an error in the log), and a
+// scene that stops its quest when it ends is never stopped. Each heard line also logs the
+// sound the game really played, to compare host and guest.
+// INI radio_sync, radio_restart. Log lines start "radio:".
 #include <vector>
 
 #include "settings.h"

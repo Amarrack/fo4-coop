@@ -198,6 +198,7 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "trigger_sync") s.triggerSync = toBool(val);
         else if (key == "sync_destruction") s.syncDestruction = toBool(val);
         else if (key == "radio_sync") s.radioSync = toBool(val);
+        else if (key == "radio_restart") s.radioRestart = toBool(val);
         else if (key == "sync_furniture") s.syncFurniture = toBool(val);
         else if (key == "furniture_lock") s.furnitureLock = toBool(val);
         // A second chain: MSVC refuses one else-if chain longer than about 128 links (no key
