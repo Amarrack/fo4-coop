@@ -383,6 +383,8 @@ float dist2d(const RE::NiPoint3& a, const Vec3& b) {
 
 }  // namespace
 
+bool ensureScriptObject(const RE::TESForm* form, std::uint32_t typeId) { return ensureBound(form, typeId); }
+
 Puppets& Puppets::get() {
     static Puppets p;
     return p;
