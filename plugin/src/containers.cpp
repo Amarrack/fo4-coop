@@ -127,13 +127,31 @@ bool doNow(const ContainerChange& c, bool late) {
     return true;
 }
 
-// Everything a container holds, summed per item record and sorted by it. False when the
-// game has built no item list for it (yet).
+// A weapon's or armour's own parts (OMOD records, sorted), when its stack has its own build.
+std::vector<std::uint32_t> modsOf(RE::TESBoundObject* obj, RE::BGSInventoryItem::Stack* st) {
+    std::vector<std::uint32_t> mods;
+    if (!obj || !st || !st->extra) return mods;
+    const auto type = obj->GetFormType();
+    if (type != RE::ENUM_FORM_ID::kWEAP && type != RE::ENUM_FORM_ID::kARMO) return mods;
+    if (auto* inst = st->extra->GetByType<RE::BGSObjectInstanceExtra>())
+        for (const auto& m : inst->GetIndexData())
+            if (!m.disabled && m.objectID && mods.size() < kMaxModsPerItem) mods.push_back(m.objectID);
+    std::sort(mods.begin(), mods.end());
+    return mods;
+}
+
+bool itemLess(const ContainerItem& a, const ContainerItem& b) {
+    return a.item != b.item ? a.item < b.item : a.mods < b.mods;
+}
+
+// Everything a container holds, summed per item record (and per build, for weapons and
+// armour with their own parts) and sorted by it. False when the game has built no item
+// list for it (yet).
 bool readContents(RE::TESObjectREFR* ref, std::vector<ContainerItem>& out, bool* unrolled = nullptr) {
     auto* inv = ref ? ref->inventoryList : nullptr;
     if (!inv) return false;
     if (unrolled) *unrolled = false;
-    std::map<std::uint32_t, std::int32_t> sums;
+    std::map<std::pair<std::uint32_t, std::vector<std::uint32_t>>, std::int32_t> sums;
     {
         RE::BSAutoReadLock lock(inv->rwLock);
         for (auto& item : inv->data) {
@@ -142,17 +160,16 @@ bool readContents(RE::TESObjectREFR* ref, std::vector<ContainerItem>& out, bool*
             if (unrolled && item.object->Is(RE::ENUM_FORM_ID::kLVLI)) *unrolled = true;
             const auto id = item.object->GetFormID();
             if (id >= 0xFF000000u) continue;  // made while playing: another id in every game
-            std::int32_t n = 0;
             int stacks = 0;
             for (auto* st = item.stackData.get(); st && stacks < 4096; st = st->nextStack.get(), ++stacks)
-                n += static_cast<std::int32_t>(st->count);
-            if (n > 0) sums[id] += n;
+                if (st->count > 0) sums[{id, modsOf(item.object, st)}] += static_cast<std::int32_t>(st->count);
         }
     }
     out.clear();
-    for (const auto& [item, n] : sums) {
+    for (auto& [key, n] : sums) {
+        if (n <= 0) continue;
         if (out.size() >= kMaxContainerItems) break;
-        out.push_back({item, n});
+        out.push_back({key.first, n, key.second});
     }
     return true;
 }
@@ -168,9 +185,68 @@ std::uint64_t hashOf(const std::vector<ContainerItem>& items) {
     for (const auto& it : items) {
         mix(it.item);
         mix(static_cast<std::uint32_t>(it.count));
+        mix(static_cast<std::uint32_t>(it.mods.size()));
+        for (const auto m : it.mods) mix(m);
     }
     return h;
 }
+
+// Attaching parts to an item in an inventory needs three game functions the Address
+// Library has to know (as for the stand-ins' weapons).
+bool partsKnown() {
+    static const bool known = [] {
+        const auto write = RE::ID::BGSInventoryList::FindAndWriteStackDataForItem;
+        const auto data = RE::ID::BGSInventoryItem::GetInstanceData;
+        const auto table = RE::VTABLE::BGSInventoryItem__ModifyModDataFunctor[0];
+        const bool ok = crash_log::knowsId(write.id()) && rtti::inGameImage(write.address()) && crash_log::knowsId(data.id()) &&
+                        rtti::inGameImage(data.address()) && crash_log::knowsId(table.id()) && rtti::inGameImage(table.address());
+        if (!ok)
+            LOG_W(Sync, "containers: the Address Library lacks what attaching weapon parts needs; weapons and armour in "
+                        "containers and bodies are matched by record only, not by their parts");
+        return ok;
+    }();
+    return known;
+}
+
+// Where in an item's list of stacks the one stack without a build of its own is (the one
+// just added), or -1.
+int plainStackIndex(RE::TESObjectREFR* ref, const RE::TESBoundObject* obj) {
+    auto* inv = ref->inventoryList;
+    if (!inv) return -1;
+    RE::BSAutoReadLock lock(inv->rwLock);
+    for (auto& item : inv->data) {
+        if (item.object != obj) continue;
+        int i = 0;
+        for (auto* st = item.stackData.get(); st && i < 4096; st = st->nextStack.get(), ++i)
+            if (!st->extra || !st->extra->GetByType<RE::BGSObjectInstanceExtra>()) return i;
+    }
+    return -1;
+}
+
+// Gives the holder one of `obj` built with exactly these parts: a plain one is added, then
+// each part is attached to that stack with the game's own "change the parts of this
+// inventory item" step. How many parts went on.
+int addBuilt(RE::TESObjectREFR* ref, RE::TESBoundObject* obj, const std::vector<std::uint32_t>& mods) {
+    ref->AddObjectToContainer(obj, RE::BSTSmartPointer<RE::ExtraDataList>{}, 1, nullptr, RE::ITEM_REMOVE_REASON::kNone);
+    const int index = plainStackIndex(ref, obj);
+    if (index < 0) return 0;
+    int attached = 0;
+    for (const auto modId : mods) {
+        auto* modForm = RE::TESForm::GetFormByID(modId);
+        auto* mod = modForm ? modForm->As<RE::BGSMod::Attachment::Mod>() : nullptr;
+        if (!mod) continue;
+        bool ok = false;
+        RE::BGSInventoryItem::CheckStackIDFunctor which(static_cast<std::uint32_t>(index));
+        RE::BGSInventoryItem::ModifyModDataFunctor write(mod, 0, true, &ok);
+        ref->FindAndWriteStackDataForInventoryItem(obj, which, write);
+        if (ok) ++attached;
+    }
+    return attached;
+}
+
+// Per container and record: how many times its builds were made anew here. A build our
+// game won't take would otherwise be made again at every word.
+std::map<std::pair<std::uint32_t, std::uint32_t>, int> g_rebuilt;
 
 // Our own changes of the last moments, by container (game thread).
 void noteTouched(clock::time_point now) {
@@ -307,25 +383,77 @@ bool makeEqual(const ContainerContents& c, clock::time_point now) {
         g_told[c.container] = hashOf(c.items);
         return true;
     }
-    std::map<std::uint32_t, std::int32_t> diff;
-    for (const auto& it : c.items) diff[it.item] += it.count;
-    for (const auto& it : ours) diff[it.item] -= it.count;
-    int calls = 0, added = 0, removed = 0;
+    // By record, then by build: the same record with other parts counts as another item.
+    using Builds = std::map<std::vector<std::uint32_t>, std::int32_t>;
+    std::map<std::uint32_t, std::pair<Builds, Builds>> diff;  // record -> (theirs, ours)
+    for (const auto& it : c.items)
+        if (it.count > 0) diff[it.item].first[it.mods] += it.count;
+    for (const auto& it : ours)
+        if (it.count > 0) diff[it.item].second[it.mods] += it.count;
+    int calls = 0, added = 0, removed = 0, rebuilt = 0;
     bool more = false;
     std::string what;
-    for (const auto& [item, d] : diff) {
-        if (d == 0) continue;
+    const auto total = [](const Builds& b) {
+        std::int32_t n = 0;
+        for (const auto& [m, k] : b) n += k;
+        return n;
+    };
+    const auto anyBuild = [](const Builds& b) {
+        return std::any_of(b.begin(), b.end(), [](const auto& e) { return !e.first.empty(); });
+    };
+    for (const auto& [item, sides] : diff) {
+        const auto& [theirs, mine] = sides;
+        if (theirs == mine) continue;
         // A "one of these at random" list our game has not rolled yet is left alone.
-        if (const auto* f = RE::TESForm::GetFormByID(item); !f || f->Is(RE::ENUM_FORM_ID::kLVLI)) continue;
+        auto* f = RE::TESForm::GetFormByID(item);
+        if (!f || f->Is(RE::ENUM_FORM_ID::kLVLI)) continue;
         if (calls >= 80) {
             more = true;  // the rest at the next look
             break;
         }
+        const std::int32_t want = total(theirs), have = total(mine);
+        auto* obj = f->As<RE::TESBoundObject>();
+        auto& tries = g_rebuilt[{c.container, item}];
+        // Built differently (a pipe pistol here, a pipe rifle there): ours of that record
+        // are taken away and theirs are made, part by part.
+        if ((anyBuild(theirs) || anyBuild(mine)) && obj && tries < 2 && partsKnown()) {
+            ++tries;
+            ++rebuilt;
+            if (have > 0) {
+                intro_skip::runConsole(std::format("{}.removeitem {:08X} {}", target, item, have));
+                ++calls;
+            }
+            int made = 0, parts = 0, partsWanted = 0;
+            for (const auto& [mods, n] : theirs) {
+                if (mods.empty()) continue;
+                for (std::int32_t k = 0; k < n && made < 20; ++k, ++made) {
+                    parts += addBuilt(ref, obj, mods);
+                    partsWanted += static_cast<int>(mods.size());
+                    ++calls;
+                }
+            }
+            if (const auto plain = theirs.find(std::vector<std::uint32_t>{}); plain != theirs.end() && plain->second > 0) {
+                intro_skip::runConsole(std::format("{}.additem {:08X} {}", target, item, plain->second));
+                ++calls;
+            }
+            removed += have;
+            added += want;
+            if (g_truthLogs < 400) {
+                ++g_truthLogs;
+                LOG_I(Sync, "containers: {:08X} ({}): {} {} built differently here; ours ({}) taken away, theirs ({}) made with "
+                            "{} of {} parts attached",
+                      c.container, nameOfRef(ref), nameOf(item), want == 1 ? "is" : "are", have, want, parts, partsWanted);
+            }
+            continue;
+        }
+        const std::int32_t d = want - have;
+        if (d == 0) continue;
         ++calls;
         intro_skip::runConsole(std::format("{}.{} {:08X} {}", target, d > 0 ? "additem" : "removeitem", item, d > 0 ? d : -d));
         (d > 0 ? added : removed) += d > 0 ? d : -d;
         if (calls <= 8) what += std::format("{}{}{} {}", what.empty() ? "" : ", ", d > 0 ? "+" : "-", d > 0 ? d : -d, nameOf(item));
     }
+    if (rebuilt > 0) what += std::format("{}{} records rebuilt with their parts", what.empty() ? "" : ", ", rebuilt);
     // What we hold now is what they said: nothing to say back about it (a guest), and
     // for the host the next look tells everyone, as its own word.
     if (!more && !g_host) g_told[c.container] = hashOf(c.items);
@@ -408,7 +536,7 @@ void apply(const ContainerChange& in) {
         if (it != items.end()) it->count = (std::max)(0, it->count + c.count);
         else if (c.count > 0) items.push_back({c.item, c.count});
         std::erase_if(items, [](const ContainerItem& i) { return i.count <= 0; });
-        std::sort(items.begin(), items.end(), [](const ContainerItem& a, const ContainerItem& b) { return a.item < b.item; });
+        std::sort(items.begin(), items.end(), itemLess);
     }
     if (g_waitingCount >= 8000) return;
     g_waiting[c.container].push_back(c);

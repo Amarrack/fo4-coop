@@ -11,7 +11,8 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 25;  // 25: RadioLine.liveMs (only heard stations are put in step)
+inline constexpr std::uint16_t kProtocolVersion = 26;  // 26: ContainerItem.mods (a weapon's or armour's parts in container/body contents)
+                                                       // 25: RadioLine.liveMs (only heard stations are put in step)
                                                        // 23: ContainerContents/ContainerChange may name a body by the host's id (FF ids too)
                                                        // 22: QuestProgress (quest stages, objectives and completions shared)
                                                        // 21: skin tone, body tint and face tint layers in Appearance
@@ -419,6 +420,10 @@ struct ContainerChange {
 struct ContainerItem {
     std::uint32_t item = 0;    // the item's record
     std::int32_t  count = 0;
+    // A weapon's or armour's parts (OMOD records, sorted), when its stack has its own build:
+    // the same record with other parts is another entry (Dec 21 test: both bodies of a
+    // raider held a "Pipe", built differently on each PC, so the loot showed another gun).
+    std::vector<std::uint32_t> mods;
     bool          operator==(const ContainerItem&) const = default;
 };
 inline constexpr std::size_t kMaxContainerItems = 600;

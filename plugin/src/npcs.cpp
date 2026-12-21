@@ -1068,21 +1068,19 @@ void apply(const std::vector<View>& views) {
         }
         auto& m = it->second;
         letGo(m);
-        // A body lies where the host's lies: bodies fall their own way on every PC, so
-        // ours is moved once, when the host has stopped reporting it (npc_bodies).
+        // A body lies where the host's lies: bodies fall their own way on every PC. Dec 21
+        // test: SetPosition here never moved one (the same raiders lay 4.0, 1.2 and 5.4 m
+        // off a minute later), and a dead actor's reference doesn't follow its ragdoll, so
+        // these positions were no measure either. The host now tells where each body's
+        // centre bone lies (objects, every few seconds) and ours is moved through its
+        // physics; here it is only logged.
         if (g_bodies && m.hostDead && m.haveTarget && m.localRef) {
             auto* form = RE::TESForm::GetFormByID(m.localRef);
             auto* body = form ? form->As<RE::Actor>() : nullptr;
-            if (body && isDead(body) && body->Get3D() && objects::bodyInUse(m.localRef)) {
-                LOG_I(Sync, "npc {:08X} ({}): its body is being carried (or was just now); left to the carrier", m.refForm,
-                      m.name);
-            } else if (body && isDead(body) && body->Get3D()) {
-                const float off = distance(m.target.pos, body->GetPosition()) / kUnitsPerMeter;
-                const bool move = off > 1.f && off < 60.f;
-                const bool sent = move && scriptSetPosition(body, m.target.pos.x, m.target.pos.y, m.target.pos.z + 20.f);
-                LOG_I(Sync, "npc {:08X} ({}): its body lies {:.1f} m from the host's; {}", m.refForm, m.name, off,
-                      !move ? "left there" : sent ? "moved to the host's spot (call sent)" : "moving it was REFUSED");
-            }
+            if (body && isDead(body) && body->Get3D())
+                LOG_I(Sync, "npc {:08X} ({}): dead; the host stopped sending it; where its body lies comes with the host's "
+                            "body reports{}",
+                      m.refForm, m.name, objects::bodyInUse(m.localRef) ? " (it is being carried, or was just now)" : "");
         }
         if (m.placed) removeCopy(m.placed, "the host stopped sending its actor");
         if (m.met)
