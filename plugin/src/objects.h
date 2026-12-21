@@ -77,6 +77,14 @@ std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyBodies(float meters);
 // The things of the world that break in stages (explosive barrels, cars, gas pumps, fusion
 // boxes...) loaded within `meters` of our own character. Game thread. (For destruction.h.)
 std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyBreakables(float meters);
+// Settlement building (workshop.h). The references the game created while playing (FF ids)
+// that are not actors, loaded within `meters` of our own character or of another player's
+// stand-in: what was built is among them. Game thread.
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyMade(float meters);
+// The references of the world itself (ids from the game's files) around our own character
+// that our game holds as deleted, of the kinds that stand in a settlement (statics,
+// furniture, trees, lights, doors, containers...): what was scrapped is among them.
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyDeleted(float meters);
 // The loaded, enabled reference of record `baseForm` nearest to `at`, within `meters`, in
 // our own character's cell and the cells next to it; ids made while playing (FF...) count
 // too. Null when there is none. Game thread. (For furniture.h: a station built in a

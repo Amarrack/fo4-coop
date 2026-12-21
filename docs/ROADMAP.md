@@ -214,7 +214,7 @@ desync, and the desync detector logs nothing it could not correct.
 **Gate:** public beta on Nexus Mods.
 
 - [ ] 🔨 Co-op VATS without slow motion (Fallout 76 style): step 1 built, untested (PR 27): no slowdown while picking targets, full damage taken in VATS, game clock held at x1 during shot playback, `vats:` log probe. Still to do: fire on the trigger without the cinematic playback camera; AP drain while locked on
-- [ ] ⬜ Shared settlements and Workshop mode, two players building at once, shared build limit
+- [ ] 🔨 Shared settlements and Workshop mode: building, moving, scrapping and storing shared, host's settlement as the truth, guest building pays from the host's workbench; built, untested. Still to do: wires and power, built turrets, settlement ratings for objects another player built, shared build limit
 - [ ] ⬜ Settlement simulation: settlers, happiness, supply lines, production, power
 - [ ] ⬜ Workshop attack and defense alerts for everyone
 - [ ] ⬜ Co-op crafting with shared workbench junk

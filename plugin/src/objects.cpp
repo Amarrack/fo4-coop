@@ -18,6 +18,7 @@
 #include "main_thread.h"
 #include "rtti_peek.h"
 #include "puppets.h"
+#include "workshop.h"
 
 namespace wp::plugin::objects {
 namespace {
@@ -449,6 +450,8 @@ void scan(clock::time_point now, RE::PlayerCharacter* player) {
             if (!ref || ref == player || ref->IsDeleted() || ref->IsDisabled() || ref->Is(RE::ENUM_FORM_ID::kACHR)) continue;
             auto* base = ref->GetObjectReference();
             if (!looseKind(base) || !ref->Get3D()) continue;
+            // Built in a settlement while playing: the workshop sync places and moves those.
+            if (ref->GetFormID() >= 0xFF000000u && workshop::tied(ref)) continue;
             const auto p = ref->GetPosition();
             float d = 1e30f;
             for (const auto& c : centres)
@@ -1754,6 +1757,55 @@ std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyBreakables(float meters) {
         const auto* destructible = base->As<RE::BGSDestructibleObjectForm>();
         return destructible && destructible->data && destructible->data->numStages > 0 && destructible->data->stagesArray;
     });
+}
+
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyMade(float meters) {
+    return nearbyRefs(
+        meters, true, 6000,
+        [](RE::TESObjectREFR* ref, RE::TESBoundObject* base) {
+            return ref->GetFormID() >= 0xFF000000u && base->GetFormID() < 0xFF000000u && !ref->As<RE::Actor>() &&
+                   !base->Is(RE::ENUM_FORM_ID::kNPC_) && !base->Is(RE::ENUM_FORM_ID::kLVLN);
+        },
+        true);
+}
+
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyDeleted(float meters) {
+    std::vector<RE::NiPointer<RE::TESObjectREFR>> out;
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    if (g_cellProblem || !player || !player->parentCell) return out;
+    const float range = meters * kUnitsPerMeter;
+    const auto here = player->GetPosition();
+    std::vector<RE::TESObjectCELL*> cells{player->parentCell};
+    for (const auto id : anim_drive::liveActors(3000)) {
+        auto* form = RE::TESForm::GetFormByID(id);
+        auto* actor = form ? form->As<RE::Actor>() : nullptr;
+        if (actor && actor->parentCell && std::find(cells.begin(), cells.end(), actor->parentCell) == cells.end() &&
+            cells.size() < 12)
+            cells.push_back(actor->parentCell);
+    }
+    using F = RE::ENUM_FORM_ID;
+    for (auto* cell : cells) {
+        if (!tryLock(cell->spinLock)) continue;
+        if (cell->references.size() > 200000) {  // not a list: see scan()
+            cell->spinLock.unlock();
+            break;
+        }
+        for (const auto& r : cell->references) {
+            auto* ref = r.get();
+            if (!ref || ref->GetFormID() >= 0xFF000000u || !ref->IsDeleted()) continue;
+            auto* base = ref->GetObjectReference();
+            if (!base || !(base->Is(F::kSTAT) || base->Is(F::kSCOL) || base->Is(F::kMSTT) || base->Is(F::kFURN) ||
+                           base->Is(F::kACTI) || base->Is(F::kTREE) || base->Is(F::kFLOR) || base->Is(F::kLIGH) ||
+                           base->Is(F::kDOOR) || base->Is(F::kCONT)))
+                continue;
+            const auto p = ref->GetPosition();
+            const float d = std::sqrt((p.x - here.x) * (p.x - here.x) + (p.y - here.y) * (p.y - here.y) +
+                                      (p.z - here.z) * (p.z - here.z));
+            if (d <= range && out.size() < 4000) out.push_back(r);
+        }
+        cell->spinLock.unlock();
+    }
+    return out;
 }
 
 RE::NiPointer<RE::TESObjectREFR> nearestOf(std::uint32_t baseForm, const RE::NiPoint3& at, float meters) {

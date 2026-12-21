@@ -23,6 +23,8 @@
 //
 // Not yet: bodies of enemies the host's game created, and a weapon's own mods when it
 // has to be added on another PC (the others get the plain item). INI sync_containers.
+#include <cstdint>
+#include <map>
 #include <vector>
 
 #include "settings.h"
@@ -51,6 +53,14 @@ void catchUp(int player);
 // Game thread, every frame: changes waiting for their container to load here, and the
 // host's look at the containers around the players.
 void onFrame();
+// For workshop.h (settlement building). Game thread.
+// What a container holds, summed per item record. False when it isn't loaded or has no list.
+bool sums(std::uint32_t container, std::map<std::uint32_t, std::int32_t>& out);
+// Our own game put `count` of `item` into a container of the world (below zero: took it
+// out) by other means than our character's hands (scrapping, building): told like a take.
+void reportOwn(std::uint32_t container, std::uint32_t item, std::int32_t count);
+// Goes up whenever our character's hands or another player's word changed any container.
+std::uint64_t activity();
 // The session is over (game thread).
 void clear();
 

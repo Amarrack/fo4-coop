@@ -201,6 +201,9 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "sync_doors") s.syncDoors = toBool(val);
         else if (key == "trigger_sync") s.triggerSync = toBool(val);
         else if (key == "sync_destruction") s.syncDestruction = toBool(val);
+        else if (key == "sync_workshop") s.syncWorkshop = toBool(val);
+        else if (key == "workshop_host_world") s.workshopHostWorld = toBool(val);
+        else if (key == "workshop_materials") s.workshopMaterials = toBool(val);
         else if (key == "radio_sync") s.radioSync = toBool(val);
         else if (key == "radio_restart") s.radioRestart = toBool(val);
         else if (key == "sync_furniture") s.syncFurniture = toBool(val);
