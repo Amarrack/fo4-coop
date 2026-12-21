@@ -335,6 +335,42 @@ void faceShapes(RE::NiAVObject* obj, std::vector<std::string>& out, bool inFace,
         for (auto& child : node->children) faceShapes(child.get(), out, inFace, depth + 1);
 }
 
+// A head part and the extra parts that come with it (lashes, hairlines, neck), by name.
+void partNames(const RE::BGSHeadPart* p, std::vector<std::string>& out, int depth) {
+    if (!p || depth > 4 || out.size() >= 128) return;
+    if (const char* id = p->formEditorID.c_str(); id && *id) out.emplace_back(id);
+    for (auto* extra : p->extraParts) partNames(extra, out, depth + 1);
+}
+
+// Shapes anywhere on a body that are head parts (named after one) but not parts of this
+// character: what is left of another head. They are hidden, the body is not touched
+// otherwise. Returns how many were hidden; `seen` lists them with the node they hang in.
+int hideForeignHeadShapes(RE::NiAVObject* obj, const std::vector<std::string>& own, bool hide, std::string& seen,
+                          int depth) {
+    if (!obj || depth > 64) return 0;
+    int n = 0;
+    if (obj->IsGeometry() && !obj->GetAppCulled()) {
+        const char* name = obj->GetName().c_str();
+        bool ours = false;
+        if (name)
+            for (const auto& o : own)
+                if (o == name) ours = true;
+        if (name && *name && !ours && RE::TESForm::GetFormByEditorID<RE::BGSHeadPart>(obj->GetName())) {
+            if (seen.size() < 600) {
+                if (!seen.empty()) seen += ", ";
+                seen += name;
+                const char* in = obj->parent ? obj->parent->GetName().c_str() : nullptr;
+                seen += std::format(" (in {})", in && *in ? in : "?");
+            }
+            if (hide) obj->SetAppCulled(true);
+            ++n;
+        }
+    }
+    if (auto* node = obj->IsNode())
+        for (auto& child : node->children) n += hideForeignHeadShapes(child.get(), own, hide, seen, depth + 1);
+    return n;
+}
+
 // The head part a base NPC's head is built on (type face, not an extra part).
 const RE::BGSHeadPart* facePart(const RE::TESNPC* npc) {
     if (!npc) return nullptr;
@@ -653,6 +689,10 @@ void Puppets::checkOwnHeadSoon() { ownHeadAsked_ = true; }
 // record, and the skip jumps over whatever the intro does afterwards to bring the body on
 // screen in step with it. So: say what the head is built from, and have the game build
 // body and head again from the record when that isn't our own face, or when asked to.
+// The test after that (f73e513): the female character now showed "both faces at once".
+// So the rebuild does build the right head, and the head from before the mirror's change
+// stays on the body next to it. Its shapes carry their head parts' names, which are not
+// parts of ours: those are hidden, now and again once the rebuilt body is there.
 bool Puppets::checkOwnHead(const char* why, bool always) {
     auto* player = RE::PlayerCharacter::GetSingleton();
     const auto* npc = player ? player->GetNPC() : nullptr;
@@ -676,6 +716,19 @@ bool Puppets::checkOwnHead(const char* why, bool always) {
     LOG_I(Looks, "own head ({}): our character is {}, {} shapes [{}]; its face part {}{}", why,
           npc->IsFemale() ? "female" : "male", shapes.size(), list, looks::describeHeadPart(face),
           found ? " is there" : shapes.empty() ? "; no head shapes found" : " is NOT among them");
+    // What is left of another head (the one from before the mirror changed sex or face).
+    {
+        std::vector<std::string> own;
+        for (auto* p : npc->GetHeadParts()) partNames(p, own, 0);
+        std::string seen;
+        const bool hide = ownHeadFix_ > 0 && !own.empty() && found;  // only next to a head of our own
+        const int n = hideForeignHeadShapes(obj, own, hide, seen, 0);
+        if (n)
+            LOG_W(Looks, "own head ({}): {} shapes on our body are head parts of another head, not ours: [{}]; {}", why, n,
+                  seen, hide ? "hidden" : "left alone");
+        else
+            LOG_I(Looks, "own head ({}): no shapes of another head on our body", why);
+    }
     if (ownHeadFix_ <= 0 || !(wrong || (always && ownHeadFix_ >= 2))) return false;
     if (ownHeadRebuilds_ >= 3) {
         LOG_W(Looks, "own head ({}): rebuilt {} times already since the game started; left alone", why, ownHeadRebuilds_);
@@ -685,7 +738,10 @@ bool Puppets::checkOwnHead(const char* why, bool always) {
     LOG_I(Looks, "own head ({}): rebuilding our character's body and head from its record ({})", why,
           wrong ? "the head is built from other parts" : "own_head_fix = 2");
     player->Reset3D(true, 0, true, 0);
-    ownHeadRecheckAt_ = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+    // Looked at twice: soon, so a second head is not on show for long, and once more in
+    // case the game took its time building the body.
+    ownHeadRecheckAt_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+    ownHeadRechecks_ = 2;
     return true;
 }
 
@@ -726,9 +782,11 @@ void Puppets::frame() {
             }
         } else if (ownHeadRecheckAt_ != std::chrono::steady_clock::time_point{} && t >= ownHeadRecheckAt_) {
             if (there) {
-                ownHeadRecheckAt_ = {};
-                // Only describes it, unless the head is still built from other parts.
-                checkOwnHead("after the rebuild", false);
+                const bool again = --ownHeadRechecks_ > 0;
+                ownHeadRecheckAt_ = again ? t + std::chrono::seconds(4) : std::chrono::steady_clock::time_point{};
+                // Describes it and hides what is left of another head; rebuilds only if
+                // the head is still built from other parts (which sets the times anew).
+                checkOwnHead(again ? "after the rebuild" : "after the rebuild, second look", false);
             } else {
                 ownHeadRecheckAt_ = t + std::chrono::seconds(1);
             }

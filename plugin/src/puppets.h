@@ -282,6 +282,7 @@ private:
     std::atomic<bool> ownHeadAsked_{false};  // set from the thread that loads the save
     std::chrono::steady_clock::time_point ownHeadCheckAt_{};    // after a load: when to look (0 = not due)
     std::chrono::steady_clock::time_point ownHeadRecheckAt_{};  // after a rebuild: when to describe it again
+    int ownHeadRechecks_ = 0;  // looks still to take after a rebuild
     int ownHeadRebuilds_ = 0;  // this run of the game; a head that stays wrong is not rebuilt forever
     std::vector<RE::BSFixedString> animFloats_;
     std::vector<RE::BSFixedString> animBools_;
