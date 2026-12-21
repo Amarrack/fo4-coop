@@ -1059,6 +1059,26 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
         } else {
             p.wrongAreaTicks = 0;
         }
+        // The stand-in is in no cell at all: we went far away in one step without it (a
+        // party wipe's respawn, fast travel) and the game unloaded where it stood. Its
+        // numbers still follow its player, but it has no body and never gets one again
+        // (Dec 21 test: both players invisible to each other after the wipe took them from
+        // Concord to Sanctuary; "cell 00000000, 3D false" until the session ended). A
+        // second of that and it is placed again, here.
+        if (!actor->parentCell) {
+            if (++p.lostTicks >= kTickRate) {
+                LOG_I(Spawn, "stand-in {:08X} of avatar {} is in no cell (left behind when we moved far in one step, 3D {}): "
+                             "placing it again here",
+                      actor->GetFormID(), s.id, actor->Get3D() != nullptr);
+                remove(p);
+                p.handle = {};
+                p.attempts = 0;
+                p.lostTicks = 0;
+                continue;
+            }
+        } else {
+            p.lostTicks = 0;
+        }
         if (actor->IsDead(false)) {  // killed anyway (e.g. a mod ignored ghost): replace it
             LOG_I(Spawn, "stand-in for avatar {} died, respawning", s.id);
             remove(p);
