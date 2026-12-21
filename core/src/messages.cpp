@@ -310,6 +310,7 @@ struct Encoder {
         w.writeU32(m.topic);
         w.writeU32(m.info);
         w.writeU16(m.phase);
+        w.writeU16(m.liveMs);
     }
     void operator()(const QuestProgress& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::QuestProgress));
@@ -690,6 +691,7 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.topic = r.readU32();
             m.info = r.readU32();
             m.phase = r.readU16();
+            m.liveMs = r.readU16();
             out = m;
             break;
         }

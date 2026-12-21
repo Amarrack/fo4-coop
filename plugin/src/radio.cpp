@@ -33,11 +33,12 @@ constexpr std::size_t kEndActionSlot = 0x13;    // EndAction(BGSScene*)
 constexpr std::uint16_t kRandom = 0x2, kSayOnce = 0x4, kRandomEnd = 0x20;
 constexpr std::uint32_t kInfoGroupFlag = 1u << 6;
 
-constexpr auto kPickFresh = seconds(8);         // a host line older than this is not used any more
-constexpr auto kInStepWait = milliseconds(1200); // our action should start within this of the host's
-constexpr auto kJustStarted = milliseconds(1500);  // ours started this soon before the host's line came: out of step
-constexpr auto kHoldMax = seconds(10);          // lines held back at most this long
-constexpr auto kRestartGap = seconds(10);       // one scene is started over at most this often
+constexpr auto kPickFresh = seconds(8);          // a host line older than this is not used any more
+constexpr auto kLiveAfter = milliseconds(250);   // a line still playing this long after it started is heard
+constexpr auto kLiveHold = seconds(30);          // a station heard this recently still counts as listened to
+constexpr auto kInStepWait = milliseconds(1000); // our action should start within this of the host's news
+constexpr auto kHoldMax = seconds(10);           // lines held back at most this long
+constexpr auto kRestartGap = seconds(10);        // one scene is started over at most this often
 
 using action_t = void (*)(RE::BGSSceneActionRadio*, RE::BGSScene*);
 
@@ -53,7 +54,9 @@ std::vector<RadioLine> g_out;
 // two threads at once, which corrupted the heap: the guest crashed in Sanctuary running
 // a freed callback whose memory one of g_holds' freed nodes still pointed into.
 // Never held while calling into the game's scene code or the Papyrus VM (lock order).
+// g_mtx (g_out) may be taken while g_state is held, never the other way round.
 std::recursive_mutex g_state;
+
 // The lines of one topic we changed so the game plays the line we want: what they were.
 struct Saved {
     RE::TESTopicInfo*      info = nullptr;
@@ -79,21 +82,24 @@ std::unordered_map<std::uint32_t, Pick> g_picks;  // by topic
 
 struct Running {  // a radio action of our game that started and hasn't ended
     std::uint32_t     scene = 0, topic = 0, quest = 0;
+    std::uint32_t     info = 0;   // the line we made it play (0: the game's own pick)
+    std::uint16_t     phase = 0;
     clock::time_point at{};
+    bool              live = false;  // still playing kLiveAfter after it started: someone hears it
 };
 std::unordered_map<const void*, Running> g_running;
-std::map<std::pair<std::uint32_t, std::uint32_t>, clock::time_point> g_lastStart;  // (scene, topic)
-std::unordered_map<std::uint32_t, clock::time_point> g_restartedAt;                // by scene
+std::unordered_map<std::uint32_t, clock::time_point> g_liveAt;      // by station (quest): last heard
+std::unordered_map<std::uint32_t, clock::time_point> g_restartedAt;  // by scene
 
-struct Expect {  // guest: a host line our game should start too, very soon
+struct Expect {  // guest: a line the host hears, which our game should start too, very soon
     RadioLine         line;
     clock::time_point by{};
 };
 std::vector<Expect> g_expect;
 
 std::mt19937  g_rng{std::random_device{}()};
-std::uint64_t g_started = 0, g_sent = 0, g_heard = 0, g_forced = 0, g_confirmed = 0, g_unconfirmed = 0,
-              g_inStep = 0, g_restarts = 0, g_ownPicks = 0;
+std::uint64_t g_started = 0, g_silent = 0, g_live = 0, g_sent = 0, g_heard = 0, g_heardLive = 0, g_forced = 0,
+              g_confirmed = 0, g_unconfirmed = 0, g_inStep = 0, g_restarts = 0, g_ownPicks = 0, g_notHere = 0;
 clock::time_point g_summaryAt{};
 std::atomic<int> g_logs{0};
 
@@ -177,10 +183,11 @@ void release(std::uint32_t topicId, const char* why) {
     const bool picked = h.wanted && h.wanted->saidOnce;
     if (picked) ++g_confirmed;
     else ++g_unconfirmed;
-    if (logMore())
-        LOG_I(Sync, "radio: topic {:08X}: line {:08X} {} ({}); {} lines put back", topicId,
-              h.wanted ? h.wanted->GetFormID() : 0u,
-              picked ? "PLAYED (the game took the line we chose)" : "NOT seen played", why, h.saved.size());
+    // Most lines belong to stations nobody listens to (they start and end in one frame):
+    // only a line the game did not take is worth a log line.
+    if (!picked && logMore())
+        LOG_I(Sync, "radio: topic {:08X}: line {:08X} NOT seen played ({}); {} lines put back", topicId,
+              h.wanted ? h.wanted->GetFormID() : 0u, why, h.saved.size());
     for (auto& s : h.saved) {
         flagsOf(s.info) = s.flags;
         s.info->saidOnce = s.said;
@@ -261,6 +268,18 @@ bool callScene(std::uint32_t sceneId, const char* fn, std::function<void()> then
                                  RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>{new AfterCall(std::move(then))});
 }
 
+// A station (quest) someone hears here now, or heard a moment ago (between two lines).
+bool heardHere(std::uint32_t quest, clock::time_point now) {
+    if (!quest) return false;
+    auto it = g_liveAt.find(quest);
+    return it != g_liveAt.end() && now - it->second < kLiveHold;
+}
+
+std::uint32_t questOf(std::uint32_t topicId) {
+    auto* topic = topicId ? RE::TESForm::GetFormByID<RE::TESTopic>(topicId) : nullptr;
+    return topic && topic->ownerQuest ? topic->ownerQuest->GetFormID() : 0u;
+}
+
 // Guest: our game is not playing the host's line in step: start the scene over, so its
 // first radio action plays the host's line now.
 void restart(const RadioLine& line, const char* why) {
@@ -268,14 +287,15 @@ void restart(const RadioLine& line, const char* why) {
     auto& last = g_restartedAt[line.scene];
     if (last != clock::time_point{} && now - last < kRestartGap) {
         if (logMore())
-            LOG_D(Sync, "radio: scene {} not started over ({}): it was a moment ago", sceneName(line.scene), why);
+            LOG_I(Sync, "radio: scene {} not started over ({}): it was a moment ago", sceneName(line.scene), why);
         return;
     }
     last = now;
     ++g_restarts;
+    // When it starts again, its first action plays the host's line.
+    g_picks[line.topic] = Pick{line, now, false};
     // Any other radio scene of the same station playing here stops: one voice per station.
-    auto* topic = RE::TESForm::GetFormByID<RE::TESTopic>(line.topic);
-    const std::uint32_t quest = topic && topic->ownerQuest ? topic->ownerQuest->GetFormID() : 0u;
+    const std::uint32_t quest = questOf(line.topic);
     std::vector<std::uint32_t> others;
     for (const auto& [a, r] : g_running)
         if (quest && r.quest == quest && r.scene != line.scene &&
@@ -288,8 +308,8 @@ void restart(const RadioLine& line, const char* why) {
                                LOG_W(Sync, "radio: scene {} stopped, but the game refused to start it again",
                                      sceneName(sceneId));
                        }});
-    LOG_I(Sync, "radio: scene {} started over to play the host's line in step ({}){}", sceneName(line.scene), why,
-          others.empty() ? "" : std::format("; {} other scene(s) of the station stopped", others.size()));
+    LOG_I(Sync, "radio: scene {} started over to play the host's line {:08X} in step ({}){}", sceneName(line.scene),
+          line.info, why, others.empty() ? "" : std::format("; {} other scene(s) of the station stopped", others.size()));
 }
 
 // Makes the scene calls restart() asked for. Called with g_state NOT held.
@@ -307,6 +327,41 @@ void flushCalls() {
     }
 }
 
+// Guest: what our game plays of this station, against a line the host hears now.
+// Returns true when that is settled (in step, started over, or left for the next song);
+// false when our game may still start the host's line by itself in a moment.
+bool settle(const RadioLine& line, bool final) {
+    const auto now = clock::now();
+    const auto quest = questOf(line.topic);
+    // A station nobody hears here (its lines start and end in the same frame, Dec 21 logs:
+    // the relay towers' distress calls play all the time): nothing to put in step.
+    if (!heardHere(quest, now)) {
+        ++g_notHere;
+        return true;
+    }
+    bool busy = false;  // our station plays something else, heard, right now
+    for (const auto& [a, r] : g_running) {
+        if (r.quest != quest) continue;
+        if (r.scene == line.scene && r.topic == line.topic && r.info == line.info) {
+            ++g_inStep;
+            if (logMore())
+                LOG_I(Sync, "radio: scene {} phase {}: the host's line {:08X} plays here too, in step (ours started "
+                      "{} ms after the host's)", sceneName(line.scene), line.phase, line.info,
+                      std::chrono::duration_cast<milliseconds>(r.at - (now - milliseconds(line.liveMs))).count());
+            return true;
+        }
+        if (r.live || now - r.at >= kLiveAfter) busy = true;
+    }
+    if (!busy && !final) return false;
+    if (line.phase == 0) {
+        restart(line, busy ? "ours was playing another line" : "ours did not start it");
+    } else if (logMore()) {
+        LOG_I(Sync, "radio: host's scene {} phase {} line {:08X} not playing here; in step from the station's next "
+              "song", sceneName(line.scene), line.phase, line.info);
+    }
+    return true;
+}
+
 void startThunk(RE::BGSSceneActionRadio* self, RE::BGSScene* scene) {
     const auto orig = g_origStart.load();
     auto* topic = (self && g_on) ? self->topic : nullptr;
@@ -316,54 +371,66 @@ void startThunk(RE::BGSSceneActionRadio* self, RE::BGSScene* scene) {
     }
     const auto now = clock::now();
     const auto sceneId = idOf(scene), topicId = topic->GetFormID();
+    const std::uint32_t quest = topic->ownerQuest ? topic->ownerQuest->GetFormID() : 0u;
     RE::TESTopicInfo* forced = nullptr;
-    std::unique_lock state(g_state);
-    ++g_started;
-    if (g_host) {
-        auto* pick = choose(topic);
-        if (pick && hold(topic, pick, self, true)) forced = pick;
-        const RadioLine line{sceneId, topicId, forced ? forced->GetFormID() : 0u, self->startPhase};
-        {
-            std::scoped_lock lock(g_mtx);
-            if (g_out.size() < 256) g_out.push_back(line);
-        }
-        if (logMore())
-            LOG_I(Sync, "radio: our scene {} phase {} topic {:08X} {}: line {:08X}{}; the guests play it too",
-                  sceneName(sceneId), self->startPhase, topicId, edidOf(topic), line.info,
-                  forced ? "" : " (left to the game: nothing to choose)");
-    } else {
-        auto it = g_picks.find(topicId);
-        if (it != g_picks.end() && !it->second.used && it->second.line.info && now - it->second.at < kPickFresh) {
-            auto* info = RE::TESForm::GetFormByID<RE::TESTopicInfo>(it->second.line.info);
-            if (info && hold(topic, info, self, false)) forced = info;
-            it->second.used = true;
-            if (logMore())
-                LOG_I(Sync, "radio: our scene {} phase {} topic {:08X}: the host's line {:08X} {}", sceneName(sceneId),
-                      self->startPhase, topicId, it->second.line.info,
-                      forced ? "is played" : "could NOT be played (not found here)");
+    {
+        std::scoped_lock state(g_state);
+        ++g_started;
+        const bool heard = heardHere(quest, now);
+        if (g_host) {
+            // Every line is chosen here (we cannot tell yet whether anyone hears it), but
+            // only a heard station's lines go to the guests as they start; a line of a
+            // station nobody heard yet goes once it has played kLiveAfter (onFrame).
+            auto* pick = choose(topic);
+            if (pick && hold(topic, pick, self, true)) forced = pick;
+            if (heard) {
+                const RadioLine line{sceneId, topicId, forced ? forced->GetFormID() : 0u, self->startPhase, 0};
+                {
+                    std::scoped_lock lock(g_mtx);
+                    if (g_out.size() < 256) g_out.push_back(line);
+                }
+                if (logMore())
+                    LOG_I(Sync, "radio: our scene {} phase {} topic {:08X} {}: line {:08X}{}; the guests play it too",
+                          sceneName(sceneId), self->startPhase, topicId, edidOf(topic), line.info,
+                          forced ? "" : " (left to the game: nothing to choose)");
+            }
         } else {
-            ++g_ownPicks;
-            if (logMore())
-                LOG_D(Sync, "radio: our scene {} phase {} topic {:08X}: no line from the host for it; the game picks",
-                      sceneName(sceneId), self->startPhase, topicId);
+            auto it = g_picks.find(topicId);
+            if (it != g_picks.end() && !it->second.used && it->second.line.info && it->second.line.scene == sceneId &&
+                now - it->second.at < kPickFresh) {
+                auto* info = RE::TESForm::GetFormByID<RE::TESTopicInfo>(it->second.line.info);
+                if (info && hold(topic, info, self, false)) forced = info;
+                it->second.used = true;
+                if (logMore())
+                    LOG_I(Sync, "radio: our scene {} phase {} topic {:08X}: the host's line {:08X} {}",
+                          sceneName(sceneId), self->startPhase, topicId, it->second.line.info,
+                          forced ? "is played" : "could NOT be played (not found here)");
+            } else {
+                ++g_ownPicks;
+                if (heard && logMore())
+                    LOG_D(Sync, "radio: our scene {} phase {} topic {:08X}: no line from the host for it; the game "
+                          "picks", sceneName(sceneId), self->startPhase, topicId);
+            }
         }
+        g_running[self] = Running{sceneId, topicId, quest, forced ? forced->GetFormID() : 0u, self->startPhase, now};
     }
-    g_running[self] = Running{sceneId, topicId, topic->ownerQuest ? topic->ownerQuest->GetFormID() : 0u, now};
-    g_lastStart[{sceneId, topicId}] = now;
-    state.unlock();
     if (orig) orig(self, scene);
     // The game may have picked the line already.
-    if (forced) {
-        state.lock();
-        if (forced->saidOnce) release(topicId, "picked as the action started");
-    }
+    std::scoped_lock state(g_state);
+    if (forced && forced->saidOnce) release(topicId, "picked as the action started");
 }
 
 void endThunk(RE::BGSSceneActionRadio* self, RE::BGSScene* scene) {
     if (const auto orig = g_origEnd.load()) orig(self, scene);
     if (!self) return;
     std::scoped_lock state(g_state);
-    g_running.erase(self);
+    auto run = g_running.find(self);
+    if (run != g_running.end()) {
+        const auto now = clock::now();
+        if (run->second.live || now - run->second.at >= kLiveAfter) g_liveAt[run->second.quest] = now;
+        else ++g_silent;
+        g_running.erase(run);
+    }
     for (auto it = g_holds.begin(); it != g_holds.end(); ++it)
         if (it->second.action == self) {
             release(it->first, "the action ended");
@@ -415,13 +482,13 @@ void setRole(bool guest, bool host) {
 }
 
 std::vector<RadioLine> take() {
-    std::scoped_lock lock(g_mtx);
     std::vector<RadioLine> out;
-    out.swap(g_out);
     {
-        std::scoped_lock state(g_state);
-        g_sent += out.size();
+        std::scoped_lock lock(g_mtx);
+        out.swap(g_out);
     }
+    std::scoped_lock state(g_state);
+    g_sent += out.size();
     return out;
 }
 
@@ -436,17 +503,18 @@ void applyLocked(const RadioLine& line) {
                   sceneName(line.scene), line.topic);
         return;
     }
-    g_picks[line.topic] = Pick{line, now, false};
-    // Ours started this very line a moment before the host's came: it picked its own.
-    auto it = g_lastStart.find({line.scene, line.topic});
-    if (it != g_lastStart.end() && now - it->second < kJustStarted) {
-        if (line.phase == 0) restart(line, "ours started it a moment before, with its own pick");
-        else if (logMore())
-            LOG_I(Sync, "radio: scene {} phase {}: ours started it a moment before with its own pick; in step from "
-                  "the station's next song", sceneName(line.scene), line.phase);
+    if (line.liveMs == 0) {
+        // Starting now on a station the host hears: our game plays the same line when its
+        // action starts (a guest in step is a little behind the host, so this comes first).
+        g_picks[line.topic] = Pick{line, now, false};
         return;
     }
-    g_expect.push_back(Expect{line, now + kInStepWait});
+    // The host hears this line (it is still playing liveMs after it started).
+    ++g_heardLive;
+    auto p = g_picks.find(line.topic);
+    if (p == g_picks.end() || !(p->second.line.scene == line.scene && p->second.line.info == line.info))
+        g_picks[line.topic] = Pick{line, now, false};
+    if (!settle(line, false)) g_expect.push_back(Expect{line, now + kInStepWait});
 }
 
 void onFrameLocked() {
@@ -460,27 +528,41 @@ void onFrameLocked() {
         auto it = g_holds.find(id);
         release(id, it != g_holds.end() && it->second.wanted && it->second.wanted->saidOnce ? "picked" : "timed out");
     }
-    // Host lines our game should have started by now.
+    // Radio actions still playing kLiveAfter after they started: someone hears that station.
+    for (auto& [a, r] : g_running) {
+        if (r.live || now - r.at < kLiveAfter) continue;
+        r.live = true;
+        ++g_live;
+        const bool wasHeard = heardHere(r.quest, now);
+        g_liveAt[r.quest] = now;
+        if (g_host) {
+            // The guests put their station in step with this line (radio.h).
+            const auto ms = std::chrono::duration_cast<milliseconds>(now - r.at).count();
+            const RadioLine line{r.scene, r.topic, r.info, r.phase, static_cast<std::uint16_t>(std::min<long long>(ms, 60000))};
+            {
+                std::scoped_lock lock(g_mtx);
+                if (g_out.size() < 256) g_out.push_back(line);
+            }
+            if (logMore())
+                LOG_I(Sync, "radio: {}scene {} phase {} topic {:08X} line {:08X} is heard here ({} ms in); the guests "
+                      "get in step with it", wasHeard ? "" : "station tuned in: ", sceneName(r.scene), r.phase, r.topic,
+                      r.info, ms);
+        } else if (!wasHeard && logMore()) {
+            LOG_I(Sync, "radio: station tuned in here: scene {} phase {} topic {:08X} line {:08X}{}", sceneName(r.scene),
+                  r.phase, r.topic, r.info, r.info ? " (the host's)" : " (our game's own pick)");
+        }
+    }
+    // Lines the host hears that our game should have started by now.
     for (auto it = g_expect.begin(); it != g_expect.end();) {
-        auto p = g_picks.find(it->line.topic);
-        const bool used = p != g_picks.end() && p->second.used && p->second.line == it->line;
-        if (used) {
-            ++g_inStep;
-            it = g_expect.erase(it);
-            continue;
-        }
-        if (now < it->by) {
-            ++it;
-            continue;
-        }
-        if (it->line.phase == 0) restart(it->line, "ours was not playing it");
-        else if (logMore())
-            LOG_I(Sync, "radio: host's scene {} phase {} topic {:08X} not playing here; in step from the station's "
-                  "next song", sceneName(it->line.scene), it->line.phase, it->line.topic);
-        it = g_expect.erase(it);
+        if (settle(it->line, now >= it->by)) it = g_expect.erase(it);
+        else ++it;
     }
     for (auto it = g_picks.begin(); it != g_picks.end();) {
         if (now - it->second.at > seconds(60)) it = g_picks.erase(it);
+        else ++it;
+    }
+    for (auto it = g_liveAt.begin(); it != g_liveAt.end();) {
+        if (now - it->second > std::chrono::minutes(5)) it = g_liveAt.erase(it);
         else ++it;
     }
     // Radio actions whose end we never saw (a scene stopped some other way).
@@ -490,9 +572,14 @@ void onFrameLocked() {
     }
     if (now >= g_summaryAt) {
         g_summaryAt = now + seconds(60);
-        LOG_I(Sync, "radio: {} lines started here, {} sent, {} heard; {} chosen for the game ({} played, {} not seen), "
-              "{} in step, {} scenes started over, {} picked by our game",
-              g_started, g_sent, g_heard, g_forced, g_confirmed, g_unconfirmed, g_inStep, g_restarts, g_ownPicks);
+        std::string heard;
+        for (const auto& [q, at] : g_liveAt)
+            if (now - at < kLiveHold) heard += std::format("{}{:08X}", heard.empty() ? "" : ", ", q);
+        LOG_I(Sync, "radio: {} lines started here ({} unheard, {} heard), {} sent, {} heard from the host ({} that it "
+              "hears); {} chosen for the game ({} played, {} not seen), {} in step, {} scenes started over, {} on "
+              "stations not heard here, {} picked by our game; heard here now: {}",
+              g_started, g_silent, g_live, g_sent, g_heard, g_heardLive, g_forced, g_confirmed, g_unconfirmed, g_inStep,
+              g_restarts, g_notHere, g_ownPicks, heard.empty() ? "none" : heard);
     }
 }
 
@@ -523,9 +610,9 @@ void clear() {
         for (auto id : ids) release(id, "session over");
         g_picks.clear();
         g_expect.clear();
-        g_lastStart.clear();
         g_restartedAt.clear();
         g_running.clear();
+        g_liveAt.clear();
         g_calls.clear();
     }
     g_guest = false;
