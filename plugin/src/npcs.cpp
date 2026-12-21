@@ -58,6 +58,7 @@ std::atomic<bool> g_bodies{true};        // npc_bodies: a guest's bodies are mov
 std::atomic<bool> g_companionTalk{false};  // guest_companion_talk: guests may talk to the host's companions
 std::atomic<bool> g_gaitFix{true};         // npc_gait_fix: a refused move event is retried after MoveStart
 std::atomic<int>  g_deadResend{15};        // npc_dead_resend: seconds between bursts that tell guests a body near them is dead (0 = off)
+std::atomic<bool> g_raise{true};           // npc_raise: a copy dead here but alive on the host is brought back to life
 std::atomic<bool> g_nativeKill{true};      // npc_native_kill: when script kills fail, the game's own kill is called
 std::atomic<int>  g_suppressAfter{2};      // npc_suppress_after: seconds an actor only our game has may stand before it is hidden
 
@@ -166,6 +167,7 @@ struct Sent {
     bool              gearTold = false;
 };
 std::unordered_map<std::uint32_t, Sent> g_sent;  // by reference id
+clock::time_point g_hostReadAt{};  // host: when its actors were last read (sampleHost)
 std::uint64_t     g_gearTold = 0;
 // Every actor the host's game has seen dead this session, by reference id. Those near a
 // player are told again in a short burst now and then (INI npc_dead_resend): a guest who was
@@ -250,6 +252,7 @@ void configure(const Settings& s) {
     g_gaitFix = s.npcGaitFix;
     g_deadResend = std::clamp(s.npcDeadResend, 0, 600);
     g_nativeKill = s.npcNativeKill;
+    g_raise = s.npcRaise;
     g_suppressAfter = std::clamp(s.npcSuppressAfter, 0, 30);
     main_thread::post([names = s.companionFactions, refs = s.companionRefs] {
         g_companionFactionNames = names;
@@ -294,6 +297,17 @@ std::vector<Sample> sampleHost(Tick tick) {
     lastFrame = main_thread::frameNumber();
     const auto here = player->GetPosition();
     const auto now = clock::now();
+    // Our game stood still (a menu that pauses, a long hitch): no actor's animation ran, so
+    // none looks alive on the first frames after it. That time does not count against them,
+    // or every actor would be dropped and handed back to the guests' own games mid-fight.
+    if (g_hostReadAt != clock::time_point{} && now - g_hostReadAt > std::chrono::milliseconds(500)) {
+        const auto stood = now - g_hostReadAt;
+        for (auto& [id, sent] : g_sent) {
+            sent.lastSent += stood;
+            if (sent.deadSince != clock::time_point{}) sent.deadSince += stood;
+        }
+    }
+    g_hostReadAt = now;
     std::vector<anim_drive::Var> vars;
     if (g_anim) {
         std::scoped_lock lock(g_varsMtx);
@@ -523,6 +537,7 @@ std::vector<Sample> sampleHost(Tick tick) {
 
 void stopHost() {
     g_fallen.clear();
+    g_hostReadAt = {};
     if (g_sent.empty()) return;
     LOG_I(Sync, "npcs: no longer sending the host's actors ({} were being sent)", g_sent.size());
     g_sent.clear();
@@ -558,6 +573,10 @@ struct Mirror {
     bool              hostDead = false, deadLogged = false, ownDeadLogged = false;
     bool              partyKill = false;  // the host says one of the party killed it (kill XP for us too)
     bool              ownDeathReported = false;
+    // Dead in our game while the host's lives: brought back to life (npc_raise).
+    clock::time_point ownDeadAt{}, raiseAt{};
+    int               raiseTries = 0;
+    bool              raiseGaveUp = false;
     bool              haveHealth = false;
     float             lastSetHealth = 1.f;   // our copy's health fraction after our last look at it
     float             ownPending = 0.f;      // our own hits the host has not answered yet (fraction)
@@ -1212,6 +1231,47 @@ void chaseDeaths(clock::time_point now) {
 }
 }  // namespace
 
+// Guest: our copy is dead and the host's is alive. The host's game decides: a copy that stays
+// dead here is a body on our screen while the same enemy still walks and shoots on the
+// host's (Dec 21 test: "he was seeing stuff as dead but then it was still alive"). The host
+// gets time to answer first: its own death of that actor may be a moment behind ours (a kill
+// move plays longer there), and our own kill shot needs a round trip to kill it there. After
+// that our copy is brought back to life by the game's script call (Actor.Resurrect) and
+// follows the host again; when it then dies on the host, it dies here as any other.
+namespace {
+constexpr int kRaiseTries = 4;
+
+void raiseIfHostLives(RE::Actor* actor, Mirror& m, std::uint32_t hostRef, float hostHealth, clock::time_point now) {
+    if (!g_raise || !g_place || m.raiseGaveUp) return;
+    // The host has it down to nothing: its death is on the way.
+    if (hostHealth <= 0.011f && now - m.ownDeadAt < std::chrono::seconds(8)) return;
+    // A kill move (Dogmeat's bite, a finisher) ends earlier here than on the host, where it
+    // plays to its end before the actor counts as dead: more time for that one.
+    std::uint32_t flags = 0;  // Actor::BOOL_FLAGS, as in lifeInfo
+    std::memcpy(&flags, &actor->boolFlags, (std::min)(sizeof(flags), sizeof(actor->boolFlags)));
+    const bool killMove = (flags & (1u << 14)) != 0;
+    const auto wait = killMove ? std::chrono::milliseconds(8000)
+                               : m.ownDeathReported ? std::chrono::milliseconds(4000) : std::chrono::milliseconds(2500);
+    if (now - m.ownDeadAt < wait) return;
+    if (m.raiseAt != clock::time_point{} && now - m.raiseAt < std::chrono::seconds(2)) return;
+    if (m.raiseTries >= kRaiseTries) {
+        m.raiseGaveUp = true;
+        LOG_W(Sync, "npc {:08X} ({}): alive on the host ({:.0f}% health), but our copy stayed dead after {} tries to bring "
+                    "it back; left as a body here; ours: {}",
+              hostRef, m.name, hostHealth * 100.f, kRaiseTries, lifeInfo(actor));
+        return;
+    }
+    m.raiseAt = now;
+    ++m.raiseTries;
+    const bool sent = scriptResurrect(actor);
+    LOG_I(Sync, "npc {:08X} ({}): dead in our game for {:.1f} s, alive on the host ({:.0f}% health){}; brought back to life "
+                "(try {} of {}): {}; ours: {}",
+          hostRef, m.name, std::chrono::duration<double>(now - m.ownDeadAt).count(), hostHealth * 100.f,
+          m.ownDeathReported ? ", our kill was not taken there" : "", m.raiseTries, kRaiseTries,
+          sent ? "call sent" : "call REFUSED", lifeInfo(actor));
+}
+}  // namespace
+
 void apply(const std::vector<View>& views) {
     if (!enabled()) {
         if (!g_mirrors.empty()) clear();
@@ -1319,19 +1379,37 @@ void apply(const std::vector<View>& views) {
             } else {
                 noteHostDead(m.localRef, v.refForm, m.name, m.partyKill, now);
             }
-        } else if (ownDead && !m.hostDead && !m.ownDeadLogged) {
-            // It died in our game first. If that was our doing, the host has to hear the rest
-            // of the damage; otherwise the host's game is right and ours is out of step.
-            m.ownDeadLogged = true;
-            if (g_damage && ownAttackRecent(now) && !m.ownDeathReported) {
-                m.ownDeathReported = true;
-                queueHit(v.id, (m.haveHealth ? m.lastSetHealth : 1.f) + 0.05f);
-                LOG_I(Sync, "npc {:08X} ({}): we killed it in our game; the rest of its health sent to the host as our hit",
-                      v.refForm, m.name);
-            } else {
-                LOG_W(Sync, "npc {:08X} ({}): DEAD in our game, alive on the host, and not by our own attack", v.refForm,
-                      m.name);
+        } else if (ownDead && !m.hostDead) {
+            if (!m.ownDeadLogged) {
+                // It died in our game first. If that was our doing, the host has to hear the
+                // rest of the damage; otherwise the host's game is right and ours is out of step.
+                m.ownDeadLogged = true;
+                m.ownDeadAt = now;
+                m.raiseAt = {};
+                m.raiseTries = 0;
+                m.raiseGaveUp = false;
+                if (g_damage && ownAttackRecent(now) && !m.ownDeathReported) {
+                    m.ownDeathReported = true;
+                    queueHit(v.id, (m.haveHealth ? m.lastSetHealth : 1.f) + 0.05f);
+                    LOG_I(Sync, "npc {:08X} ({}): we killed it in our game; the rest of its health sent to the host as our "
+                                "hit",
+                          v.refForm, m.name);
+                } else {
+                    LOG_W(Sync, "npc {:08X} ({}): DEAD in our game, alive on the host, and not by our own attack", v.refForm,
+                          m.name);
+                }
             }
+            raiseIfHostLives(actor, m, v.refForm, s.health, now);
+        } else if (!ownDead && m.ownDeadLogged) {
+            // On its feet again here (brought back, below): a later death is a new one.
+            if (m.raiseTries > 0)
+                LOG_I(Sync, "npc {:08X} ({}): our copy lives again, as on the host (after {} tries); the host runs it again",
+                      v.refForm, m.name, m.raiseTries);
+            m.ownDeadLogged = false;
+            m.ownDeathReported = false;
+            m.haveHealth = false;
+            m.ownPending = 0.f;
+            m.raiseTries = 0;
         }
         // A body on the ground is left where it fell on each PC.
         if (!g_place || m.hostDead || ownDead) {
@@ -1513,7 +1591,13 @@ void applyHit(std::uint32_t refForm, float fraction, NetId attacker) {
     // A guest's shot that left it with a sliver (under 1% or half a point) killed it in the
     // guest's game: it dies here too, now, not on the guest's next hit (Dec 21 test: "30 -> 0"
     // stood for a second until the guest's "rest of its health" hit came).
-    const bool kill = after <= (std::max)(0.5f, maxHp * 0.01f) && !isDead(actor);
+    // Not an actor that can only go down (essential: Dogmeat, a companion) or is down already:
+    // the game takes it down by itself, and a kill call there does nothing (Dec 21 test: "it
+    // dies" for Dogmeat at -30 health).
+    const auto life = static_cast<unsigned>(actor->lifeState);
+    const auto* npcRecord = actor->GetNPC();
+    const bool onlyDowned = life == 7u || life == 8u || (npcRecord && npcRecord->IsEssential());
+    const bool kill = after <= (std::max)(0.5f, maxHp * 0.01f) && !isDead(actor) && !onlyDowned;
     if (kill && after > 0.f) actor->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, *avs->health, -(after + 1.f));
     if (kill) xp::notePartyKill(refForm, "a guest's hit");
     const bool sent = kill ? scriptKill(actor, xp::creditFor(true, refForm)) : false;

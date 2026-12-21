@@ -155,6 +155,7 @@ struct Settings {
     bool                     npcGaitFix = true;      // npc_gait_fix: a host move event our copy refuses is retried after MoveStart
     int                      npcDeadResend = 15;     // npc_dead_resend: host tells guests again every N s that a body near them is dead (0 = off)
     bool                     npcNativeKill = true;   // npc_native_kill: guest uses the game's own kill when script kills fail
+    bool                     npcRaise = true;        // npc_raise: guest brings a copy back to life that is dead here but alive on the host
     int                      npcSuppressAfter = 2;   // npc_suppress_after: s before an actor only the guest's game has is hidden
     bool                     shotProbe = true;       // log every projectile the game launches and every impact (shots.h)
     bool                     standinShotsHarmless = true;  // a stand-in's bullets do no damage here (its player's game reports the hits)

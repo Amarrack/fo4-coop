@@ -283,6 +283,9 @@ bool resetAnimArchetype(RE::Actor* actor);
 // Game thread. Kills an actor through the game's own script call (Actor.Kill, with no
 // killer). False when the call could not be sent; an essential actor only goes down.
 bool scriptKill(RE::Actor* actor, RE::Actor* killer = nullptr);  // killer: who gets the credit and XP
+// Game thread. Brings a dead actor back to life (Actor.Resurrect). False when the call could
+// not be sent.
+bool scriptResurrect(RE::Actor* actor);
 
 // Dying in co-op (party_life.h). Actor.SetNoBleedoutRecovery(on): an essential actor that
 // ran out of health stays down (on) or gets up once it has health again (off).
