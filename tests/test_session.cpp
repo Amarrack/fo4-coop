@@ -1764,3 +1764,87 @@ TEST_CASE("radio: a line the host's radio starts reaches every guest, not later 
     CHECK(std::get<RadioLine>(*back2).liveMs == 312);
     CHECK(isReliable(RadioLine{}));
 }
+
+TEST_CASE("catch up: a guest past a loading screen hears again how the world stands") {
+    struct Got {
+        std::vector<OpenState>   doors;
+        std::vector<Destruction> broken;
+        std::vector<ObjectGone>  gone;
+        std::vector<PlayerArea>  areas;
+    };
+    Got aGot, bGot, cGot;
+    std::vector<PlayerId> hostCatchUps;
+    const auto wire = [](Got& g) {
+        SessionCallbacks cb;
+        cb.onOpenState = [&g](const OpenState& o) { g.doors.push_back(o); };
+        cb.onDestruction = [&g](const Destruction& d) { g.broken.push_back(d); };
+        cb.onObjectGone = [&g](const ObjectGone& o) { g.gone.push_back(o); };
+        cb.onArea = [&g](const PlayerArea& p) { g.areas.push_back(p); };
+        return cb;
+    };
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb;
+    hostCb.onCatchUp = [&](PlayerId p) { hostCatchUps.push_back(p); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), wire(aGot)), b(*bNet, cfg("B", 7), wire(bGot)), c(*cNet, cfg("C", 7), wire(cGot));
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    CHECK_FALSE(a.catchUp());  // not in a session yet
+    a.join("host");
+    b.join("host");
+    pump();
+
+    const std::uint32_t door = 0x0001D00Du, car = 0x0003C4D5u, caps = 0x000A1234u, junk = 0x000B5678u, mine = 0x000C0001u;
+    host.sendOpenState(door, true);
+    host.sendDestruction(car, 4);
+    host.sendObjectGone(caps);            // the host took a pile of caps from the world
+    b.sendObjectGone(junk);               // guest B took something of the world
+    a.sendObjectGone(mine);               // guest A took something itself
+    host.sendObjectGone(0xFF001234u);     // an item made while playing: not kept
+    host.setArea(0x00017DF7u);
+    pump();
+    // B then drops the junk again: it lies in the world, no longer gone.
+    ObjectState dropped;
+    dropped.ref = junk;
+    dropped.base = 0x00059B02u;
+    b.sendObjects({dropped}, true);
+    pump();
+
+    aGot = {};
+    a.catchUp();
+    pump();
+    REQUIRE(hostCatchUps.size() == 1);
+    CHECK(hostCatchUps[0] == a.playerId());
+    REQUIRE(aGot.doors.size() == 1);
+    CHECK((aGot.doors[0] == OpenState{kNoPlayer, door, true}));
+    REQUIRE(aGot.broken.size() == 1);
+    CHECK((aGot.broken[0] == Destruction{kNoPlayer, car, 4}));
+    // Only the caps: the junk lies in the world again, A's own take its own game knows.
+    REQUIRE(aGot.gone.size() == 1);
+    CHECK(aGot.gone[0].ref == caps);
+    CHECK(aGot.gone[0].owner == kHostPlayer);
+    CHECK(std::any_of(aGot.areas.begin(), aGot.areas.end(), [](const PlayerArea& p) { return p == PlayerArea{kHostPlayer, 0x00017DF7u}; }));
+
+    // Who joins later hears of the items taken from the world too (A's included).
+    c.join("host");
+    pump();
+    CHECK(std::any_of(cGot.gone.begin(), cGot.gone.end(), [&](const ObjectGone& g) { return g.ref == caps; }));
+    CHECK(std::any_of(cGot.gone.begin(), cGot.gone.end(), [&](const ObjectGone& g) { return g.ref == mine && g.owner == a.playerId(); }));
+    CHECK_FALSE(std::any_of(cGot.gone.begin(), cGot.gone.end(), [&](const ObjectGone& g) { return g.ref == junk; }));
+
+    const auto back = decode(encode(CatchUp{}));
+    REQUIRE(back.has_value());
+    CHECK(std::holds_alternative<CatchUp>(*back));
+    CHECK(isReliable(CatchUp{}));
+}

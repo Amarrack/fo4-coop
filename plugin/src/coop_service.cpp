@@ -13,6 +13,7 @@
 #include "radio.h"
 #include "furniture.h"
 #include "difficulty.h"
+#include "load_watch.h"
 
 #include <algorithm>
 #include <atomic>
@@ -621,6 +622,15 @@ void CoopService::Impl::run(std::stop_token stop) {
         });
     };
     std::unordered_map<PlayerId, std::uint32_t> areas;  // where each other player's character is
+    // Host: a guest is past a loading screen and asked how the world stands. The session told
+    // it what it keeps; our game tells the containers and loose objects around the players again.
+    cb.onCatchUp = [](PlayerId p) {
+        LOG_I(Net, "player {} is past a loading screen; telling it again how the world stands", static_cast<int>(p));
+        main_thread::post([p] {
+            containers::catchUp(static_cast<int>(p));
+            objects::playerJoined("a guest is past a loading screen");
+        });
+    };
     cb.onPlayerLeft = [this, &areas](PlayerId id) {
         areas.erase(id);
         LOG_I(Net, "player {} left", static_cast<int>(id));
@@ -732,6 +742,10 @@ void CoopService::Impl::run(std::stop_token stop) {
     // Which area of the world each other player is in (a cellar has its own coordinates):
     // a stand-in only stands here while its player is in our area (see Puppets::sync).
     std::uint32_t areaSent = 0;
+    // Our own loading screens: once one has ended (and our character's new place has reached
+    // the host), a guest asks what changed while it loaded (CatchUp).
+    int  loadsSeen = load_watch::loadsDone();
+    Tick catchUpAt = 0;
     cb.onArea = [&areas](const PlayerArea& a) {
         LOG_I(Net, "player {} is now in area {:08X}", static_cast<int>(a.player), a.area);
         areas[a.player] = a.area;
@@ -970,6 +984,20 @@ void CoopService::Impl::run(std::stop_token stop) {
             LOG_I(Net, "our character is now in area {:08X}; telling the others", area);
             if (host) host->setArea(area);
             else guest->setArea(area);
+        }
+        // Past a loading screen (a door, fast travel): the place we came to may have changed
+        // while we loaded, or before we got here, in ways told once and lost on us then (Dec 21
+        // test: the host looted a container while the guest was loading; it stayed full for
+        // the guest). Two and a half seconds on, when our new place is known to the host, a
+        // guest asks; the host tells it again how the world stands.
+        if (const int loads = load_watch::loadsDone(); loads != loadsSeen) {
+            loadsSeen = loads;
+            catchUpAt = tick + static_cast<Tick>(kTickRate * 5 / 2);
+        }
+        if (catchUpAt && tick >= catchUpAt && !load_watch::loading()) {
+            catchUpAt = 0;
+            if (guest && inSession && guest->catchUp())
+                LOG_I(Net, "past a loading screen: asked the host how the world stands now");
         }
         // Dying in co-op: our own character is watched on the game thread; what it decides
         // (we went down, a stimpak for a partner, giving up, the host's respawn place) goes

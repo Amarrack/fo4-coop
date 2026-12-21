@@ -11,7 +11,8 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 26;  // 26: Collected.ref (the world's copy of a picked-up collectible goes for everyone)
+inline constexpr std::uint16_t kProtocolVersion = 27;  // 27: CatchUp (after a loading screen, what changed meanwhile is told again)
+                                                       // 26: Collected.ref (the world's copy of a picked-up collectible goes for everyone)
                                                        // 25: RadioLine.liveMs (only heard stations are put in step)
                                                        // 23: ContainerContents/ContainerChange may name a body by the host's id (FF ids too)
                                                        // 22: QuestProgress (quest stages, objectives and completions shared)
@@ -63,6 +64,7 @@ enum class MsgType : std::uint8_t {
     Destruction = 60,  // fixed number: other branches add types after ContainerContents
     QuestProgress = 61,  // fixed number, for the same reason
     RadioLine = 62,      // fixed number, for the same reason
+    CatchUp = 63,        // fixed number, for the same reason
 };
 
 enum class RejectReason : std::uint8_t {
@@ -539,13 +541,24 @@ struct RadioLine {
     bool          operator==(const RadioLine&) const = default;
 };
 
+// Guest -> host: our own loading screen just ended (a door, fast travel). While a game
+// loads, what the others did nearby either reached it before the place was loaded (and
+// had nothing to work on) or was told once and never again: a container looted, an item
+// picked up, a door opened, a car blown up. The host answers with how the world stands
+// now: doors, broken things, items taken from the world, who is down and where everyone
+// is; and its game tells every container around the players again (Dec 21 test: the host
+// looted a container while the guest was loading, and it stayed full for the guest).
+struct CatchUp {
+    bool operator==(const CatchUp&) const = default;
+};
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat, ActorSnapshot,
                              OwnershipChange, InteractRequest, InteractResult, HitEvent, Chat, Appearance,
                              Equipment, Ping, Pong, AnimEvent, NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves,
                              ObjectRest, ObjectGone, Shots, WorldState, PlayerLife, StimpakRequest,
                              StimpakUsed, RespawnRequest, PartyRespawn, PlayerArea, ContainerChange,
                              ContainerContents, Collected, OpenState, TriggerEnter, Destruction, QuestProgress,
-                             RadioLine>;
+                             RadioLine, CatchUp>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

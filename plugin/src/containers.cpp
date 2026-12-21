@@ -44,6 +44,7 @@ std::unordered_map<std::uint32_t, ContainerContents> g_truth;     // guest: the 
 std::unordered_map<std::uint32_t, clock::time_point> g_touchedAt; // when we last changed a container ourselves
 std::unordered_map<std::uint32_t, int>               g_noList;    // guest: looks at a loaded container with no item list
 clock::time_point g_scanAt{};
+clock::time_point g_retellAt{};  // host: tell every container again then (a guest's CatchUp)
 std::unordered_set<std::uint32_t>                    g_everTouched; // containers a player took from or put into this session
 std::unordered_set<std::uint32_t>                    g_heardHost;   // guest: containers the host's own game has spoken for
 std::unordered_map<std::uint32_t, clock::time_point> g_firstSeen;   // guest: when a container first came near us
@@ -106,11 +107,14 @@ public:
 };
 Sink g_sink;
 
-// Does it to our own container. False when it isn't loaded in our game right now.
+// Does it to our own container. False when it isn't loaded in our game right now: a
+// reference whose place is not loaded (we are in another one, or on a loading screen)
+// still exists, but what the console does to it then does not last (Dec 21 test: the host
+// looted a container while the guest was loading, and it stayed full for the guest).
 bool doNow(const ContainerChange& c, bool late) {
     auto* form = RE::TESForm::GetFormByID(c.container);
     auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
-    if (!ref || ref->IsDeleted()) return false;
+    if (!ref || ref->IsDeleted() || !ref->Get3D()) return false;
     const auto target = consoleId(c.container);
     const int count = c.count < 0 ? -c.count : c.count;
     intro_skip::runConsole(std::format("{}.{} {:08X} {}", target, c.count < 0 ? "removeitem" : "additem", c.item, count));
@@ -268,6 +272,19 @@ void tellContents(clock::time_point now) {
     }
 }
 
+// Changes heard while a container wasn't loaded here, no longer needed.
+void dropWaiting(std::uint32_t container) {
+    const auto w = g_waiting.find(container);
+    if (w == g_waiting.end()) return;
+    g_waitingCount -= (std::min)(g_waitingCount, w->second.size());
+    if (g_logs < 300) {
+        ++g_logs;
+        LOG_I(Sync, "containers: {:08X} now holds what the other game says; the {} changes kept for it are in that already",
+              container, w->second.size());
+    }
+    g_waiting.erase(w);
+}
+
 // Makes our own container hold what another game's holds: on a guest the host's, or
 // another guest's where the host has nothing loaded; on the host a guest's, for a
 // container the host's game has only now loaded. False when that has to wait (not loaded
@@ -305,6 +322,7 @@ bool makeEqual(const ContainerContents& c, clock::time_point now) {
         LOG_I(Sync, "containers: {:08X} ({}) had no item list in our game; emptied and filled with player {}'s {} kinds of items",
               c.container, nameOfRef(ref), static_cast<int>(c.from), c.items.size());
         g_told[c.container] = hashOf(c.items);
+        dropWaiting(c.container);
         return true;
     }
     std::map<std::uint32_t, std::int32_t> diff;
@@ -329,6 +347,8 @@ bool makeEqual(const ContainerContents& c, clock::time_point now) {
     // What we hold now is what they said: nothing to say back about it (a guest), and
     // for the host the next look tells everyone, as its own word.
     if (!more && !g_host) g_told[c.container] = hashOf(c.items);
+    // Changes kept for when it loaded are in that word already: done twice they'd be wrong.
+    if (!more) dropWaiting(c.container);
     if (calls == 0) {
         ++g_truthSame;
         return true;
@@ -483,9 +503,24 @@ void playerJoined() {
         if (g_outHolds.size() < 2000) g_outHolds.push_back(c);  // keeps whose word it was
 }
 
+void catchUp(int player) {
+    if (!g_on || !g_truthOn || !g_host) return;
+    LOG_I(Sync, "containers: player {} is past a loading screen; the {} containers around the players are told again now and in 5 s",
+          player, g_told.size());
+    g_told.clear();
+    g_retellAt = clock::now() + std::chrono::seconds(5);
+    std::scoped_lock lock(g_mtx);
+    for (const auto& [id, c] : g_truth)
+        if (g_outHolds.size() < 2000) g_outHolds.push_back(c);  // guests' words about what we have not loaded
+}
+
 void onFrame() {
     if (!g_on || !g_active) return;
     const auto now = clock::now();
+    if (g_retellAt != clock::time_point{} && now >= g_retellAt) {
+        g_retellAt = {};
+        g_told.clear();  // the second round, for a guest whose character has only now arrived
+    }
     // Once a second, what the containers around the players hold.
     // Our own moves with a holder the game created while playing: the host's id of it, if
     // it is an actor npcs knows (a body); anything else has no id the others know.
@@ -516,7 +551,8 @@ void onFrame() {
     noteTouched(now);
     for (auto it = g_waiting.begin(); it != g_waiting.end();) {
         auto* form = RE::TESForm::GetFormByID(it->first);
-        if (!form || !form->As<RE::TESObjectREFR>()) {
+        auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
+        if (!ref || ref->IsDeleted() || !ref->Get3D()) {  // not loaded here yet
             ++it;
             continue;
         }
@@ -557,6 +593,7 @@ void clear() {  // game thread (posted by the session when it ends)
     g_waiting.clear();
     g_waitingCount = 0;
     g_told.clear();
+    g_retellAt = {};
     g_truth.clear();
     g_touchedAt.clear();
     g_noList.clear();

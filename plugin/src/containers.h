@@ -44,6 +44,10 @@ std::vector<ContainerContents> takeContents();
 void applyContents(const ContainerContents& c);
 // Game thread (host): someone joined, so everything is told again.
 void playerJoined();
+// Game thread (host): a guest is past a loading screen (CatchUp). Everything around the
+// players is told again now, and once more a few seconds later (by then the guest's
+// character stands where it went in our game too).
+void catchUp(int player);
 // Game thread, every frame: changes waiting for their container to load here, and the
 // host's look at the containers around the players.
 void onFrame();

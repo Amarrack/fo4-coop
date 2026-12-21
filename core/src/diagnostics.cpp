@@ -72,6 +72,7 @@ std::string msgTypeName(std::uint8_t type) {
         case MsgType::Destruction: return "Destruction";
         case MsgType::QuestProgress: return "QuestProgress";
         case MsgType::RadioLine: return "RadioLine";
+        case MsgType::CatchUp: return "CatchUp";
     }
     return "type " + std::to_string(type);
 }

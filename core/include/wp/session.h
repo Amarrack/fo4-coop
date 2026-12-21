@@ -113,6 +113,10 @@ struct SessionCallbacks {
     std::function<void(const PlayerArea&)>               onArea;
     // Guest: the host sends one player or everyone to a place.
     std::function<void(const PartyRespawn&)>             onRespawn;
+    // Host: a guest's loading screen ended and it asked how the world stands (CatchUp). The
+    // session has told it again what it keeps (doors, broken things, items taken from the
+    // world...); the host's game is to tell every container around the players again.
+    std::function<void(PlayerId)>                        onCatchUp;
     std::function<void(const Reject&)>                   onRejected;   // guest only
     // Host: someone asked to join and was turned away (`name` is what they call themselves).
     std::function<void(const std::string& name, const Reject&)> onRefused;
@@ -333,6 +337,15 @@ private:
     std::unordered_map<std::uint32_t, std::uint8_t> destruction_;
     // False when the stage is no news (we already had it or a higher one).
     bool noteDestruction(const Destruction& d);
+    // Items of the world itself (ids from the game's files) a player took this session, and
+    // who: told to whoever joins later and to a guest past a loading screen. One that is
+    // reported lying in the world again (dropped) is taken off the list.
+    std::unordered_map<std::uint32_t, PlayerId> worldGone_;
+    void noteObjects(const std::vector<ObjectState>& objects);
+    void noteGone(const ObjectGone& g);
+    // How the world stands now, for a guest past a loading screen (CatchUp): only what is
+    // kept as it is now (not the container sums, which are changes, nor what is told once).
+    void sendCatchUp(Peer& peer);
     std::unordered_set<PlayerId> down_;   // players whose character is down
     bool              wipeAsked_ = false; // onWipe was called and not answered yet
     std::uint16_t     respawns_ = 0;
@@ -396,6 +409,9 @@ public:
     void giveUp();
     // The area of the world our own character is in (see PlayerArea).
     void setArea(std::uint32_t area);
+    // Our own loading screen ended: the host tells us again how the world stands (CatchUp).
+    // False before the session starts.
+    bool catchUp();
     std::uint16_t requestInteract(InteractRequest req);
     void sendHit(const HitEvent& hit);
     void sendChat(const std::string& text);
