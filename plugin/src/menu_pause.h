@@ -26,6 +26,17 @@
 // in the game. Dec 21 test: the live Pip-Boy took no input at all; now a key pressed while it
 // runs live must reach it, else the controls lock comes off for it, else it pauses again.
 //
+// Dec 21 second test: lock off or on, every button was refused. Cause, read from
+// Fallout4.exe: with the world running the game steps its menus on a helper thread beside
+// the world, and the Pip-Boy neither advances its movie nor takes input during that. While
+// the Pip-Boy runs live, ui_step.h therefore moves the menus' step to the main thread, right
+// after the world's step (menus_run_ui_after_world). Without those hooks the Pip-Boy is
+// left paused. The live Pip-Boy closes when our character goes down.
+//
+// Also for a session: the game keeps running while its window is not in front
+// (menus_run_in_background), and whenever our game did stand still for more than a second
+// the log says so, with the menus that were open ("menus: our game stood still").
+//
 // Outside a session nothing changes: menus are created with the game's own flags.
 #include "settings.h"
 

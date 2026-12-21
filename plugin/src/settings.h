@@ -61,6 +61,10 @@ struct Settings {
     // The Pip-Boy opens and closes paused, as in the game; once it is up the world runs.
     bool                     menusRunPipboy = true;
     int                      menusRunPipboyDelayMs = 250;  // how long after it opens the world starts again
+    // The menus' step runs after the world's step instead of beside it (ui_step.h), which the
+    // live Pip-Boy needs: 0 = never (the Pip-Boy pauses), 1 = for the Pip-Boy, 2 = for every running menu.
+    int                      menusRunUIAfterWorld = 1;
+    bool                     menusRunInBackground = true;  // session: the game runs on while its window is not in front
     bool                     menusRunBlur = false;  // 1 = keep the blurred backdrop (a still picture: the world looks paused)
     // Co-op VATS, Fallout 76 style (vats.h): in a session VATS never slows the world.
     bool                     vatsRealtime = true;
