@@ -300,20 +300,67 @@ void schedulePipboyUnpause(std::uint32_t gen, int delayMs) {
     }).detach();
 }
 
-void pipboyRepause(const char* why) {
-    if (!g_pipUnpaused.exchange(false)) return;
+bool pipboyRepause(const char* why) {
+    if (!g_pipUnpaused.exchange(false)) return false;
     if (auto* ui = RE::UI::GetSingleton()) {
         setMenuPauses(ui, kPipboy, true);
         LOG_I(Core, "menus: Pip-Boy pauses again ({}), UI menu mode {}", why, ui->menuMode);
     }
+    return true;
+}
+
+// Dec 21 evening test: a weapon equipped from the live Pip-Boy played its draw animation at
+// once (the world runs), which took the arm down. The game then told the Pip-Boy to close;
+// its closing animation "PipboyClose" was refused by the animation graph (the arm was no
+// longer up), so the "closed" event the menu waits for never came: the menu stayed, paused,
+// with only its button bar on screen, and nothing could be done.
+//
+// So a Pip-Boy that was live when it was told to close is checked: still open two seconds
+// later, it is closed the way the game closes it without an animation (clear the failed
+// close, PlayPipboyCloseAnim(true)); still open after that, the game's own "the Pip-Boy has
+// closed" handler is called. The game is paused then, so this runs from a timer through a
+// UI task, as the unpause does.
+void scheduleCloseCheck(std::uint32_t gen, int stage, int delayMs);
+
+void pipboyCloseCheck(std::uint32_t gen, int stage) {
+    if (gen != g_pipGen.load() || !g_pipOpen.load()) return;  // it closed by itself
+    auto* mgr = RE::PipboyManager::GetSingleton();
+    if (!mgr) return;
+    const auto st = pipboyState();
+    if (stage == 1) {
+        LOG_W(Core, "menus: the Pip-Boy was told to close 2 s ago and is still open (opening {}, closing {}, "
+                    "lowered {}): its closing animation did not run. Closing it without the animation",
+              st.opening, st.closing, st.lowered);
+        mgr->OnPipboyCloseAnimFailed();
+        mgr->PlayPipboyCloseAnim(true);
+        scheduleCloseCheck(gen, 2, 1500);
+    } else if (stage == 2) {
+        LOG_W(Core, "menus: the Pip-Boy is still open (opening {}, closing {}, lowered {}): calling the game's "
+                    "\"Pip-Boy has closed\" step",
+              st.opening, st.closing, st.lowered);
+        mgr->OnPipboyClosed();
+        scheduleCloseCheck(gen, 3, 1500);
+    } else {
+        LOG_E(Core, "menus: the Pip-Boy could not be closed (opening {}, closing {}, lowered {}); the live Pip-Boy "
+                    "is off for the rest of this session",
+              st.opening, st.closing, st.lowered);
+        g_pipSessionStep = kPipPaused;
+    }
+}
+
+void scheduleCloseCheck(std::uint32_t gen, int stage, int delayMs) {
+    std::thread([gen, stage, delayMs] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
+        addUITask([gen, stage] { pipboyCloseCheck(gen, stage); });
+    }).detach();
 }
 
 struct PipboyMessageHook {
     static RE::UI_MESSAGE_RESULTS thunk(RE::IMenu* self, RE::UIMessage& msg) {
         const auto type = msg.type.get();
         if (type == RE::UI_MESSAGE_TYPE::kHide || type == RE::UI_MESSAGE_TYPE::kForceHide) {
-            g_pipClosing = true;
-            pipboyRepause("it is closing");
+            const bool wasClosing = g_pipClosing.exchange(true);
+            if (pipboyRepause("it is closing") && !wasClosing) scheduleCloseCheck(g_pipGen.load(), 1, 2000);
         }
         return original(self, msg);
     }

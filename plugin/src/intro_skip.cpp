@@ -150,6 +150,8 @@ void startSkip() {
 
 // The two state words of our character, for the log: the second test's stuck character
 // read "FFF00100" in the second word where a free one reads "FF100100" (bits 21 to 23).
+std::chrono::steady_clock::time_point g_travelHeldSince{};  // the jump waits for the mirror's animation
+
 std::string stateBits(RE::PlayerCharacter* player) {
     std::uint32_t raw[2] = {0, 0};
     std::memcpy(raw, reinterpret_cast<const std::byte*>(static_cast<const RE::ActorState*>(player)) + 8, sizeof(raw));
@@ -188,6 +190,14 @@ void afterArrival() {
         LOG_I(Core, "intro skip: arrived; state bits {}. Waiting for our character to walk two metres before anything "
                     "else is touched",
               stateBits(player));
+        if (player->inSyncAnim) {
+            // Arrived stuck all the same: the mark is taken off, which is all that is known to
+            // differ from a free character.
+            player->inSyncAnim = 0;
+            LOG_W(Core, "intro skip: our character arrived still marked as in a paired animation (the black world "
+                        "and no movement of the Dec 21 test); mark taken off, state bits now {}",
+                  stateBits(player));
+        }
         g_step = Step::WaitMove;
         return;
     }
@@ -273,6 +283,34 @@ void pump() {
     }
     const bool travels = cmd.rfind("coc ", 0) == 0 || cmd.rfind("cow ", 0) == 0;
     if (travels) {
+        // Dec 21 evening test: one new character in two arrived in a black world and could
+        // not move. Its state read "in a paired animation" (second word, bit 21) on arrival,
+        // the free one's did not: leaving the mirror is such an animation, and the jump to
+        // Sanctuary sometimes cut it short (the same bit was in the second Steam test's stuck
+        // character). The jump now waits until that animation is over, six seconds at most.
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        const auto now = std::chrono::steady_clock::now();
+        if (player && player->inSyncAnim) {
+            if (g_travelHeldSince == std::chrono::steady_clock::time_point{}) {
+                g_travelHeldSince = now;
+                LOG_I(Core, "intro skip: our character is still in the mirror's animation (state bits {}); the jump "
+                            "waits for it to end",
+                      stateBits(player));
+            }
+            if (now - g_travelHeldSince < std::chrono::seconds(6)) {
+                std::scoped_lock lock(g_queueMtx);
+                g_queue.push_front(cmd);
+                return;
+            }
+            LOG_W(Core, "intro skip: still in the mirror's animation after 6 s (state bits {}); jumping anyway",
+                  stateBits(player));
+        } else if (player) {
+            LOG_I(Core, "intro skip: our character is free to go (state bits {}{})", stateBits(player),
+                  g_travelHeldSince == std::chrono::steady_clock::time_point{}
+                      ? "" : std::format(", waited {} ms", std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                               now - g_travelHeldSince).count()));
+        }
+        g_travelHeldSince = {};
         logQuest("after", kMQ101);
         logQuest("after", kMQ102);
     }
