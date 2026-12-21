@@ -325,6 +325,24 @@ void walk3D(RE::NiAVObject* obj, Tree3D& t, int depth) {
     }
 }
 
+// The names of the shapes in a stand-in's head (the node the game builds the face in).
+void faceShapes(RE::NiAVObject* obj, std::vector<std::string>& out, bool inFace, int depth) {
+    if (!obj || depth > 64 || out.size() >= 32) return;
+    const char* name = obj->GetName().c_str();
+    if (!inFace && name && std::string_view(name).find("FaceGenNiNode") != std::string_view::npos) inFace = true;
+    if (inFace && obj->IsGeometry()) out.emplace_back(name ? name : "");
+    if (auto* node = obj->IsNode())
+        for (auto& child : node->children) faceShapes(child.get(), out, inFace, depth + 1);
+}
+
+// The head part a base NPC's head is built on (type face, not an extra part).
+const RE::BGSHeadPart* facePart(const RE::TESNPC* npc) {
+    if (!npc) return nullptr;
+    for (auto* p : npc->GetHeadParts())
+        if (p && p->type.get() == RE::BGSHeadPart::HeadPartType::kFace && !p->IsExtraPart()) return p;
+    return nullptr;
+}
+
 // What the stand-in is doing, for tracking down poses we didn't ask for (sitting, kneeling).
 void logState(RE::Actor* actor, const ActorState& s, int animWrites, bool following, int eventsPlayed,
               int eventsRefused) {
@@ -414,6 +432,7 @@ void Puppets::configure(const Settings& s) {
     nativeGear_ = s.gearMethod == "native";
     standinTraits_ = s.standinTraits;
     runtimeHead_ = s.standinRuntimeHead;
+    headCheck_ = s.standinHeadCheck;
     // Say whether the stand-in plugin is loaded, whatever standin_plugin is set to.
     if (auto* dh = RE::TESDataHandler::GetSingleton()) {
         const auto index = dh->GetLoadedLightModIndex("WastelandParty.esl");
@@ -820,6 +839,7 @@ void Puppets::onSpawned(NetId id, std::uint32_t generation, RE::TESObjectREFR* r
     p.handle = ref->GetHandle();
     p.aliveTicks = 0;
     p.checked3D = false;
+    p.headRebuilt = false;
     p.appliedName.clear();
     p.gearRevision = 0;
     p.wornItems.clear();
@@ -1036,6 +1056,33 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
                 walk3D(obj, t, 0);
                 LOG_I(Spawn, "stand-in 3D: {} nodes, {} shapes ({} hidden); top: {}", t.nodes, t.shapes,
                           t.culledShapes, t.top);
+            }
+            // Its head: built from its own parts, or something else the game had to hand
+            // (Dec 21: a female character's stand-in wore the male default head)?
+            if (obj && syncLooks_) {
+                std::vector<std::string> shapes;
+                faceShapes(obj, shapes, false, 0);
+                const auto* face = facePart(npc);
+                const char* want = face ? face->formEditorID.c_str() : nullptr;
+                bool found = false;
+                std::string list;
+                for (const auto& n : shapes) {
+                    if (want && *want && n == want) found = true;
+                    if (!list.empty()) list += ", ";
+                    list += n;
+                }
+                LOG_I(Spawn, "stand-in {:08X} head ({}): {} shapes [{}]; its face part {}{}", actor->GetFormID(),
+                      npc && npc->IsFemale() ? "female" : "male", shapes.size(), list,
+                      looks::describeHeadPart(face), found ? " is there" : " is NOT among them");
+                if (headCheck_ && !found && want && *want && !shapes.empty() && !p.headRebuilt) {
+                    p.headRebuilt = true;
+                    LOG_W(Spawn, "stand-in {:08X} has a head built from other parts; rebuilding its 3D once",
+                          actor->GetFormID());
+                    actor->Reset3D(false, 0, true, 0);
+                    p.checked3D = false;  // describe it again once rebuilt
+                    p.aliveTicks = 0;
+                    p.readyTicks = 0;
+                }
             }
             if (!obj) {
                 LOG_W(Spawn, "stand-in has no 3D; disabling and enabling it to reload");

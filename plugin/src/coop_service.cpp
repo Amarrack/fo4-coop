@@ -549,7 +549,9 @@ void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
             auto bytes = encode(a);
             if (bytes != lastLookBytes) {
                 lastLookBytes = std::move(bytes);
-                LOG_I(Looks, "our look changed ({} head parts, {} morphs)", a.headParts.size(), a.morphSliders.size());
+                LOG_I(Looks, "our look changed ({}, {} head parts, {} morphs)", a.female ? "female" : "male",
+                      a.headParts.size(), a.morphSliders.size());
+                if (auto* npc = player->GetNPC()) LOG_D(Looks, "our head parts: {}", looks::describeHeadParts(npc->GetHeadParts()));
                 look = std::move(a);
             }
         }

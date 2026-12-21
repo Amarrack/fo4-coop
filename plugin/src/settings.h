@@ -93,6 +93,9 @@ struct Settings {
     // builds the head for at runtime. Ordinary NPCs need a face file made in the Creation
     // Kit, which our stand-ins don't have (the suspected cause of the placement crash).
     bool                     standinRuntimeHead = true;
+    // Three seconds after a stand-in appears, check that its head was built from its own
+    // face part; if not, have the game rebuild its 3D once (Dec 21: male head on a woman).
+    bool                     standinHeadCheck = true;
     // What the custom base is copied from: player (your own base: a complete,
     // non-templated human whose face the game builds at runtime) or puppet_base.
     std::string              standinTemplate = "player";
