@@ -21,8 +21,10 @@
 //
 // The Pip-Boy is not created unpaused (it opened empty and got stuck that way). It opens
 // paused as in the game; after menus_run_pipboy_delay_ms the game's own "set this open menu's
-// pause flag" function takes the flag off, and when the Pip-Boy gets its hide message the
-// flag goes back on first, so its closing runs as in the game.
+// pause flag" function takes the flag off (only once its opening animation is done), and
+// when the Pip-Boy gets its hide message the flag goes back on first, so its closing runs as
+// in the game. Dec 21 test: the live Pip-Boy took no input at all; now a key pressed while it
+// runs live must reach it, else the controls lock comes off for it, else it pauses again.
 //
 // Outside a session nothing changes: menus are created with the game's own flags.
 #include "settings.h"

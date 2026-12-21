@@ -15,6 +15,17 @@
 #include "coop_service.h"
 #include "diag.h"
 
+#ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#    define NOMINMAX
+#endif
+#include <windows.h>
+#ifdef ERROR
+#    undef ERROR
+#endif
+
 namespace wp::plugin::menu_pause {
 namespace {
 
@@ -61,6 +72,65 @@ std::atomic<bool>          g_pipOpen{false};     // between its open and close e
 std::atomic<bool>          g_pipClosing{false};  // a hide message came: it closes as in the game
 std::atomic<bool>          g_pipUnpaused{false}; // we took "pauses game" off the open Pip-Boy
 std::chrono::steady_clock::time_point g_pipOpenedAt{};
+
+// Dec 21 test: the Pip-Boy went live 260 ms after it opened and then took no keys or clicks
+// at all until the session ended (it paused again then and worked at once). What stopped
+// its input is not proven, so the Pip-Boy now (1) waits until its opening animation is done
+// before the world runs and (2) watches that keys pressed while the world runs really reach
+// it. If they don't, first the controls lock comes off; if they still don't, it pauses
+// again as in the game. What worked is kept for the rest of the session.
+//
+// Read from Fallout4.exe 1.11.240: PipboyManager + 0x1C6 is set by PlayPipboyOpenAnim
+// (id 2225444) and cleared by OnPipboyOpened (id 2225450); while it, + 0x1C7 or the lower
+// reason at + 0x1A8 is set, PipboyMenu::ShouldHandleEvent (vtable 2, slot 1) and the
+// game's Pip-Boy key handler refuse input. That ShouldHandleEvent also refuses while the
+// byte at + 0x248 of its input-user part (menu + 0x258) is set or id 2227535(1) says so.
+enum PipStep : int {
+    kPipLive = 0,        // the world runs, controls locked as for the other menus
+    kPipLiveUnlocked,    // the world runs, our controls lock is off for the Pip-Boy
+    kPipPaused,          // gave up: the Pip-Boy pauses as in the game
+};
+std::atomic<int>           g_pipStep{kPipLive};       // this opening
+std::atomic<int>           g_pipSessionStep{kPipLive}; // where the session's last check ended
+std::atomic<std::uint32_t> g_pipButtonsSeen{0};    // button events the Pip-Boy was asked about
+std::atomic<std::uint32_t> g_pipButtonsTaken{0};   // ... and said yes to
+std::atomic<std::uint32_t> g_pipRefusedOpening{0}; // refusals, by reason, for the log
+std::atomic<std::uint32_t> g_pipRefusedOther{0};
+bool                       g_pipKeyWasDown = false;
+bool                       g_pipCheckPending = false;
+std::uint32_t              g_pipSeenAtPress = 0;
+std::uint32_t              g_pipTakenAtPress = 0;
+std::chrono::steady_clock::time_point g_pipCheckAt{};
+std::chrono::steady_clock::time_point g_pipNextStatus{};
+constexpr auto kPipOpenWaitMax = std::chrono::seconds(3);
+constexpr auto kPipKeyCheck = std::chrono::milliseconds(400);
+
+struct PipboyState {
+    bool opening = false;   // open animation not done
+    bool closing = false;   // + 0x1C7
+    int  lowered = 0;       // + 0x1A8 (book, perk chart, inspect)
+    bool known = false;
+};
+
+PipboyState pipboyState() {
+    PipboyState st;
+    auto* mgr = RE::PipboyManager::GetSingleton();
+    if (!mgr) return st;
+    const auto* raw = reinterpret_cast<const std::uint8_t*>(mgr);
+    st.opening = raw[0x1C6] != 0;
+    st.closing = raw[0x1C7] != 0;
+    st.lowered = *reinterpret_cast<const std::int32_t*>(raw + 0x1A8);
+    st.known = true;
+    return st;
+}
+
+const char* pipStepName(int step) {
+    switch (step) {
+    case kPipLive: return "world running, controls locked";
+    case kPipLiveUnlocked: return "world running, controls lock off";
+    default: return "paused as in the game";
+    }
+}
 
 std::uint32_t bitsToClear() {
     std::uint32_t bits = static_cast<std::uint32_t>(Flag::kPausesGame) |
@@ -171,9 +241,11 @@ void lockControls(bool lock) {
 // runs (so a player who opens it mid-air falls instead of hanging there). When it is told to
 // close, the flag goes back on first, so it closes exactly as in the game.
 
+void schedulePipboyUnpause(std::uint32_t gen, int delayMs);
+
 void pipboyUnpause(std::uint32_t gen) {
     if (gen != g_pipGen.load() || !g_pipOpen.load() || g_pipClosing.load() || g_pipUnpaused.load()) return;
-    if (!inSession()) return;
+    if (!inSession() || g_pipStep.load() == kPipPaused) return;
     auto* ui = RE::UI::GetSingleton();
     if (!ui) return;
     {
@@ -182,12 +254,31 @@ void pipboyUnpause(std::uint32_t gen) {
         Scaleform::Ptr<RE::IMenu> menu = it != ui->menuMap.end() ? it->second.menu : nullptr;
         if (!menu || !menu->OnStack() || !(menu->menuFlags.underlying() & 1u)) return;
     }
+    const auto waited = std::chrono::steady_clock::now() - g_pipOpenedAt;
+    const auto st = pipboyState();
+    if (st.known && (st.opening || st.closing || st.lowered)) {
+        // Still raising (or busy): the world starts once it is fully up.
+        if (waited < kPipOpenWaitMax) {
+            schedulePipboyUnpause(gen, 50);
+            return;
+        }
+        LOG_W(Core, "menus: Pip-Boy still not fully open after 3 s (opening {}, closing {}, lowered {}): it stays "
+              "paused this time", st.opening, st.closing, st.lowered);
+        return;
+    }
     setMenuPauses(ui, kPipboy, false);
     g_pipUnpaused = true;
-    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
-                                                                           g_pipOpenedAt).count();
-    LOG_I(Core, "menus: Pip-Boy is up ({} ms after it opened): the world runs behind it, UI menu mode {}", ms,
-          ui->menuMode);
+    g_pipNextStatus = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(waited).count();
+    LOG_I(Core, "menus: Pip-Boy is up ({} ms after it opened, open animation done): the world runs behind it, UI "
+          "menu mode {}, {}", ms, ui->menuMode, pipStepName(g_pipStep.load()));
+}
+
+void schedulePipboyUnpause(std::uint32_t gen, int delayMs) {
+    std::thread([gen, delayMs] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
+        addUITask([gen] { pipboyUnpause(gen); });
+    }).detach();
 }
 
 void pipboyRepause(const char* why) {
@@ -210,6 +301,26 @@ struct PipboyMessageHook {
     static inline REL::Relocation<decltype(thunk)> original;
 };
 
+// The Pip-Boy's own "do you want this input?" (its input-user part, vtable 2 slot 1): counts
+// the button events that reach it, so the check in onFrame can tell whether keys get there.
+struct PipboyInputHook {
+    static bool thunk(RE::BSInputEventUser* self, const RE::InputEvent* e) {
+        const bool take = original(self, e);
+        if (e && e->eventType.get() == RE::INPUT_EVENT_TYPE::kButton && g_pipUnpaused.load()) {
+            ++g_pipButtonsSeen;
+            if (take) {
+                ++g_pipButtonsTaken;
+            } else {
+                const auto st = pipboyState();
+                if (st.opening || st.closing || st.lowered) ++g_pipRefusedOpening;
+                else ++g_pipRefusedOther;
+            }
+        }
+        return take;
+    }
+    static inline REL::Relocation<decltype(thunk)> original;
+};
+
 class PipboyWatcher final : public RE::BSTEventSink<RE::MenuOpenCloseEvent> {
 public:
     RE::BSEventNotifyControl ProcessEvent(const RE::MenuOpenCloseEvent& e,
@@ -222,13 +333,9 @@ public:
             g_pipClosing = false;
             g_pipUnpaused = false;
             g_pipOpenedAt = std::chrono::steady_clock::now();
-            if (g_pipboy && inSession()) {
-                const int delay = g_pipboyDelayMs < 0 ? 0 : g_pipboyDelayMs;
-                std::thread([gen, delay] {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(delay));
-                    addUITask([gen] { pipboyUnpause(gen); });
-                }).detach();
-            }
+            g_pipStep = g_pipSessionStep.load();
+            if (g_pipboy && inSession() && g_pipSessionStep.load() != kPipPaused)
+                schedulePipboyUnpause(gen, g_pipboyDelayMs < 0 ? 0 : g_pipboyDelayMs);
         } else {
             g_pipOpen = false;
             if (g_pipUnpaused.exchange(false))
@@ -239,6 +346,73 @@ public:
 };
 PipboyWatcher g_pipWatcher;
 
+bool gameHasFocus() {
+    DWORD pid = 0;
+    if (HWND w = GetForegroundWindow()) GetWindowThreadProcessId(w, &pid);
+    return pid == GetCurrentProcessId();
+}
+
+// Keys and buttons the Pip-Boy answers to on keyboard and mouse.
+bool pipboyKeyDown() {
+    static constexpr int keys[] = {VK_TAB, VK_RETURN, VK_LBUTTON, VK_RBUTTON, VK_LEFT, VK_RIGHT, VK_UP,
+                                   VK_DOWN, 'W', 'A', 'S', 'D', 'Q', 'E', 'R', 'T', 'X', 'C', 'F'};
+    for (int k : keys)
+        if (GetAsyncKeyState(k) & 0x8000) return true;
+    return false;
+}
+
+// Game thread, every frame of a session. A key pressed while the Pip-Boy runs live must
+// reach it within kPipKeyCheck; otherwise go one step towards the game's own paused Pip-Boy.
+void pipboyInputCheck(bool menuOnTop) {
+    const auto now = std::chrono::steady_clock::now();
+    // A menu over the Pip-Boy (Esc menu, a book, a message) takes the keys instead: no check.
+    if (!g_pipUnpaused.load() || g_pipClosing.load() || menuOnTop || pipboyState().lowered) {
+        g_pipCheckPending = false;
+        g_pipKeyWasDown = false;
+        return;
+    }
+    if (now >= g_pipNextStatus) {
+        g_pipNextStatus = now + std::chrono::seconds(2);
+        const auto st = pipboyState();
+        LOG_I(Core, "menus: Pip-Boy live: {}; button events that reached it {} (taken {}, refused while opening/"
+              "lowered {}, refused otherwise {}); opening {}, closing {}, lowered {}",
+              pipStepName(g_pipStep.load()), g_pipButtonsSeen.load(), g_pipButtonsTaken.load(),
+              g_pipRefusedOpening.load(), g_pipRefusedOther.load(), st.opening, st.closing, st.lowered);
+    }
+    const bool down = gameHasFocus() && pipboyKeyDown();
+    if (down && !g_pipKeyWasDown && !g_pipCheckPending) {
+        g_pipCheckPending = true;
+        g_pipSeenAtPress = g_pipButtonsSeen.load();
+        g_pipTakenAtPress = g_pipButtonsTaken.load();
+        g_pipCheckAt = now + kPipKeyCheck;
+    }
+    g_pipKeyWasDown = down;
+    if (!g_pipCheckPending || now < g_pipCheckAt) return;
+    g_pipCheckPending = false;
+    const auto seen = g_pipButtonsSeen.load() - g_pipSeenAtPress;
+    const auto taken = g_pipButtonsTaken.load() - g_pipTakenAtPress;
+    if (taken > 0) {
+        if (g_pipSessionStep.load() != g_pipStep.load()) {
+            g_pipSessionStep = g_pipStep.load();
+            LOG_I(Core, "menus: Pip-Boy takes keys with the {}; kept for this session",
+                  pipStepName(g_pipSessionStep.load()));
+        }
+        return;
+    }
+    const int step = g_pipStep.load();
+    if (step == kPipLive && g_lockControls) {
+        g_pipStep = kPipLiveUnlocked;
+        LOG_W(Core, "menus: a key was pressed but the live Pip-Boy did not take it ({} button events reached it): "
+              "taking the controls lock off for the Pip-Boy", seen);
+        return;
+    }
+    g_pipStep = kPipPaused;
+    g_pipSessionStep = kPipPaused;
+    LOG_W(Core, "menus: a key was pressed but the live Pip-Boy did not take it ({} button events reached it, "
+          "controls lock off): it pauses as in the game for the rest of this session", seen);
+    addUITask([] { pipboyRepause("it did not take keys while the world ran"); });
+}
+
 void installPipboy() {
     if (!g_pipboy) {
         LOG_I(Core, "menus: PipboyMenu pauses the game (menus_run_pipboy = 0)");
@@ -246,6 +420,8 @@ void installPipboy() {
     }
     REL::Relocation<std::uintptr_t> vtbl{ RE::VTABLE::PipboyMenu[0] };
     PipboyMessageHook::original = vtbl.write_vfunc(3, PipboyMessageHook::thunk);
+    REL::Relocation<std::uintptr_t> inputVtbl{ RE::VTABLE::PipboyMenu[1] };
+    PipboyInputHook::original = inputVtbl.write_vfunc(1, PipboyInputHook::thunk);
     if (auto* ui = RE::UI::GetSingleton()) ui->RegisterSink<RE::MenuOpenCloseEvent>(&g_pipWatcher);
     LOG_I(Core, "menus: the Pip-Boy opens paused, then the world runs behind it after {} ms (menus_run_pipboy = 1)",
           g_pipboyDelayMs);
@@ -330,12 +506,14 @@ void onFrame() {
     if (!ui) return;
     if (running != g_lastRunning) {
         g_lastRunning = running;
+        g_pipSessionStep = kPipLive;  // every session tries the live Pip-Boy again
         if (running)
             for (std::size_t i = 0; i < g_used; ++i) g_slots[i].reported = false;
         else
             addUITask([] { pipboyRepause("the session ended"); });
     }
-    bool anyOpen = g_pipUnpaused.load();
+    bool menuOverPipboy = false;
+    bool anyOpen = g_pipUnpaused.load() && g_pipStep.load() == kPipLive;
     {
         RE::BSAutoReadLock lock{ RE::UI::GetMenuMapRWLock() };
         for (std::size_t i = 0; i < g_used; ++i) {
@@ -358,6 +536,7 @@ void onFrame() {
                 if (running && !(menu->menuFlags.underlying() & static_cast<std::uint32_t>(Flag::kPausesGame)))
                     anyOpen = true;
                 if (running && slot.name == "PauseMenu") escMenuFrame(ui);
+                menuOverPipboy = true;
             } else if (slot.open) {
                 slot.open = false;
                 const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -376,6 +555,7 @@ void onFrame() {
                 setKeptFlagsOnUIThread(i, running);
         }
     }
+    if (running) pipboyInputCheck(menuOverPipboy);
     lockControls(g_lockControls && running && anyOpen);
     const auto now = std::chrono::steady_clock::now();
     bool sweep;
