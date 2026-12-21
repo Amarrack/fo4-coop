@@ -7,6 +7,7 @@
 #include "quests.h"
 #include "containers.h"
 #include "doors.h"
+#include "workshop.h"
 #include "xp.h"
 #include "triggers.h"
 #include "destruction.h"
@@ -133,6 +134,7 @@ void CoopService::configure(const Settings& s) {
     doors::configure(s);
     xp::configure(s);
     destruction::configure(s);
+    workshop::configure(s);
     radio::configure(s);
     furniture::configure(s);
     difficulty::configure(s);
@@ -165,6 +167,7 @@ void CoopService::start(const Settings& s) {
     doors::configure(s);
     xp::configure(s);
     destruction::configure(s);
+    workshop::configure(s);
     radio::configure(s);
     furniture::configure(s);
     difficulty::configure(s);
@@ -738,6 +741,8 @@ void CoopService::Impl::run(std::stop_token stop) {
     };
     // Barrels, cars... another player's game saw burn or blow up (see destruction.h).
     cb.onDestruction = [](const Destruction& d) { main_thread::postKeep([d] { destruction::apply(d); }); };
+    // Something another player built, moved, scrapped or stored in a settlement (see workshop.h).
+    cb.onWorkshop = [](const WorkshopChange& w) { main_thread::postKeep([w] { workshop::apply(w); }); };
     // Guest: a radio line started in the host's game; ours plays the same, in step (radio.h).
     cb.onRadio = [](const RadioLine& r) { main_thread::post([r] { radio::apply(r); }); };
     // Another player's game paid kill XP: ours pays the same unless it already did (xp.h).
@@ -843,6 +848,12 @@ void CoopService::Impl::run(std::stop_token stop) {
     std::unordered_map<NetId, std::pair<std::uint32_t, std::shared_ptr<const Equipment>>> gearCache;
     // Host: the actors being sent, by reference id (net id, tick last read).
     std::unordered_map<std::uint32_t, std::pair<NetId, Tick>> npcIds;
+    // When the game thread last handed over a read of the host's actors. While it hands over
+    // nothing (the host's game stands still: a menu that pauses, a long hitch), no actor is
+    // given up: Dec 21 test, the host's game stood still for 2 to 4 s several times in the
+    // Concord fight, every enemy was handed back to the guest's own game, which fought on by
+    // itself and had a raider dead that still lived on the host.
+    Tick npcReadAt = 0;
     Tick nextNpcRead = 0, nextObjectRead = 0;
     struct ObjectBox {
         std::mutex               mtx;
@@ -1112,6 +1123,12 @@ void CoopService::Impl::run(std::stop_token stop) {
                 if (host) host->sendDestruction(d.ref, d.stage);
                 else guest->sendDestruction(d.ref, d.stage);
             }
+            // What our own character built, moved, scrapped or stored in a settlement (and,
+            // as the host, what stood there before the session).
+            for (const auto& w : workshop::take(ownPlayer, host.has_value())) {
+                if (host) host->sendWorkshop(w);
+                else guest->sendWorkshop(w);
+            }
         }
         if (objects::enabled() && inSession && ownPlayer != kNoPlayer) {
             if (tick >= nextObjectRead) {
@@ -1161,13 +1178,27 @@ void CoopService::Impl::run(std::stop_token stop) {
                 });
             }
             std::vector<npcs::Sample> samples;
+            bool npcRead = false;
             {
                 std::scoped_lock lock(npcBox->mtx);
                 if (npcBox->fresh) {
                     npcBox->fresh = false;
                     samples = std::move(npcBox->samples);
                     npcBox->samples.clear();
+                    npcRead = true;
                 }
+            }
+            if (npcRead) {
+                // The time the game stood still does not count against an actor.
+                if (npcReadAt && tick > npcReadAt + kTickRate / 2) {
+                    const Tick stood = tick - npcReadAt;
+                    for (auto& [ref, sentAs] : npcIds) sentAs.second += stood;
+                    if (!npcIds.empty())
+                        LOG_I(Sync, "npcs (host): our game stood still for {:.1f} s (a menu that pauses, or a hitch); the {} "
+                                    "actors being sent stay ours, guests hold their copies",
+                              static_cast<double>(stood) / kTickRate, npcIds.size());
+                }
+                npcReadAt = tick;
             }
             std::vector<ActorState> npcStates;
             npcStates.reserve(samples.size());
@@ -1182,7 +1213,7 @@ void CoopService::Impl::run(std::stop_token stop) {
             }
             if (!npcStates.empty()) npcPacketsSent += host->publishMany(npcStates);
             for (auto it = npcIds.begin(); it != npcIds.end();) {
-                if (tick > it->second.second + 2 * kTickRate) {
+                if (npcReadAt > it->second.second + 2 * kTickRate) {
                     host->untrackNpc(it->second.first);
                     npcRefs.erase(it->second.first);
                     it = npcIds.erase(it);
@@ -1384,6 +1415,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         xp::clear();
         triggers::clear();
         destruction::clear();
+        workshop::clear();
         radio::clear();
         world_sync::sessionEnded();
         difficulty::sessionEnded();

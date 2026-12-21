@@ -61,6 +61,10 @@ struct Settings {
     // The Pip-Boy opens and closes paused, as in the game; once it is up the world runs.
     bool                     menusRunPipboy = true;
     int                      menusRunPipboyDelayMs = 250;  // how long after it opens the world starts again
+    // The menus' step runs after the world's step instead of beside it (ui_step.h), which the
+    // live Pip-Boy needs: 0 = never (the Pip-Boy pauses), 1 = for the Pip-Boy, 2 = for every running menu.
+    int                      menusRunUIAfterWorld = 1;
+    bool                     menusRunInBackground = true;  // session: the game runs on while its window is not in front
     bool                     menusRunBlur = false;  // 1 = keep the blurred backdrop (a still picture: the world looks paused)
     // Co-op VATS, Fallout 76 style (vats.h): in a session VATS never slows the world.
     bool                     vatsRealtime = true;
@@ -96,6 +100,12 @@ struct Settings {
     // Three seconds after a stand-in appears, check that its head was built from its own
     // face part; if not, have the game rebuild its 3D once (Dec 21: male head on a woman).
     bool                     standinHeadCheck = true;
+    // Our own character's head, as drawn on our own screen. 0 = only log what it is built
+    // from; 1 = rebuild our character's 3D once when its head isn't built from its own face
+    // part (checked a few seconds after a load); 2 = also rebuild it once at the end of
+    // every intro skip (Dec 21: a new female character looked right to the other player
+    // but kept the wrong head on its own player's screen).
+    int                      ownHeadFix = 2;
     // What the custom base is copied from: player (your own base: a complete,
     // non-templated human whose face the game builds at runtime) or puppet_base.
     std::string              standinTemplate = "player";
@@ -155,6 +165,7 @@ struct Settings {
     bool                     npcGaitFix = true;      // npc_gait_fix: a host move event our copy refuses is retried after MoveStart
     int                      npcDeadResend = 15;     // npc_dead_resend: host tells guests again every N s that a body near them is dead (0 = off)
     bool                     npcNativeKill = true;   // npc_native_kill: guest uses the game's own kill when script kills fail
+    bool                     npcRaise = true;        // npc_raise: guest brings a copy back to life that is dead here but alive on the host
     int                      npcSuppressAfter = 2;   // npc_suppress_after: s before an actor only the guest's game has is hidden
     bool                     shotProbe = true;       // log every projectile the game launches and every impact (shots.h)
     bool                     standinShotsHarmless = true;  // a stand-in's bullets do no damage here (its player's game reports the hits)
@@ -171,6 +182,9 @@ struct Settings {
     std::vector<std::string> questSkip = {"MQ101*", "COM*", "Followers"};  // editor IDs never shared; * = starts with
     bool                     syncDoors = true;       // doors, fridges and lids a player opens or closes do the same on every PC
     bool                     syncDestruction = true; // barrels, cars... that burn or blow up in one game do so in every game
+    bool                     syncWorkshop = true;       // what a player builds, moves, scraps or stores in a settlement is so on every PC
+    bool                     workshopHostWorld = true;  // ... the host's settlement is the one everyone sees (a guest's own is hidden)
+    bool                     workshopMaterials = true;  // ... and a guest's building pays from and into the host's workbench
     bool                     radioSync = true;       // every PC's radio stations play the host's lines, in step (radio.h)
     bool                     radioRestart = true;    // guest: a station out of step is started over (radio.h)
     bool                     forceDifficulty = true;   // a guest's game plays on the host's difficulty (Survival included) for the session

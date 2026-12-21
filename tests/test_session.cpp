@@ -1912,3 +1912,134 @@ TEST_CASE("catch up: a guest past a loading screen hears again how the world sta
     CHECK(std::holds_alternative<CatchUp>(*back));
     CHECK(isReliable(CatchUp{}));
 }
+
+TEST_CASE("workshop: what one player builds, moves or scraps in a settlement is so for everyone, also who joins later") {
+    std::vector<WorkshopChange> hostHeard, aHeard, bHeard, cHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb, cCb;
+    hostCb.onWorkshop = [&](const WorkshopChange& w) { hostHeard.push_back(w); };
+    aCb.onWorkshop = [&](const WorkshopChange& w) { aHeard.push_back(w); };
+    bCb.onWorkshop = [&](const WorkshopChange& w) { bHeard.push_back(w); };
+    cCb.onWorkshop = [&](const WorkshopChange& w) { cHeard.push_back(w); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb), c(*cNet, cfg("C", 7), cCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    const std::uint32_t bench = 0x000250FEu, house = 0x0001F2A0u, tree = 0x0001F2A1u, chair = 0x000A1B2Cu;
+    const std::uint32_t aChair = 0xFF001234u, hostBed = 0xFF000777u;
+    const auto change = [&](BuildChange what, PlayerId maker, std::uint32_t ref, float x = 0) {
+        WorkshopChange w;
+        w.what = what;
+        w.maker = maker;
+        w.ref = ref;
+        w.base = what == BuildChange::Removed ? 0 : chair;
+        w.pos = {x, 2, 3};
+        w.workshop = bench;
+        return w;
+    };
+
+    // A guest scraps a wrecked house of the world: gone for everyone.
+    a.sendWorkshop(change(BuildChange::Removed, kNoPlayer, house));
+    pump();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK(hostHeard[0].player == a.playerId());
+    CHECK(hostHeard[0].ref == house);
+    CHECK(aHeard.empty());                   // not back to the one who did it
+    REQUIRE(bHeard.size() == 1);
+    CHECK(bHeard[0].what == BuildChange::Removed);
+
+    // The other guest and the host scrap the same house a moment later: no news.
+    b.sendWorkshop(change(BuildChange::Removed, kNoPlayer, house));
+    CHECK_FALSE(host.sendWorkshop(change(BuildChange::Removed, kNoPlayer, house)));
+    // Moving what is gone, or something nobody ever built: dropped.
+    b.sendWorkshop(change(BuildChange::Moved, kNoPlayer, house, 50));
+    b.sendWorkshop(change(BuildChange::Moved, a.playerId(), 0xFF00AAAAu, 50));
+    b.sendWorkshop(change(BuildChange::Removed, kHostPlayer, 0xFF00BBBBu));
+    // Only the host's game says a settlement has been told in full.
+    b.sendWorkshop(change(BuildChange::AllTold, kNoPlayer, 0));
+    pump();
+    CHECK(hostHeard.size() == 1);
+    CHECK(aHeard.empty());
+    CHECK(bHeard.size() == 1);
+
+    // A guest builds a chair: it is that guest's, whatever maker it names.
+    a.sendWorkshop(change(BuildChange::Placed, kNoPlayer, aChair, 10));
+    pump();
+    REQUIRE(hostHeard.size() == 2);
+    CHECK(hostHeard[1].maker == a.playerId());
+    REQUIRE(bHeard.size() == 2);
+    CHECK(bHeard[1].maker == a.playerId());
+    CHECK(bHeard[1].ref == aChair);
+
+    // The other guest moves its copy of that chair, naming the builder's id; the host builds a bed.
+    b.sendWorkshop(change(BuildChange::Moved, a.playerId(), aChair, 20));
+    pump();
+    CHECK(host.sendWorkshop(change(BuildChange::Placed, kHostPlayer, hostBed, 30)));
+    pump();
+    REQUIRE(aHeard.size() == 2);
+    CHECK(aHeard[0].what == BuildChange::Moved);
+    CHECK(aHeard[0].player == b.playerId());
+    CHECK(aHeard[0].pos.x == 20);
+    CHECK(aHeard[1].ref == hostBed);
+    CHECK(bHeard.size() == 3);
+
+    // The host scraps a tree and the guest's chair, and has told all of that settlement.
+    CHECK(host.sendWorkshop(change(BuildChange::Removed, kNoPlayer, tree)));
+    CHECK(host.sendWorkshop(change(BuildChange::Removed, a.playerId(), aChair)));
+    WorkshopChange all;
+    all.what = BuildChange::AllTold;
+    all.workshop = bench;
+    CHECK(host.sendWorkshop(all));
+    CHECK_FALSE(host.sendWorkshop(all));
+    pump();
+    CHECK(aHeard.size() == 5);
+    // The chair is gone: moving it now is dropped.
+    b.sendWorkshop(change(BuildChange::Moved, a.playerId(), aChair, 99));
+    pump();
+    CHECK(aHeard.size() == 5);
+
+    // Who joins later hears how the settlement stands: the bed, both scrapped things, all told.
+    c.join("host");
+    pump();
+    REQUIRE(cHeard.size() == 4);
+    const auto has = [&](BuildChange what, std::uint32_t ref) {
+        return std::any_of(cHeard.begin(), cHeard.end(), [&](const WorkshopChange& w) {
+            return w.what == what && w.ref == ref && w.player == kNoPlayer;
+        });
+    };
+    CHECK(has(BuildChange::Placed, hostBed));
+    CHECK(has(BuildChange::Removed, house));
+    CHECK(has(BuildChange::Removed, tree));
+    CHECK(std::any_of(cHeard.begin(), cHeard.end(),
+                      [&](const WorkshopChange& w) { return w.what == BuildChange::AllTold && w.workshop == bench; }));
+
+    // A guest past a loading screen hears it again.
+    const auto before = aHeard.size();
+    REQUIRE(a.catchUp());
+    pump();
+    CHECK(aHeard.size() == before + 4);
+
+    auto sample = change(BuildChange::Moved, 2, aChair, 12.5f);
+    sample.player = 3;
+    sample.angle = {0.1f, 0.2f, 3.0f};
+    sample.scale = 150;
+    const auto back = decode(encode(sample));
+    REQUIRE(back.has_value());
+    CHECK((std::get<WorkshopChange>(*back) == sample));
+    CHECK(isReliable(WorkshopChange{}));
+}

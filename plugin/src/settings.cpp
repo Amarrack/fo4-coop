@@ -39,6 +39,7 @@ bool companionKey(Settings& s, const std::string& key, const std::string& val) {
     } else if (key == "npc_gait_fix") s.npcGaitFix = toBool(val);
     else if (key == "npc_dead_resend") s.npcDeadResend = std::stoi(val);
     else if (key == "npc_native_kill") s.npcNativeKill = toBool(val);
+    else if (key == "npc_raise") s.npcRaise = toBool(val);
     else if (key == "npc_suppress_after") s.npcSuppressAfter = std::stoi(val);
     else return false;
     return true;
@@ -85,6 +86,8 @@ void readInto(Settings& s, const std::string& path) {
             else if (key == "menus_run_lock_controls") s.menusRunLockControls = toBool(val);
             else if (key == "menus_run_pipboy") s.menusRunPipboy = toBool(val);
             else if (key == "menus_run_pipboy_delay_ms") s.menusRunPipboyDelayMs = std::stoi(val);
+            else if (key == "menus_run_ui_after_world") s.menusRunUIAfterWorld = std::stoi(val);
+            else if (key == "menus_run_in_background") s.menusRunInBackground = toBool(val);
             continue;
         }
         if (key.starts_with("vats_")) {
@@ -149,6 +152,7 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "standin_traits") s.standinTraits = toBool(val);
         else if (key == "standin_runtime_head") s.standinRuntimeHead = toBool(val);
         else if (key == "standin_head_check") s.standinHeadCheck = toBool(val);
+        else if (key == "own_head_fix") s.ownHeadFix = std::stoi(val);
         else if (key == "gear_hidden") s.gearHidden = toBool(val);
         else if (key == "gear_method") s.gearMethod = val;
         else if (key == "papyrus_create_slot") s.papyrusCreateSlot = std::stoul(val, nullptr, 16);
@@ -201,6 +205,9 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "sync_doors") s.syncDoors = toBool(val);
         else if (key == "trigger_sync") s.triggerSync = toBool(val);
         else if (key == "sync_destruction") s.syncDestruction = toBool(val);
+        else if (key == "sync_workshop") s.syncWorkshop = toBool(val);
+        else if (key == "workshop_host_world") s.workshopHostWorld = toBool(val);
+        else if (key == "workshop_materials") s.workshopMaterials = toBool(val);
         else if (key == "radio_sync") s.radioSync = toBool(val);
         else if (key == "radio_restart") s.radioRestart = toBool(val);
         else if (key == "sync_furniture") s.syncFurniture = toBool(val);

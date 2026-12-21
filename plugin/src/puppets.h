@@ -57,6 +57,12 @@ public:
     // After a save has loaded: our own character's animation set is reset a few seconds
     // in (INI fix_slow_run), instead of waiting until the slow run shows.
     void resetPlayerAnimSoon();
+    // Our own character's head on our own screen (INI own_head_fix). Logs the shapes its
+    // head is built from and rebuilds its 3D when they aren't its own face, or always
+    // when asked (the end of the intro skip). Game thread. True = a rebuild was queued.
+    bool checkOwnHead(const char* why, bool always);
+    // The same check a few seconds after a save has loaded. Any thread.
+    void checkOwnHeadSoon();
     // Game thread: a one-off animation event of this avatar's player (jump, attack ...).
     void playEvent(NetId avatar, const std::string& name);
     void clear();
@@ -172,6 +178,7 @@ private:
         float damageTaken = 0.f;          // health points its player was sent so far
         bool  away = false;               // its player is in another area: no stand-in until that changes
         int   wrongAreaTicks = 0;         // ticks the stand-in itself has been in another area than we are
+        int   lostTicks = 0;              // ticks the stand-in has been in no cell at all (left behind by a far move)
         int   tiltLogs = 0;
         int   combatStops = 0;            // times its own AI started a fight and we called it off
         int   hostileTicks = 0;
@@ -271,6 +278,11 @@ private:
     bool standinTraits_ = false;
     bool runtimeHead_ = true;
     bool headCheck_ = true;
+    int ownHeadFix_ = 2;
+    std::atomic<bool> ownHeadAsked_{false};  // set from the thread that loads the save
+    std::chrono::steady_clock::time_point ownHeadCheckAt_{};    // after a load: when to look (0 = not due)
+    std::chrono::steady_clock::time_point ownHeadRecheckAt_{};  // after a rebuild: when to describe it again
+    int ownHeadRebuilds_ = 0;  // this run of the game; a head that stays wrong is not rebuilt forever
     std::vector<RE::BSFixedString> animFloats_;
     std::vector<RE::BSFixedString> animBools_;
 };
@@ -280,9 +292,17 @@ private:
 // pre-war casual walk otherwise stays on whenever the weapon is put away.
 bool resetAnimArchetype(RE::Actor* actor);
 
+// Game thread. The Papyrus VM sends a method call to the script object bound to a form,
+// and refuses the call when the form has none (the game binds one only to forms that
+// carry scripts). Makes sure `form` has one of the VM type `typeId` (RE::BSScript::k...).
+bool ensureScriptObject(const RE::TESForm* form, std::uint32_t typeId);
+
 // Game thread. Kills an actor through the game's own script call (Actor.Kill, with no
 // killer). False when the call could not be sent; an essential actor only goes down.
 bool scriptKill(RE::Actor* actor, RE::Actor* killer = nullptr);  // killer: who gets the credit and XP
+// Game thread. Brings a dead actor back to life (Actor.Resurrect). False when the call could
+// not be sent.
+bool scriptResurrect(RE::Actor* actor);
 
 // Dying in co-op (party_life.h). Actor.SetNoBleedoutRecovery(on): an essential actor that
 // ran out of health stays down (on) or gets up once it has health again (off).

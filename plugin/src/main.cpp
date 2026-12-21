@@ -7,6 +7,7 @@
 #include "quests.h"
 #include "containers.h"
 #include "doors.h"
+#include "workshop.h"
 #include "xp.h"
 #include "triggers.h"
 #include "destruction.h"
@@ -25,8 +26,10 @@
 #include "wp/messages.h"
 #include "main_thread.h"
 #include "menu_pause.h"
+#include "ui_step.h"
 #include "vats.h"
 #include "npcs.h"
+#include "objects.h"
 #include "overlay.h"
 #include "puppets.h"
 #include "settings.h"
@@ -119,6 +122,7 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::main_thread::everyFrame([] { wp::plugin::menu_pause::onFrame(); });
             wp::plugin::vats::configure(settings);
             wp::plugin::main_thread::everyFrame([] { wp::plugin::vats::onFrame(); });
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::objects::onFrame(); });
             wp::plugin::shots::install(settings);
             wp::plugin::party_hits::install(settings);
             wp::plugin::containers::configure(settings);
@@ -141,6 +145,9 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::destruction::configure(settings);
             wp::plugin::destruction::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::destruction::onFrame(); });
+            wp::plugin::workshop::configure(settings);
+            wp::plugin::workshop::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::workshop::onFrame(); });
             wp::plugin::radio::configure(settings);
             wp::plugin::radio::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::radio::onFrame(); });
@@ -162,6 +169,7 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             if (msg->type == F4SE::MessagingInterface::kNewGame) wp::plugin::intro_skip::onNewGame();
             else {
                 wp::plugin::Puppets::get().resetPlayerAnimSoon();  // a new game gets it at the end of the intro skip
+                wp::plugin::Puppets::get().checkOwnHeadSoon();     // our own head on our own screen (own_head_fix)
                 wp::plugin::intro_skip::afterLoad();               // radio stations in an older skipped game
             }
             wp::plugin::screen_fx::onGameLoaded(msg->type == F4SE::MessagingInterface::kNewGame);
@@ -189,7 +197,7 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
 F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
 {
     // Keep the last five logs (WastelandParty.1.log ...), so a crash's log survives the relaunch.
-    F4SE::Init(a_f4se, { .logRotate = 5 });
+    F4SE::Init(a_f4se, { .logRotate = 5, .trampoline = true, .trampolineSize = 64 });
     {
         const auto settings = wp::plugin::loadSettings(kIniPath);
         wp::plugin::diag::init(settings, a_f4se->RuntimeVersion(), a_f4se->F4SEVersion());
@@ -199,6 +207,12 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
     }
     LOG_I(Core, "WastelandParty loaded");
     wp::plugin::main_thread::install();
+    {
+        // Before the game runs: these two hooks change code its threads execute every frame.
+        const auto settings = wp::plugin::loadSettings(kIniPath);
+        wp::plugin::ui_step::install(settings.menusRun && settings.menusRunUIAfterWorld > 0,
+                                     a_f4se->RuntimeVersion().pack());
+    }
 
     if (!F4SE::GetMessagingInterface()->RegisterListener(onF4SEMessage)) {
         LOG_E(Core, "WastelandParty: could not register for F4SE messages");

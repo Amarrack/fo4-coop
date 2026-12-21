@@ -25,7 +25,8 @@
 //
 //  - A body someone carries (grab key on a dead actor) is reported like a carried item:
 //    where its centre bone is, while carried and until it settles, then where it came to
-//    rest; the others move their body of the same actor there (body_carry, body_move).
+//    rest; the others move their body of the same actor there (body_carry, body_move):
+//    steered after the carrier's every frame through its physics, so it doesn't stutter.
 //
 // Not covered here: bodies that only fall (npcs.h moves a guest's body to where the host's
 // came to lie), thrown grenades and mines (those are projectiles of the attack), and what the host took
@@ -64,6 +65,9 @@ void playerJoined(const char* why = "a player joined");
 // A body (our reference id) that someone carries, or carried in the last seconds: npcs.h
 // leaves it to them. Game thread.
 bool bodyInUse(std::uint32_t ours);
+// Every frame, game thread: a body another player carries is steered after it, so it moves
+// smoothly between two of their reports.
+void onFrame();
 // Session over: nothing is driven anymore.
 void clear();
 
@@ -77,6 +81,14 @@ std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyBodies(float meters);
 // The things of the world that break in stages (explosive barrels, cars, gas pumps, fusion
 // boxes...) loaded within `meters` of our own character. Game thread. (For destruction.h.)
 std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyBreakables(float meters);
+// Settlement building (workshop.h). The references the game created while playing (FF ids)
+// that are not actors, loaded within `meters` of our own character or of another player's
+// stand-in: what was built is among them. Game thread.
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyMade(float meters);
+// The references of the world itself (ids from the game's files) around our own character
+// that our game holds as deleted, of the kinds that stand in a settlement (statics,
+// furniture, trees, lights, doors, containers...): what was scrapped is among them.
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyDeleted(float meters);
 // The loaded, enabled reference of record `baseForm` nearest to `at`, within `meters`, in
 // our own character's cell and the cells next to it; ids made while playing (FF...) count
 // too. Null when there is none. Game thread. (For furniture.h: a station built in a

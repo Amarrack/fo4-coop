@@ -237,6 +237,19 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         if (!noteDestruction(*broke)) return;
         if (cb_.onDestruction) cb_.onDestruction(*broke);
         broadcast(*broke, peer.id);
+    } else if (auto* built = std::get_if<WorkshopChange>(&*msg)) {
+        built->player = peer.id;          // a player speaks for itself only
+        // What a guest builds is its own game's; only our own game says what stood before.
+        if (built->what == BuildChange::Placed) built->maker = peer.id;
+        if (built->what == BuildChange::AllTold || !noteWorkshop(*built)) {
+            log(LogLevel::Debug, std::format("host: player {} workshop change {} to {}:{:08X} is no news or names nothing we "
+                                             "know; dropped",
+                                             static_cast<int>(peer.id), static_cast<int>(built->what),
+                                             static_cast<int>(built->maker), built->ref));
+            return;
+        }
+        if (cb_.onWorkshop) cb_.onWorkshop(*built);
+        broadcast(*built, peer.id);
     } else if (auto* box = std::get_if<ContainerChange>(&*msg)) {
         if (!box->container || !box->item || !box->count) return;
         box->player = peer.id;            // a player speaks for itself only
@@ -443,6 +456,8 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
     for (const auto& [ref, stage] : destruction_) sendTo(peer, Destruction{kNoPlayer, ref, stage});
     // Items of the world players took before this player came.
     for (const auto& [ref, owner] : worldGone_) sendTo(peer, ObjectGone{owner, ref});
+    // What was built, moved and scrapped in the settlements.
+    sendWorkshops(peer);
 }
 
 void HostSession::sendCatchUp(Peer& peer) {
@@ -461,8 +476,81 @@ void HostSession::sendCatchUp(Peer& peer) {
             sendTo(peer, ObjectGone{owner, ref});
             ++gone;
         }
-    log(LogLevel::Debug, std::format("host: told player {} again: {} doors/lids, {} broken things, {} items taken from the world",
-                                     static_cast<int>(peer.id), openStates_.size(), destruction_.size(), gone));
+    sendWorkshops(peer);
+    log(LogLevel::Debug, std::format("host: told player {} again: {} doors/lids, {} broken things, {} items taken from the world, "
+                                     "{} built or moved and {} scrapped settlement objects",
+                                     static_cast<int>(peer.id), openStates_.size(), destruction_.size(), gone, built_.size(),
+                                     scrapped_.size()));
+}
+
+namespace {
+std::uint64_t builtKey(PlayerId maker, std::uint32_t ref) { return (static_cast<std::uint64_t>(maker) << 32) | ref; }
+}  // namespace
+
+void HostSession::sendWorkshops(Peer& peer) {
+    // Each is how it stands now: hearing it twice does no harm.
+    for (auto [key, c] : built_) {
+        c.player = kNoPlayer;
+        sendTo(peer, c);
+    }
+    for (const auto ref : scrapped_) {
+        WorkshopChange c;
+        c.what = BuildChange::Removed;
+        c.ref = ref;
+        sendTo(peer, c);
+    }
+    for (const auto workshop : workshopsTold_) {
+        WorkshopChange c;
+        c.what = BuildChange::AllTold;
+        c.workshop = workshop;
+        sendTo(peer, c);
+    }
+}
+
+bool HostSession::noteWorkshop(const WorkshopChange& c) {
+    if (!validBuildChange(c.what)) return false;
+    if (c.what == BuildChange::AllTold) return c.workshop != 0 && workshopsTold_.insert(c.workshop).second;
+    if (!c.ref) return false;
+    const bool world = c.maker == kNoPlayer;
+    // An id of the world is one from the game's files; one built while playing is not.
+    if (world != (c.ref < 0xFF000000u)) return false;
+    const auto key = builtKey(c.maker, c.ref);
+    switch (c.what) {
+        case BuildChange::Placed:
+            if (world || !c.base) return false;
+            if (built_.size() >= 20000 && !built_.count(key)) return true;  // still passed on, just not kept
+            built_[key] = c;
+            return true;
+        case BuildChange::Moved: {
+            if (world) {
+                if (scrapped_.count(c.ref)) return false;  // gone: nothing to move
+                if (built_.size() < 20000 || built_.count(key)) built_[key] = c;
+                return true;
+            }
+            auto it = built_.find(key);
+            if (it == built_.end()) return false;
+            const auto base = it->second.base;
+            it->second = c;
+            it->second.what = BuildChange::Placed;  // for whoever joins later it simply stands there
+            if (!it->second.base) it->second.base = base;
+            return true;
+        }
+        case BuildChange::Removed:
+            if (world) {
+                built_.erase(key);
+                if (scrapped_.size() >= 20000) return true;
+                return scrapped_.insert(c.ref).second;  // scrapped twice is scrapped once
+            }
+            return built_.erase(key) > 0;
+        default: return false;
+    }
+}
+
+bool HostSession::sendWorkshop(WorkshopChange change) {
+    change.player = kHostPlayer;
+    if (!noteWorkshop(change)) return false;
+    broadcast(change);
+    return true;
 }
 
 void HostSession::noteObjects(const std::vector<ObjectState>& objects) {
