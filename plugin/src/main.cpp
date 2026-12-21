@@ -26,6 +26,7 @@
 #include "wp/messages.h"
 #include "main_thread.h"
 #include "menu_pause.h"
+#include "ui_step.h"
 #include "vats.h"
 #include "npcs.h"
 #include "objects.h"
@@ -196,7 +197,7 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
 F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
 {
     // Keep the last five logs (WastelandParty.1.log ...), so a crash's log survives the relaunch.
-    F4SE::Init(a_f4se, { .logRotate = 5 });
+    F4SE::Init(a_f4se, { .logRotate = 5, .trampoline = true, .trampolineSize = 64 });
     {
         const auto settings = wp::plugin::loadSettings(kIniPath);
         wp::plugin::diag::init(settings, a_f4se->RuntimeVersion(), a_f4se->F4SEVersion());
@@ -206,6 +207,12 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
     }
     LOG_I(Core, "WastelandParty loaded");
     wp::plugin::main_thread::install();
+    {
+        // Before the game runs: these two hooks change code its threads execute every frame.
+        const auto settings = wp::plugin::loadSettings(kIniPath);
+        wp::plugin::ui_step::install(settings.menusRun && settings.menusRunUIAfterWorld > 0,
+                                     a_f4se->RuntimeVersion().pack());
+    }
 
     if (!F4SE::GetMessagingInterface()->RegisterListener(onF4SEMessage)) {
         LOG_E(Core, "WastelandParty: could not register for F4SE messages");

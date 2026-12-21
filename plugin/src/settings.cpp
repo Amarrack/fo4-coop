@@ -86,6 +86,8 @@ void readInto(Settings& s, const std::string& path) {
             else if (key == "menus_run_lock_controls") s.menusRunLockControls = toBool(val);
             else if (key == "menus_run_pipboy") s.menusRunPipboy = toBool(val);
             else if (key == "menus_run_pipboy_delay_ms") s.menusRunPipboyDelayMs = std::stoi(val);
+            else if (key == "menus_run_ui_after_world") s.menusRunUIAfterWorld = std::stoi(val);
+            else if (key == "menus_run_in_background") s.menusRunInBackground = toBool(val);
             continue;
         }
         if (key.starts_with("vats_")) {
