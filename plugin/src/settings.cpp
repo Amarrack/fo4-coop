@@ -39,6 +39,7 @@ bool companionKey(Settings& s, const std::string& key, const std::string& val) {
     } else if (key == "npc_gait_fix") s.npcGaitFix = toBool(val);
     else if (key == "npc_dead_resend") s.npcDeadResend = std::stoi(val);
     else if (key == "npc_native_kill") s.npcNativeKill = toBool(val);
+    else if (key == "npc_raise") s.npcRaise = toBool(val);
     else if (key == "npc_suppress_after") s.npcSuppressAfter = std::stoi(val);
     else return false;
     return true;

@@ -2535,6 +2535,7 @@ bool scriptKill(RE::Actor* actor, RE::Actor* killer) {
     if (!actor) return false;
     return fire(actor, "Kill", killer);
 }
+bool scriptResurrect(RE::Actor* actor) { return actor && fire(actor, "Resurrect"); }
 bool scriptBlockActivation(RE::TESObjectREFR* ref, bool blocked, bool hideText) {
     return ref && fire(ref, "BlockActivation", blocked, hideText);
 }
