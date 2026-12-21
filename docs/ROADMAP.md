@@ -80,7 +80,7 @@ desync, and the desync detector logs nothing it could not correct.
 ### NPCs and combat
 
 - [x] ✅ Host-owned NPC movement and animation (Codsworth in sync)
-- [ ] 🧪 Health, deaths and hits on NPCs owned by the host
+- [ ] 🧪 Health, deaths and hits on NPCs owned by the host (bodies told again to guests, stubborn copies killed harder, guest hits without health bounce: enemy-sync PR)
 - [ ] 🧪 Enemies hit other players: a hit on a stand-in reaches that player
 - [ ] 🧪 Enemies the host's game spawns appear for guests
 - [ ] 🧪 Threat rules: who each enemy attacks (damage, distance, sight, taunt, stealth)
