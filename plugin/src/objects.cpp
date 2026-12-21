@@ -173,6 +173,12 @@ struct Body {
     // Another player's reports move it here.
     clock::time_point drivenAt{}, calledAt{};
     PlayerId          drivenBy = kNoPlayer;
+    // Where its carrier last said it is and how fast it moves there: ours is steered after
+    // it every frame (followBody). aimAt unset: nobody carries it.
+    Vec3              aim, aimVel;
+    clock::time_point aimAt{}, followSince{};
+    int               followFrames = 0, followPuts = 0, followSlowPuts = 0;
+    float             followGapSum = 0.f, followGapWorst = 0.f;
     bool              glided = false;
     clock::time_point checkAt{};
     RE::NiPoint3      checkFrom;
@@ -330,6 +336,148 @@ bool putBody(RE::Actor* actor, Body& b, const RE::NiPoint3& want, clock::time_po
     ++g_bodyCalls;
     const auto at = player->GetPosition();
     return scriptMoveNear(actor, player, want.x - at.x, want.y - at.y, want.z + 15.f - at.z);
+}
+
+// Following a carried body smoothly. Nick, Dec 21 (build b41040d): the carried body "was in
+// sync better", but "still looking glitchy". It was put at its carrier's place only when a
+// report found it more than 10 cm off, and between two puts our own physics let it fall,
+// faster each time (a put moves it and leaves its speed alone): it sank and snapped back
+// up many times a second. So ours is steered instead: every frame every bone's physics
+// body gets the speed its carrier's body has, plus what closes the gap that is left
+// within a few frames. Gravity can't build up, nothing jumps, and it is only put there
+// outright when it is too far to catch up (the pick-up, a throw, a lost second).
+std::atomic<bool> g_followFails{false};
+std::uint64_t     g_followFrames = 0, g_followPuts = 0;
+
+bool followKnown() {
+    static const bool known = [] {
+        const REL::ID ids[] = {RE::ID::bhkNPCollisionObject::GetBodyId, RE::ID::hknpBSWorld::SetBodyLinearVelocity,
+                               RE::ID::TESObjectCELL::GetbhkWorld, RE::ID::BSSpinLock::BSReadWriteLock::lock_write};
+        bool ok = true;
+        std::string missing;
+        for (const auto& id : ids)
+            if (!crash_log::knowsId(id.id()) || !rtti::inGameImage(id.address())) {
+                ok = false;
+                missing += (missing.empty() ? "" : ", ") + std::to_string(id.id());
+            }
+        if (ok)
+            LOG_I(Sync, "objects: a carried body follows its carrier through its physics speed, every frame");
+        else
+            LOG_I(Sync, "objects: a carried body is put at its carrier's place at each report: the Address Library lacks "
+                        "the calls to steer it (ids {})",
+                  missing);
+        return ok;
+    }();
+    return known;
+}
+
+bool followOn() { return g_bodyMove.load() == 0 && !g_followFails.load() && shiftKnown() && followKnown(); }
+
+// The physics world the actor's cell is simulated in.
+RE::hknpBSWorld* worldOf(RE::Actor* actor) {
+    auto* cell = actor->parentCell;
+    auto* world = cell ? cell->GetbhkWorld() : nullptr;
+    return world ? world->m_worldNP.get() : nullptr;
+}
+
+// Gives every bone's physics body of the tree that speed (physics units). Only bodies that
+// are in `world` by their own record too. How many were set.
+int steerTree(RE::NiAVObject* obj, RE::hknpBSWorld* world, const RE::hkVector4f& speed, int depth) {
+    if (!obj || depth > 80) return 0;
+    int set = 0;
+    if (auto* co = obj->collisionObject.get())
+        if (auto* body = netimmerse_cast<RE::bhkNPCollisionObject*>(co)) {
+            auto* system = body->system.get();
+            auto* instance = system ? system->systemInstance.get() : nullptr;
+            if (instance && instance->m_world.get() == world) {
+                RE::hknpBodyId id;
+                id.m_value = 0x7FFFFFFF;
+                body->GetBodyId(id);
+                if (id.m_value < 0x7FFFFFFF) {
+                    world->SetBodyLinearVelocity(id, speed);
+                    ++set;
+                }
+            }
+        }
+    if (auto* node = obj->IsNode())
+        for (auto& child : node->children) set += steerTree(child.get(), world, speed, depth + 1);
+    return set;
+}
+
+int steerBody(RE::Actor* actor, const Vec3& unitsPerSecond) {
+    auto* root = actor->Get3D();
+    auto* world = worldOf(actor);
+    if (!root || !world) return 0;
+    const RE::hkVector4f speed(unitsPerSecond.x * RE::BS_TO_HK_SCALE, unitsPerSecond.y * RE::BS_TO_HK_SCALE,
+                               unitsPerSecond.z * RE::BS_TO_HK_SCALE, 0.f);
+    // The game's own lock on the physics world (the same thread may take it again inside).
+    world->m_worldLock.lock_write();
+    const int set = steerTree(root, world, speed, 0);
+    world->m_worldLock.unlock_write();
+    return set;
+}
+
+void followDone(Body& b, clock::time_point now, const char* why) {
+    if (b.aimAt == clock::time_point{}) return;
+    b.aimAt = {};
+    if (b.followFrames > 0 && g_bodyLogs < 60) {
+        ++g_bodyLogs;
+        LOG_I(Sync, "objects: {} followed its carrier for {:.1f} s ({}): {} frames, on average {:.0f} cm from the carrier's, "
+                    "at worst {:.0f} cm, put there outright {} times",
+              bodyName(b.ref.get()), std::chrono::duration<float>(now - b.followSince).count(), why, b.followFrames,
+              b.followGapSum / static_cast<float>(b.followFrames) / kUnitsPerMeter * 100.f,
+              b.followGapWorst / kUnitsPerMeter * 100.f, b.followPuts);
+    }
+    b.followFrames = 0;
+}
+
+// One frame of following (see above). `dt`: this frame's length in seconds.
+void followBody(RE::Actor* actor, Body& b, clock::time_point now, float dt) {
+    RE::NiPoint3 own;
+    if (!bodyPoint(actor, own)) return;
+    // Where the carrier's is by now: its last word, carried on a little at its speed.
+    const float age = std::min(std::chrono::duration<float>(now - b.aimAt).count(), 0.1f);
+    const RE::NiPoint3 want{b.aim.x + b.aimVel.x * age, b.aim.y + b.aimVel.y * age, b.aim.z + b.aimVel.z * age};
+    const float gap = gapOf(want, own);
+    const float speed = std::sqrt(b.aimVel.x * b.aimVel.x + b.aimVel.y * b.aimVel.y + b.aimVel.z * b.aimVel.z);
+    Vec3 v = b.aimVel;
+    constexpr float kFar = 1.2f * kUnitsPerMeter;
+    if (gap > kFar && now - b.calledAt >= std::chrono::milliseconds(100)) {
+        // Too far to catch up without rushing: put there (and not again before it shows).
+        b.calledAt = now;
+        putBody(actor, b, want, now);
+        ++b.followPuts;
+        ++g_followPuts;
+        // Far behind a carrier that only walks: steering isn't moving it.
+        if (speed < 4.f * kUnitsPerMeter && ++b.followSlowPuts > 8) {
+            g_followFails = true;
+            LOG_W(Sync, "objects: steering {} ({:08X}) through its physics speed left it {:.1f} m behind a slow carrier 9 "
+                        "times; bodies are put at each report again from now on",
+                  bodyName(actor), actor->GetFormID(), gap / kUnitsPerMeter);
+        }
+    } else if (gap <= kFar) {
+        // Close the gap within a few frames (never more than 60% of it in one).
+        const float pull = std::min(12.f, 0.6f / dt);
+        Vec3 c{(want.x - own.x) * pull, (want.y - own.y) * pull, (want.z - own.z) * pull};
+        v = {v.x + c.x, v.y + c.y, v.z + c.z};
+    }
+    constexpr float kTop = 40.f * kUnitsPerMeter;
+    if (const float len = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); len > kTop) {
+        const float f = kTop / len;
+        v = {v.x * f, v.y * f, v.z * f};
+    }
+    if (steerBody(actor, v) == 0) {
+        // No physics body to steer (it has none, or sits in another physics world): as before.
+        if (gap > 0.1f * kUnitsPerMeter && now - b.calledAt >= std::chrono::milliseconds(45)) {
+            b.calledAt = now;
+            putBody(actor, b, want, now);
+        }
+        return;
+    }
+    ++b.followFrames;
+    ++g_followFrames;
+    b.followGapSum += gap;
+    b.followGapWorst = std::max(b.followGapWorst, gap);
 }
 
 std::uint64_t key(PlayerId owner, std::uint32_t ref) { return (static_cast<std::uint64_t>(owner) << 32) | ref; }
@@ -642,8 +790,8 @@ std::uint32_t resolve(const ObjectState& said, clock::time_point now, PlayerId w
             g_copyTries.erase(k);
             ++g_copiesPlaced;
             auto& t = g_objects[placed];
-            auto* form = RE::TESForm::GetFormByID(placed);
-            t.ref = RE::NiPointer<RE::TESObjectREFR>(form ? form->As<RE::TESObjectREFR>() : nullptr);
+            auto* placedForm = RE::TESForm::GetFormByID(placed);
+            t.ref = RE::NiPointer<RE::TESObjectREFR>(placedForm ? placedForm->As<RE::TESObjectREFR>() : nullptr);
             const bool counted = setStack(t.ref.get(), o.count);
             t.base = o.base;
             t.firstSeen = now;
@@ -1240,13 +1388,14 @@ Report sample(PlayerId we) {
                                 "their area to load, {} of our own hidden; pickups: {} told, {} heard; taken out of our "
                                 "physics for a mover {} times (given back {}); fell out of the world here {}; bodies carried: sent {} moves, {} rests, got {} moves, {} rests, {} calls{}; bodies "
                                 "moved through their physics {} times ({} found no physics); where bodies lie: {} told, {} "
-                                "heard, {} put right here",
+                                "heard, {} put right here; carried bodies steered {} frames, put outright {} times{}",
                                 g_objects.size(), moving, driven, g_movesSent, g_restsSent, g_goneSent, g_movesGot, g_restsGot,
                                 g_copiesPlaced, g_calls, g_refused, g_baselineSent, g_baselineSame, g_baselineMoved,
                                 g_pendingRest.size(), g_hiddenOwn.size(), g_pickupsSent, g_pickupsGot, g_holds, g_releases,
                                 g_lostCount, g_bodyMovesSent, g_bodyRestsSent, g_bodyMovesGot, g_bodyRestsGot, g_bodyCalls,
                                 g_glideFails ? " (gliding doesn't move bodies here: put at each report)" : "", g_shifts,
-                                g_shiftNone, g_liesSent, g_liesGot, g_liesMoved);
+                                g_shiftNone, g_liesSent, g_liesGot, g_liesMoved, g_followFrames, g_followPuts,
+                                g_followFails.load() ? " (steering failed: put at each report)" : "");
         LOG_D(Sync, "{}", line);
         std::scoped_lock lock(g_debugMtx);
         g_debug = {std::move(line)};
@@ -1348,6 +1497,7 @@ void applyBody(const ObjectState& o, bool rest, PlayerId we, clock::time_point n
     const float gap = gapOf(want, own);
     b.restWaiting = false;
     if (rest) {
+        followDone(b, now, "put down");
         if (b.glided) scriptStopTranslation(actor);
         b.glided = false;
         b.checkAt = {};
@@ -1359,6 +1509,19 @@ void applyBody(const ObjectState& o, bool rest, PlayerId we, clock::time_point n
         return;
     }
     b.restCheck = false;
+    // Steered after its carrier every frame (onFrame); this is only where it is headed.
+    if (followOn()) {
+        if (b.aimAt == clock::time_point{}) {
+            b.followSince = now;
+            b.followFrames = b.followPuts = b.followSlowPuts = 0;
+            b.followGapSum = b.followGapWorst = 0.f;
+        }
+        b.aim = o.pos;
+        b.aimVel = o.vel;
+        b.aimAt = now;
+        return;
+    }
+    b.aimAt = {};
     const int mode = g_bodyMove.load();
     const bool physics = shiftKnown();
     const bool place = physics || mode == 2 || (mode == 0 && g_glideFails);
@@ -1409,6 +1572,31 @@ bool bodyInUse(std::uint32_t ours) {
     if (it == g_bodies.end()) return false;
     const auto& b = it->second;
     return b.ours || b.restCheck || clock::now() - b.drivenAt < std::chrono::seconds(10);
+}
+
+void onFrame() {
+    if (g_bodies.empty()) return;
+    const auto now = clock::now();
+    const float dt = std::clamp(main_thread::frameDelta(), 1.f / 300.f, 0.1f);
+    for (auto& [id, b] : g_bodies) {
+        if (b.aimAt == clock::time_point{}) continue;
+        // In our own hands now, or its carrier fell silent: our own physics has it again.
+        if (b.ours || id == g_carried) {
+            followDone(b, now, "ours now");
+            continue;
+        }
+        if (now - b.aimAt > std::chrono::milliseconds(300)) {
+            followDone(b, now, "its carrier fell silent");
+            continue;
+        }
+        if (!followOn() || !g_place) {
+            followDone(b, now, "steering is off");
+            continue;
+        }
+        auto* actor = deadActor(b.ref.get());
+        if (!actor || actor->IsDisabled() || !actor->Get3D()) continue;
+        followBody(actor, b, now, dt);
+    }
 }
 
 void apply(const std::vector<ObjectState>& objects, bool rest, PlayerId we) {
