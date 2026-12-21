@@ -21,8 +21,8 @@ using std::chrono::milliseconds;
 using std::chrono::seconds;
 
 constexpr float       kRangeMeters = 50.0f;
-constexpr int         kAsksPerTick = 6;    // Papyrus questions started per 100 ms
-constexpr int         kMaxInFlight = 24;
+constexpr int         kAsksPerTick = 10;   // Papyrus questions started per 100 ms
+constexpr int         kMaxInFlight = 40;
 constexpr int         kMaxPushes = 40;     // DamageObject calls for one reference before giving up
 constexpr std::size_t kMaxTracked = 600;
 
@@ -34,6 +34,8 @@ std::vector<Destruction> g_out;
 struct Track {
     int               stage = -1;          // our game's stage, -1 = not asked yet
     float             health = -1.0f;      // the reference's own health record, -1 = none
+    const void*       damage = nullptr;    // its object-health record (there once it is damaged)
+    const void*       model = nullptr;     // its 3D: a new stage often swaps the model
     bool              asking = false;
     clock::time_point nextAsk{}, seen{};
 };
@@ -86,6 +88,12 @@ float healthRecord(RE::TESObjectREFR* ref) {
     if (!ref->extraList) return -1.0f;
     auto* h = ref->extraList->GetByType<RE::ExtraHealth>();
     return h ? h->health : -1.0f;
+}
+
+// The object-health record a breakable thing gets once it is damaged. Only whether it is
+// there (and which one) is looked at: its layout is not known.
+const void* damageRecord(RE::TESObjectREFR* ref) {
+    return ref->extraList ? static_cast<const void*>(ref->extraList->GetByType(RE::EXTRA_DATA_TYPE::kObjectHealth)) : nullptr;
 }
 
 // The game says "-1" for a thing never damaged: whole is 0 here.
@@ -150,6 +158,8 @@ void watch(clock::time_point now) {
                     continue;
                 }
                 it->second.health = healthRecord(r.get());
+                it->second.damage = damageRecord(r.get());
+                it->second.model = r->Get3D();
                 // Spread the first questions over two seconds.
                 it->second.nextAsk = now + milliseconds((id % 20) * 100);
             }
@@ -175,6 +185,19 @@ void watch(clock::time_point now) {
             t.health = h;
             t.nextAsk = now;
         }
+        // Damaged (it got an object-health record) or a new model (a new stage): ask now,
+        // not at the next round (Dec 21 test: a car blew up on the host's screen and only
+        // later on the guest's).
+        const void* dmg = damageRecord(ref);
+        const void* model = ref->Get3D();
+        if (dmg != t.damage || (model && t.model && model != t.model)) {
+            if (g_healthHints++ < 40)
+                LOG_I(Sync, "destruction: {:08X} ({}) {}; asking its stage now", id, nameOf(ref),
+                      dmg != t.damage ? (dmg ? "got a damage record" : "lost its damage record") : "has a new model");
+            t.nextAsk = now;
+        }
+        t.damage = dmg;
+        if (model) t.model = model;
         if (t.nextAsk <= now) due.push_back({t.nextAsk, id});
     }
     std::sort(due.begin(), due.end());
@@ -185,8 +208,8 @@ void watch(clock::time_point now) {
         auto& t = g_track[id];
         auto* ref = refById(id);
         // Something burning goes on changing by itself: watch it closely until it is done.
-        const bool busy = t.stage > 0 || t.health >= 0.0f;
-        t.nextAsk = now + (busy ? milliseconds(300) : seconds(2));
+        const bool busy = t.stage > 0 || t.health >= 0.0f || t.damage;
+        t.nextAsk = now + (busy ? milliseconds(250) : seconds(1));
         // A wreck that blew up may be switched off by the game; its stage still counts.
         if (!ref || (!loaded(ref) && t.stage <= 0)) continue;
         ask(id, ref, t, now);
@@ -251,20 +274,23 @@ void push(clock::time_point now) {
             }
             // A fifth of its health at a time: it reaches the next stage and the game's own
             // fire takes it on from there, without jumping far past where the others are.
+            // The last stage (blown up, wrecked) can't be overshot: it gets all at once.
             const auto* data = dataOf(here);
             const float full = data && data->health > 0 ? static_cast<float>(data->health) : 100.0f;
-            const float damage = full * 0.2f + 1.0f;
+            const bool last = data && goal.stage + 1 >= data->numStages;
+            const float damage = last ? full + 1.0f : full * 0.2f + 1.0f;
             g_quietUntil[id] = at + milliseconds(1500);
             if (here && scriptDamageObject(here, damage)) {
                 ++g_pushes;
                 if (goal.pushes == 0 && logMore())
-                    LOG_I(Sync, "destruction: {} says {:08X} ({}) is at stage {}; ours is at {}: damaging it ({} a hit of {})",
+                    LOG_I(Sync, "destruction: {} says {:08X} ({}) is at stage {}; ours is at {}: damaging it ({} a hit of {}{})",
                           goal.from == kNoPlayer ? std::string("from before we joined,")
                                                  : std::format("player {}", static_cast<int>(goal.from)),
-                          id, nameOf(here), static_cast<int>(goal.stage), static_cast<int>(stage), damage, full);
+                          id, nameOf(here), static_cast<int>(goal.stage), static_cast<int>(stage), damage, full,
+                          last ? "; its last stage, so all at once" : "");
             }
             ++goal.pushes;
-            goal.nextAt = at + milliseconds(350);
+            goal.nextAt = at + milliseconds(150);
         });
         if (!sent) {
             g.asking = false;

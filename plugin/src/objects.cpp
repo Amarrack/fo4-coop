@@ -99,6 +99,10 @@ std::unordered_set<std::uint32_t>                g_tookFromWorld;
 // Items of the world another player took, which we switched off here: by id, who took them.
 // When that player drops one again its reports switch ours back on.
 std::unordered_map<std::uint32_t, PlayerId>      g_switchedOff;
+// Items of the world another player took while their place wasn't loaded here (we were
+// elsewhere, or on a loading screen): switched off once it loads. By id, who took them.
+std::unordered_map<std::uint32_t, PlayerId>      g_goneLater;
+void switchOffTaken(RE::TESObjectREFR* ref, PlayerId owner, bool late);  // below
 int                                              g_worldDropLogs = 0;
 
 std::uint64_t g_reads = 0, g_movesSent = 0, g_restsSent = 0, g_goneSent = 0;
@@ -688,6 +692,18 @@ Report sample(PlayerId we) {
     }
     if (now - g_scanAt > std::chrono::seconds(2)) {
         g_scanAt = now;
+        // Items of the world others took while their place wasn't loaded here: now it is.
+        for (auto it = g_goneLater.begin(); it != g_goneLater.end();) {
+            auto* form = RE::TESForm::GetFormByID(it->first);
+            auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
+            if (!ref || !ref->Get3D()) {
+                ++it;
+                continue;
+            }
+            g_objects.erase(it->first);
+            switchOffTaken(ref, it->second, true);
+            it = g_goneLater.erase(it);
+        }
         scan(now, player);
         // Guest: what the host said about objects that have only now loaded here.
         if (!g_pendingRest.empty()) {
@@ -1242,6 +1258,8 @@ void apply(const std::vector<ObjectState>& objects, bool rest, PlayerId we) {
             applyBody(o, rest, we, now);
             continue;
         }
+        // An item of the world lying somewhere again (dropped back): not one to switch off.
+        if (o.ref < 0xFF000000u && o.itemOf == kNoPlayer) g_goneLater.erase(o.ref);
         const auto id = resolve(o, now, we);
         // An item of the world that the sender took (and we switched off) and has dropped
         // again: ours comes back, and goes where they say once it has loaded.
@@ -1389,6 +1407,20 @@ void apply(const std::vector<ObjectState>& objects, bool rest, PlayerId we) {
     }
 }
 
+namespace {
+// An item of the world another player took: switched off here (it is that player's now).
+void switchOffTaken(RE::TESObjectREFR* ref, PlayerId owner, bool late) {
+    auto* base = ref ? ref->GetObjectReference() : nullptr;
+    if (!ref || ref->IsDeleted() || ref->IsDisabled() || !looseKind(base)) return;
+    const auto id = ref->GetFormID();
+    if (g_place) scriptEnable(ref, false);
+    if (g_switchedOff.size() < 4000) g_switchedOff[id] = owner;
+    LOG_I(Sync, "objects: player {} took {:08X} ({}) from the world{}; {} here", static_cast<int>(owner), id,
+          nameOf(base->GetFormID()), late ? " while it wasn't loaded here" : "",
+          g_place ? "switched off" : "left alone (object_place = 0)");
+}
+}  // namespace
+
 void gone(const ObjectGone& g, PlayerId we) {
     if (!enabled()) return;
     if (g.owner == we) {
@@ -1408,12 +1440,21 @@ void gone(const ObjectGone& g, PlayerId we) {
         g_copyOf.erase(key(g.owner, g.ref));
         auto* form = RE::TESForm::GetFormByID(g.ref);
         auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
-        auto* base = ref ? ref->GetObjectReference() : nullptr;
-        if (!ref || ref->IsDeleted() || ref->IsDisabled() || !looseKind(base)) return;
-        if (g_place) scriptEnable(ref, false);
-        if (g_switchedOff.size() < 4000) g_switchedOff[g.ref] = g.owner;
-        LOG_I(Sync, "objects: player {} took {:08X} ({}) from the world; {} here", static_cast<int>(g.owner), g.ref,
-              nameOf(base->GetFormID()), g_place ? "switched off" : "left alone (object_place = 0)");
+        if (!ref || !ref->Get3D()) {
+            // Its place isn't loaded here (we are elsewhere, or on a loading screen): done
+            // when it loads. Before, this was dropped, and the item was still there for us
+            // once we got there.
+            if (g_goneLater.size() < 4000 && !g_goneLater.count(g.ref)) {
+                g_goneLater[g.ref] = g.owner;
+                if (g_worldDropLogs < 120) {
+                    ++g_worldDropLogs;
+                    LOG_I(Sync, "objects: player {} took {:08X} from the world; not loaded here, switched off when it loads",
+                          static_cast<int>(g.owner), g.ref);
+                }
+            }
+            return;
+        }
+        switchOffTaken(ref, g.owner, false);
         return;
     }
     const auto k = key(g.owner, g.ref);
@@ -1448,6 +1489,7 @@ void clear() {
     g_pendingRest.clear();
     g_tookFromWorld.clear();
     g_switchedOff.clear();
+    g_goneLater.clear();
     g_worldDropLogs = 0;
     for (auto& [id, b] : g_bodies)
         if (b.glided && b.ref && !b.ref->IsDeleted()) scriptStopTranslation(b.ref.get());
@@ -1582,14 +1624,14 @@ RE::NiPointer<RE::TESObjectREFR> nearestOf(std::uint32_t baseForm, const RE::NiP
     return best;
 }
 
-void playerJoined() {
+void playerJoined(const char* why) {
     int n = 0;
     for (auto& [id, t] : g_objects) {
         t.baseline = false;
         if (id >= 0xFF000000u && t.copyOf == kNoPlayer && t.reported) t.retell = true;
         ++n;
     }
-    LOG_I(Sync, "objects: a player joined; the {} loose objects around us are told again", n);
+    LOG_I(Sync, "objects: {}; the {} loose objects around us are told again", why, n);
 }
 
 std::vector<std::string> debugLines() {

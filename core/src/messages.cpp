@@ -271,6 +271,7 @@ struct Encoder {
         w.writeU8(m.revived ? 1 : 0);
     }
     void operator()(const RespawnRequest&) { w.writeU8(static_cast<std::uint8_t>(MsgType::RespawnRequest)); }
+    void operator()(const CatchUp&) { w.writeU8(static_cast<std::uint8_t>(MsgType::CatchUp)); }
     void operator()(const PartyRespawn& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::PartyRespawn));
         w.writeU8(m.player);
@@ -645,6 +646,10 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
         }
         case MsgType::RespawnRequest: {
             out = RespawnRequest{};
+            break;
+        }
+        case MsgType::CatchUp: {
+            out = CatchUp{};
             break;
         }
         case MsgType::PartyRespawn: {

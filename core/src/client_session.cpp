@@ -268,6 +268,11 @@ void ClientSession::useStimpak(PlayerId target) {
 void ClientSession::setArea(std::uint32_t area) {
     if (state_ == State::InSession) send(PlayerArea{id_, area});
 }
+bool ClientSession::catchUp() {
+    if (state_ != State::InSession) return false;
+    send(CatchUp{});
+    return true;
+}
 void ClientSession::giveUp() {
     if (state_ == State::InSession) send(RespawnRequest{});
 }
