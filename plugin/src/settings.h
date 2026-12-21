@@ -153,6 +153,9 @@ struct Settings {
     std::vector<std::string> companionFactions = {"CurrentCompanionFaction", "HasBeenCompanionFaction"};  // editor IDs
     std::vector<std::uint32_t> companionRefs = {0x0001D162};  // always the host's companions (Dogmeat)
     bool                     npcGaitFix = true;      // npc_gait_fix: a host move event our copy refuses is retried after MoveStart
+    int                      npcDeadResend = 15;     // npc_dead_resend: host tells guests again every N s that a body near them is dead (0 = off)
+    bool                     npcNativeKill = true;   // npc_native_kill: guest uses the game's own kill when script kills fail
+    int                      npcSuppressAfter = 2;   // npc_suppress_after: s before an actor only the guest's game has is hidden
     bool                     shotProbe = true;       // log every projectile the game launches and every impact (shots.h)
     bool                     standinShotsHarmless = true;  // a stand-in's bullets do no damage here (its player's game reports the hits)
     bool                     standinSilent = true;   // stand-ins never speak: unaggressive, helping nobody, voice lines cut off
