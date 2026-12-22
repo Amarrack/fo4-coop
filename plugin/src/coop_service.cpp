@@ -40,6 +40,7 @@
 #include "npcs.h"
 #include "objects.h"
 #include "party_life.h"
+#include "party_hits.h"
 #include "puppets.h"
 #include "steam_net.h"
 #include "world_sync.h"
@@ -1120,6 +1121,7 @@ void CoopService::Impl::run(std::stop_token stop) {
             }
             // Kill XP our own game paid: every player gets the same (xp.h).
             xp::setHost(host.has_value());
+            party_hits::setHost(host.has_value());
             for (const auto& k : xp::take()) {
                 if (host) host->sendKillXp(k.actor, k.xp);
                 else guest->sendKillXp(k.actor, k.xp);

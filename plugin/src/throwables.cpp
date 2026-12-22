@@ -435,8 +435,9 @@ void apply(const Thrown& t) {
         const auto explosion = t.explosion ? t.explosion : explosionOf(t.projectile);
         auto* form = explosion ? RE::TESForm::GetFormByID(explosion) : nullptr;
         if (form && form->Is(RE::ENUM_FORM_ID::kEXPL)) {
-            // For show here: what it takes off anyone's health in our game is given back
-            // (its thrower's game says what it really did).
+            // For show on a guest: what it takes off anyone's health in our game is given
+            // back. On the host it is given back to the party only: what it does to enemies
+            // counts (party_hits.h).
             party_hits::noteBlast(t.pos.x, t.pos.y, t.pos.z);
             // Made straight through the engine, like the copy itself. Dec 22 test: the
             // script call PlaceAtMe was sent for both of the friend's grenades and the host
@@ -450,8 +451,10 @@ void apply(const Thrown& t) {
             if (blast) ++g_blastsNative;
             ++g_blasts;
             LOG_I(Sync, "throws: player {}'s {} (throw {}) went off at ({:.0f}, {:.0f}, {:.0f}); the same explosion {} is set "
-                        "off there in our game ({}), for show: its thrower's game says what it hurt",
-                  static_cast<int>(t.player), nameOf(t.weapon), t.number, t.pos.x, t.pos.y, t.pos.z, nameOf(explosion), how);
+                        "off there in our game ({}); {}",
+                  static_cast<int>(t.player), nameOf(t.weapon), t.number, t.pos.x, t.pos.y, t.pos.z, nameOf(explosion), how,
+                  party_hits::blastCounts() ? "we host: what it does to enemies counts, the party is not hurt by it"
+                                            : "for show: the host's game says what it hurt");
         } else {
             ++g_blastsNoRecord;
             LOG_W(Sync, "throws: player {}'s {} (throw {}) went off, but its explosion {:08X} is not a record of our game; "
@@ -526,10 +529,10 @@ void clear() {
 std::vector<std::string> debugLines() {
     return {std::format("throws: our own {} thrown ({} went off, {} picked up again, {} left behind); stand-ins' game-made "
                         "grenades removed {}; others' throws: {} copies made ({} failed), {} glides, {} explosions set off "
-                        "({} made by the engine, {} with no record here), {} given back in health by the blast guard",
+                        "({} made by the engine, {} with no record here), {} given back in health by the blast guard, {} kept (we host)",
                         g_thrown.load(), g_blown.load(), g_pickedUp.load(), g_lost.load(), g_straysRemoved.load(),
                         g_copiesMade.load(), g_copiesFailed.load(), g_moves.load(), g_blasts.load(), g_blastsNative.load(), g_blastsNoRecord.load(),
-                        party_hits::blastGivenBack())};
+                        party_hits::blastGivenBack(), party_hits::blastKept())};
 }
 
 }  // namespace wp::plugin::throwables
