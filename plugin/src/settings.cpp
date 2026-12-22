@@ -105,6 +105,18 @@ void readInto(Settings& s, const std::string& path) {
             s.introSkipHud = toBool(val);
             continue;
         }
+        if (key == "intro_skip_movie") {
+            s.introSkipMovie = toBool(val);
+            continue;
+        }
+        if (key == "intro_skip_mirror_talk") {
+            s.introSkipMirrorTalk = toBool(val);
+            continue;
+        }
+        if (key == "intro_skip_starter_kit") {
+            s.introSkipStarterKit = toBool(val);
+            continue;
+        }
         // Kept out of the chain below: MSVC refuses an else-if chain nested deeper than this.
         if (companionKey(s, key, val)) continue;
         if (key == "mode") s.mode = val;
