@@ -20,9 +20,12 @@
 // the host's). INI quest_sync, quest_objectives, quest_catch_up, quest_skip.
 // Log lines start "quests:".
 //
+// What a talk hands a player (not a stage's script) is shared by rewards.h.
+//
 // Not covered yet: the design's "only players near enough get the reward" (everyone in
 // the session gets it); quest failure as a whole; a major-choice vote. A guest's own
 // quest scripts still run in its game; what they change is reported like anything else.
+#include <chrono>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -53,6 +56,11 @@ void onFrame();
 void afterLoad();
 // The session is over (game thread).
 void clear();
+
+// Game thread: the quest of our own game that last moved on by itself (not because the
+// party told it to), if that was within `within` of now; else 0. rewards.h uses it to
+// tell a quest's reward from other things that land in the inventory.
+std::uint32_t ownChange(std::chrono::milliseconds within);
 
 std::vector<std::string> debugLines();
 

@@ -1787,6 +1787,67 @@ TEST_CASE("radio: a line the host's radio starts reaches every guest, not later 
     CHECK(isReliable(RadioLine{}));
 }
 
+TEST_CASE("quest rewards: what one player was handed reaches every other player") {
+    std::vector<QuestReward> hostHeard, aHeard, bHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb;
+    hostCb.onQuestReward = [&](const QuestReward& r) { hostHeard.push_back(r); };
+    aCb.onQuestReward = [&](const QuestReward& r) { aHeard.push_back(r); };
+    bCb.onQuestReward = [&](const QuestReward& r) { bHeard.push_back(r); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    const std::uint32_t caps = 0x0000000Fu, cells = 0x000C1897u, min00 = 0x001A001Cu;
+    // Preston paid the host: both guests hear it, the host doesn't hear itself.
+    host.sendQuestReward(caps, 100, min00);
+    host.sendQuestReward(cells, 50, min00);
+    host.sendQuestReward(0, 5, min00);              // nothing: no item
+    host.sendQuestReward(caps, 0, min00);           // nothing: none of it
+    host.sendQuestReward(0xFF001234u, 1, min00);    // nothing: made while playing, unknown elsewhere
+    host.sendQuestReward(caps, kMaxRewardCount + 1, min00);  // nothing: no reward is that big
+    pump();
+    REQUIRE(aHeard.size() == 2);
+    CHECK((aHeard[0] == QuestReward{kHostPlayer, caps, 100, min00}));
+    CHECK((aHeard[1] == QuestReward{kHostPlayer, cells, 50, min00}));
+    REQUIRE(bHeard.size() == 2);
+    CHECK(hostHeard.empty());
+
+    // Guest A was paid in a talk of its own (no quest moved on): the host and guest B hear
+    // it, named as A's; A doesn't.
+    a.sendQuestReward(caps, 25, 0);
+    pump();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK(hostHeard[0].item == caps);
+    CHECK(hostHeard[0].count == 25);
+    CHECK(hostHeard[0].quest == 0);
+    CHECK(hostHeard[0].player != kHostPlayer);
+    REQUIRE(bHeard.size() == 3);
+    CHECK(bHeard[2] == hostHeard[0]);
+    CHECK(aHeard.size() == 2);
+
+    const QuestReward sample{2, cells, 50, min00};
+    const auto back = decode(encode(sample));
+    REQUIRE(back.has_value());
+    CHECK((std::get<QuestReward>(*back) == sample));
+    CHECK_FALSE(decode(encode(QuestReward{2, 0xFF000001u, 1, 0})).has_value());
+    CHECK(isReliable(QuestReward{}));
+}
+
 TEST_CASE("kill XP: what one player's game paid for a kill reaches every other player") {
     std::vector<KillXp> hostHeard, aHeard, bHeard;
     auto hub = makeLoopbackHub();

@@ -157,7 +157,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] ⬜ Teleport to party (cooldown; not in combat or Survival)
 - [ ] ⬜ Exact time and weather for everyone (one clock, one sky)
 - [ ] ⬜ Party sleep and wait: lying in a bed is the yes
-- [ ] 🧪 Quest stage and objective mirroring: a stage, objective or completion in any player's game is done in every game, and each game pays its own player the quest's XP and rewards; late joiners catch up (PR 28); no longer lost while a game is paused in the Pip-Boy or loading (quest, item and world events are never dropped from the game-thread queue)
+- [ ] 🧪 Quest stage and objective mirroring: a stage, objective or completion in any player's game is done in every game, and each game pays its own player the quest's XP and rewards; late joiners catch up (PR 28); no longer lost while a game is paused in the Pip-Boy or loading (quest, item and world events are never dropped from the game-thread queue); what a talk hands one player (Preston's caps and fusion cells in Concord) is given to every player
 - [ ] 🧪 Synced radio: same song at the same moment: host picks each radio line, guests play it and start the scene over to be in step (PR 33, protocol 24); only stations someone hears are synced, no more restarting unheard stations or cutting songs (protocol 25)
 
 ### Combat and effects

@@ -5,6 +5,7 @@
 #include "anim_spy.h"
 #include "collectibles.h"
 #include "quests.h"
+#include "rewards.h"
 #include "containers.h"
 #include "doors.h"
 #include "workshop.h"
@@ -132,6 +133,7 @@ void CoopService::configure(const Settings& s) {
     containers::configure(s);
     collectibles::configure(s);
     quests::configure(s);
+    rewards::configure(s);
     doors::configure(s);
     xp::configure(s);
     destruction::configure(s);
@@ -166,6 +168,7 @@ void CoopService::start(const Settings& s) {
     containers::configure(s);
     collectibles::configure(s);
     quests::configure(s);
+    rewards::configure(s);
     doors::configure(s);
     xp::configure(s);
     destruction::configure(s);
@@ -733,6 +736,13 @@ void CoopService::Impl::run(std::stop_token stop) {
         }
         main_thread::postKeep([q, who] { quests::apply(q, who); });
     };
+    // Another player was handed a reward in a talk or by a quest: our player gets the same
+    // unless our own game handed it over too (see rewards.h).
+    cb.onQuestReward = [&names](const QuestReward& r) {
+        const auto it = names.find(r.player);
+        std::string who = it != names.end() ? it->second : std::format("Player {}", static_cast<int>(r.player));
+        main_thread::postKeep([r, who] { rewards::heard(r, who); });
+    };
     // Host: a guest walked into a trigger box (an ambush ...); our game runs it. Guest:
     // the host's game ran one; ours runs it too (triggers.h).
     const bool hosting = settings.mode == "host";
@@ -1096,6 +1106,11 @@ void CoopService::Impl::run(std::stop_token stop) {
                 if (host) host->sendQuest(c.quest, c.what, c.value);
                 else guest->sendQuest(c.quest, c.what, c.value);
             }
+            // What a talk or a quest handed our own player: every player gets the same (rewards.h).
+            for (const auto& r : rewards::take()) {
+                if (host) host->sendQuestReward(r.item, r.count, r.quest);
+                else guest->sendQuestReward(r.item, r.count, r.quest);
+            }
             // Kill XP our own game paid: every player gets the same (xp.h).
             xp::setHost(host.has_value());
             for (const auto& k : xp::take()) {
@@ -1429,6 +1444,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         containers::clear();
         collectibles::clear();
         quests::clear();
+        rewards::clear();
         doors::clear();
         xp::clear();
         triggers::clear();

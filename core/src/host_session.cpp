@@ -209,6 +209,14 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
                                          static_cast<int>(peer.id), kill->xp, kill->actor));
         if (cb_.onKillXp) cb_.onKillXp(*kill);
         broadcast(*kill, peer.id);
+    } else if (auto* reward = std::get_if<QuestReward>(&*msg)) {
+        if (!validQuestReward(*reward)) return;
+        reward->player = peer.id;         // a player speaks for itself only
+        log(LogLevel::Info, std::format("host: player {} was handed {} of {:08X} as a reward (quest {:08X}); every "
+                                        "player gets it",
+                                        static_cast<int>(peer.id), reward->count, reward->item, reward->quest));
+        if (cb_.onQuestReward) cb_.onQuestReward(*reward);
+        broadcast(*reward, peer.id);
     } else if (auto* quest = std::get_if<QuestProgress>(&*msg)) {
         if (!quest->quest || !validQuestChange(quest->what)) return;
         quest->player = peer.id;          // a player speaks for itself only
@@ -824,6 +832,11 @@ void HostSession::sendRadio(const RadioLine& line) {
 
 void HostSession::sendKillXp(std::uint32_t actor, std::uint16_t xp) {
     if (actor && xp && xp <= kMaxKillXp) broadcast(KillXp{kHostPlayer, actor, xp});
+}
+
+void HostSession::sendQuestReward(std::uint32_t item, std::uint32_t count, std::uint32_t quest) {
+    const QuestReward r{kHostPlayer, item, count, quest};
+    if (validQuestReward(r)) broadcast(r);
 }
 
 void HostSession::sendNpcGear(const NpcGear& gear) {

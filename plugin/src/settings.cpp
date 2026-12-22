@@ -223,6 +223,7 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "force_difficulty") s.forceDifficulty = toBool(val);
         else if (key == "quest_sync") s.questSync = toBool(val);
         else if (key == "quest_objectives") s.questObjectives = toBool(val);
+        else if (key == "quest_rewards") s.questRewards = toBool(val);
         else if (key == "quest_catch_up") s.questCatchUp = toBool(val);
         else if (key == "quest_skip") s.questSkip = splitList(val);
         else if (key == "restore_difficulty") s.restoreDifficulty = toBool(val);
