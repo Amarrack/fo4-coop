@@ -132,6 +132,7 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "gait_jog_events") s.gaitJogEvents = splitList(val);
         else if (key == "standin_guard") s.standinGuard = toBool(val);
         else if (key == "fix_slow_run") s.fixSlowRun = toBool(val);
+        else if (key == "fix_stuck_sneak") s.fixStuckSneak = toBool(val);
         else if (key == "pitch_when") s.pitchWhen = val;
         else if (key == "fix_blur") s.fixBlur = toBool(val);
         else if (key == "gait_values") {
