@@ -432,6 +432,7 @@ void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
         ownDifficulty = static_cast<std::uint8_t>(player->GetDifficultyLevel());
         if (const auto area = areaOf(player)) ownArea = area;
         if (settings.animSync && settings.animEvents) anim_events::ensureHooked(player);
+        anim_events::watchSneak(player, party_life::isDown(), settings.fixStuckSneak);
         const auto p = player->GetPosition();
 
         ActorState s;

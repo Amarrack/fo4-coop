@@ -48,6 +48,9 @@ struct Settings {
     // Our own character runs at a slow jog with the weapon away (a character whose intro
     // was skipped keeps the pre-war casual walk): reset its animation set once.
     bool                     fixSlowRun = true;
+    // Our own character got up from being down with its animation still crouched, so the
+    // crouch key does nothing: the crouch is ended for it (anim_events.h).
+    bool                     fixStuckSneak = true;
     // Stuck blur / depth of field from the skipped intro is cleaned up (screen_fx.h).
     bool                     fixBlur = true;
     // In a session the world keeps running while these menus are open (menu_pause.h).
