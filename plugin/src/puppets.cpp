@@ -2572,6 +2572,12 @@ bool placeObject(std::uint32_t baseForm, std::function<void(std::uint32_t)> done
     return callOn(player, "PlaceAtMe", cb, form, 1, false, false, true);
 }
 
+bool scriptPlaceAtMe(RE::TESObjectREFR* at, std::uint32_t baseForm) {
+    auto* form = RE::TESForm::GetFormByID(baseForm);
+    if (!at || !form) return false;
+    return fire(at, "PlaceAtMe", form, 1, false, false, true);
+}
+
 bool scriptTranslateTo(RE::TESObjectREFR* ref, float x, float y, float z, float ax, float ay, float az, float speed) {
     return ref && fire(ref, "TranslateTo", x, y, z, ax, ay, az, speed, 0.0f);
 }

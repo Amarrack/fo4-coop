@@ -87,7 +87,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] 🔨 Guest world suppression: guest-only spawns are hidden and ambush triggers run on the host (PR 6); guest AI and quest scripts still run (what a guest's quest scripts change is shared with the party, PR 28)
 - [ ] 🔨 Host-rolled loot: containers show the host's contents; leveled and legendary spawns are not rolled by the host yet
 - [ ] 🔨 Weapon fire seen by everyone: a shot probe logs projectiles; shots are not sent yet
-- [ ] 🔨 Grenades and explosions: burning and exploding barrels and cars (PR 9); thrown grenades, molotovs and missiles not yet
+- [ ] 🔨 Grenades and explosions: burning and exploding barrels and cars (PR 9); thrown grenades, molotovs and laid mines fly and blow up the same for everyone (thrower's game flies them, untested); missiles not yet
 - [ ] ⬜ NPC combat state: stagger, knockdown, crippled limbs, fleeing
 - [ ] ⬜ Desync detector with auto-correct
 - [ ] 🔨 Missing forms: unknown records are logged; skipping them cleanly everywhere is not checked

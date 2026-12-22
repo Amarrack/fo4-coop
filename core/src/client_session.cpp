@@ -174,6 +174,8 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (quest->player != id_ && quest->quest && cb_.onQuest) cb_.onQuest(*quest);
     } else if (auto* door = std::get_if<OpenState>(&*msg)) {
         if (door->player != id_ && cb_.onOpenState) cb_.onOpenState(*door);
+    } else if (auto* thrown = std::get_if<Thrown>(&*msg)) {
+        if (thrown->player != id_ && cb_.onThrown) cb_.onThrown(*thrown);
     } else if (auto* built = std::get_if<WorkshopChange>(&*msg)) {
         if (built->player != id_ && cb_.onWorkshop) cb_.onWorkshop(*built);
     } else if (auto* broke = std::get_if<Destruction>(&*msg)) {
@@ -337,6 +339,11 @@ void ClientSession::sendKillXp(std::uint32_t actor, std::uint16_t xp) {
 
 void ClientSession::sendQuest(std::uint32_t quest, QuestChange what, std::uint16_t value) {
     if (state_ == State::InSession && quest && validQuestChange(what)) send(QuestProgress{id_, quest, what, value, false});
+}
+void ClientSession::sendThrown(Thrown thrown) {
+    if (state_ != State::InSession || !thrown.number || !validThrowPhase(thrown.phase)) return;
+    thrown.player = id_;
+    send(thrown);
 }
 void ClientSession::sendWorkshop(WorkshopChange change) {
     if (state_ != State::InSession || change.what == BuildChange::AllTold || !change.ref) return;

@@ -30,5 +30,8 @@ void onFrame();
 void setStandIns(const std::vector<RE::Actor*>& actors);
 // Did our own character launch a projectile within this time? Any thread.
 bool ownShotWithin(std::chrono::milliseconds span);
+// Our own character's attack does something right now although no projectile starts (its
+// grenade going off seconds after the throw): counts like a shot for ownShotWithin. Any thread.
+void noteOwnAttack();
 
 }  // namespace wp::plugin::shots

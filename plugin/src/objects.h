@@ -29,7 +29,7 @@
 //    steered after the carrier's every frame through its physics, so it doesn't stutter.
 //
 // Not covered here: bodies that only fall (npcs.h moves a guest's body to where the host's
-// came to lie), thrown grenades and mines (those are projectiles of the attack), and what the host took
+// came to lie), thrown grenades and mines (throwables.h), and what the host took
 // from the world before the session (the guest still has it until the host's save is
 // handed over on joining).
 //

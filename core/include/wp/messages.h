@@ -11,7 +11,8 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 29;  // 29: WorkshopChange (settlement building: placed, moved, scrapped, stored)
+inline constexpr std::uint16_t kProtocolVersion = 30;  // 30: Thrown (grenades and mines fly, lie and blow up the same for everyone)
+                                                       // 29: WorkshopChange (settlement building: placed, moved, scrapped, stored)
                                                        // 28: KillXp (kill XP paid to every player); Collected.ref (the world's copy
                                                        //     of a picked-up collectible goes for everyone); CatchUp (after a loading
                                                        //     screen, what changed meanwhile is told again)
@@ -72,6 +73,7 @@ enum class MsgType : std::uint8_t {
     CatchUp = 64,        // fixed number, for the same reason
     NpcGear = 70,        // fixed number, kept apart from other branches' new types
     WorkshopChange = 72, // fixed number, for the same reason
+    Thrown = 73,         // fixed number, for the same reason
 };
 
 enum class RejectReason : std::uint8_t {
@@ -620,13 +622,39 @@ struct WorkshopChange {
 };
 inline bool validBuildChange(BuildChange c) { return c >= BuildChange::Placed && c <= BuildChange::AllTold; }
 
+// A grenade or mine a player threw or laid (throwables.h in the plugin). The thrower's game
+// is the only one that flies it: it says where it is many times a second while it moves
+// (Flying, may be lost), where it came to lie (Resting, repeated now and then for a mine),
+// and how it ended: Exploded at `pos`, or Gone (picked up again, taken apart). Every other
+// game shows a copy at those places and sets off the same explosion at the same spot; what
+// that explosion does to enemies is the thrower's game's word, like a bullet's.
+enum class ThrowPhase : std::uint8_t {
+    Flying = 1,
+    Resting,
+    Exploded,
+    Gone,
+};
+struct Thrown {
+    PlayerId      player = kNoPlayer;  // the thrower (the host fills it in for guests)
+    std::uint16_t number = 0;          // the thrower's own count, from 1
+    ThrowPhase    phase = ThrowPhase::Flying;
+    std::uint32_t weapon = 0;          // the grenade or mine as an item (what the copy looks like)
+    std::uint32_t projectile = 0;      // the record of what flies
+    std::uint32_t explosion = 0;       // the record of its explosion, 0 = none
+    Vec3          pos;
+    Vec3          angle;               // the game's own (radians around x, y, z)
+    Vec3          vel;                 // units per second, for the receiver's glide
+    bool          operator==(const Thrown&) const = default;
+};
+inline bool validThrowPhase(ThrowPhase p) { return p >= ThrowPhase::Flying && p <= ThrowPhase::Gone; }
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat, ActorSnapshot,
                              OwnershipChange, InteractRequest, InteractResult, HitEvent, Chat, Appearance,
                              Equipment, Ping, Pong, AnimEvent, NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves,
                              ObjectRest, ObjectGone, Shots, WorldState, PlayerLife, StimpakRequest,
                              StimpakUsed, RespawnRequest, PartyRespawn, PlayerArea, ContainerChange,
                              ContainerContents, Collected, OpenState, TriggerEnter, Destruction, QuestProgress,
-                             RadioLine, KillXp, CatchUp, NpcGear, WorkshopChange>;
+                             RadioLine, KillXp, CatchUp, NpcGear, WorkshopChange, Thrown>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

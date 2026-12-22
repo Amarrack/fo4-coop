@@ -15,6 +15,7 @@
 
 #include "anim_drive.h"
 #include "party_hits.h"
+#include "throwables.h"
 #include "crash_log.h"
 #include "rtti_peek.h"
 
@@ -26,6 +27,7 @@ constexpr std::size_t kInitialize = 0xE2;       // InitializeImpl()
 constexpr std::size_t kAddImpact = 0xE4;        // AddImpact(const ImpactCreation&)
 constexpr std::size_t kInitialVelocity = 0xE7;  // AddInitialVelocity()
 constexpr std::size_t kFormIdOffset = 0x14;     // TESForm::formID
+constexpr std::uint8_t kGrenadeTable = 3;       // GrenadeProjectile in g_tables: thrown grenades and laid mines
 
 using generic_t = std::uint64_t (*)(void*, void*, void*, void*);
 
@@ -52,7 +54,8 @@ struct Seen {
     Stage         stage = Stage::Start;
     std::uint8_t  table = 0;
     bool          readable = false, impactReadable = false;
-    std::uint32_t ref = 0, base = 0, shooter = 0, weapon = 0, ammo = 0;
+    std::uint32_t ref = 0, base = 0, shooter = 0, weapon = 0, ammo = 0, explosion = 0;
+    bool          defused = false;    // a stand-in's grenade whose explosion we took away
     std::uint32_t shooterHandle = 0;  // as the projectile stores it; looked up on the game thread
     float         pos[3] = {}, angle[3] = {}, vel[3] = {}, dir[3] = {};
     float         damage = 0, range = 0, power = 0, age = 0, moved = 0, speedMult = 0;
@@ -78,6 +81,7 @@ std::atomic<bool>                         g_partyPass{false}; // friendly_fire 0
 std::atomic<std::uint64_t>                g_passedCount{0};
 std::atomic<std::int64_t>                 g_ownShotMs{0};     // steady clock, ms; 0 = never
 std::atomic<std::uint64_t>                g_disarmed{0};
+std::atomic<std::uint64_t>                g_defused{0};      // stand-ins' grenades whose explosion was taken off
 
 std::int64_t nowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -128,6 +132,7 @@ void read(void* self, Seen& s) {
     s.weapon = formIdAt(field<void*>(bytes, offsetof(P, weaponSource)));  // its first member is the weapon record
     s.ammo = formIdAt(field<void*>(bytes, offsetof(P, ammoSource)));
     s.shooterHandle = field<std::uint32_t>(bytes, offsetof(P, shooter));
+    s.explosion = formIdAt(field<void*>(bytes, offsetof(P, explosion)));
 }
 
 // Who fired decides two things, right in the hook. Our own character's shot marks "we
@@ -137,15 +142,33 @@ void read(void* self, Seen& s) {
 // copy of the bullet here must not hurt anyone a second time.
 void judge(void* self, Seen& s) {
     if (!s.readable || !s.shooterHandle) return;
+    // Grenades and mines (throwables.h): the thrower's game is the only one that flies one.
+    const bool thrown = s.table == kGrenadeTable;
     if (s.shooterHandle == g_ownHandle.load(std::memory_order_relaxed)) {
         g_ownShotMs.store(nowMs(), std::memory_order_relaxed);
-    } else if (g_harmless.load(std::memory_order_relaxed) && isStandInHandle(s.shooterHandle) && s.damage != 0.f) {
-        const float none = 0.f;
-        std::memcpy(static_cast<unsigned char*>(self) + offsetof(RE::Projectile, damage), &none, sizeof(none));
-        s.damageWas = s.damage;
-        s.damage = 0.f;
-        s.disarmed = true;
-        g_disarmed.fetch_add(1, std::memory_order_relaxed);
+        if (thrown && s.stage == Stage::Start) throwables::ownLaunched(s.ref, s.base, s.weapon, s.explosion);
+    } else if (isStandInHandle(s.shooterHandle)) {
+        if (g_harmless.load(std::memory_order_relaxed) && s.damage != 0.f) {
+            const float none = 0.f;
+            std::memcpy(static_cast<unsigned char*>(self) + offsetof(RE::Projectile, damage), &none, sizeof(none));
+            s.damageWas = s.damage;
+            s.damage = 0.f;
+            s.disarmed = true;
+            g_disarmed.fetch_add(1, std::memory_order_relaxed);
+        }
+        // The grenade our game launched for a stand-in flies from the stand-in's aim, not
+        // its player's (Dec 21 test: it came down 28 m from the real one and went off
+        // there). It loses its explosion here and is taken out of the game on the next
+        // frame; its player's own throw is shown instead.
+        if (thrown && throwables::defuse()) {
+            if (s.explosion) {
+                void* none = nullptr;
+                std::memcpy(static_cast<unsigned char*>(self) + offsetof(RE::Projectile, explosion), &none, sizeof(none));
+                s.defused = true;
+                g_defused.fetch_add(1, std::memory_order_relaxed);
+            }
+            if (s.stage == Stage::Start) throwables::standInLaunched(s.ref);
+        }
     }
 }
 
@@ -358,6 +381,8 @@ void setStandIns(const std::vector<RE::Actor*>& actors) {
     for (; i < g_standInHandles.size(); ++i) g_standInHandles[i].store(0, std::memory_order_relaxed);
 }
 
+void noteOwnAttack() { g_ownShotMs.store(nowMs(), std::memory_order_relaxed); }
+
 bool ownShotWithin(std::chrono::milliseconds span) {
     const auto at = g_ownShotMs.load(std::memory_order_relaxed);
     return at != 0 && nowMs() - at < span.count();
@@ -405,12 +430,14 @@ void onFrame() {
         if (s.stage != Stage::Impact) {
             LOG_I(Sync, "shots: {} {} {:08X} (projectile {}) by {}: at ({:.0f}, {:.0f}, {:.0f}), angles ({:.3f}, {:.3f}, {:.3f}), "
                         "velocity ({:.0f}, {:.0f}, {:.0f}) = {:.0f} a second, direction ({:.3f}, {:.3f}, {:.3f}), weapon {}, "
-                        "ammo {}, damage {:.1f}{}, range {:.0f}, power {:.2f}, speed mult {:.2f}, flags {:X}",
+                        "ammo {}, damage {:.1f}{}, range {:.0f}, power {:.2f}, speed mult {:.2f}, flags {:X}{}",
                   cls, s.stage == Stage::Start ? "START" : "FIRST VELOCITY", s.ref, nameOf(s.base), who(s.shooter, s.shooterHandle), s.pos[0],
                   s.pos[1], s.pos[2], s.angle[0], s.angle[1], s.angle[2], s.vel[0], s.vel[1], s.vel[2], speed, s.dir[0],
                   s.dir[1], s.dir[2], nameOf(s.weapon), nameOf(s.ammo), s.damage,
                   s.disarmed ? std::format(" (was {:.1f}; a stand-in's shot is for show)", s.damageWas) : std::string(), s.range,
-                  s.power, s.speedMult, s.flags);
+                  s.power, s.speedMult, s.flags,
+                  s.defused ? std::format("; its explosion {:08X} was taken off (its player's own throw is the one shown)", s.explosion)
+                            : s.explosion ? std::format(", explosion {:08X}", s.explosion) : std::string());
         } else if (!s.impactReadable) {
             LOG_I(Sync, "shots: {} IMPACT {:08X} by {}: the impact data was unreadable (projectile at ({:.0f}, {:.0f}, {:.0f}))",
                   cls, s.ref, who(s.shooter, s.shooterHandle), s.pos[0], s.pos[1], s.pos[2]);
@@ -430,9 +457,9 @@ void onFrame() {
     if (now - g_summaryAt > std::chrono::seconds(10)) {
         g_summaryAt = now;
         LOG_D(Sync, "shots: so far {} projectiles started ({} by our own character, {} by other players' stand-ins, {} by "
-                    "others), {} first velocities, {} impacts; {} times a stand-in's shot had its damage taken away; {} party bullets "
+                    "others), {} first velocities, {} impacts; {} times a stand-in's shot had its damage taken away, {} times its grenade its explosion; {} party bullets "
                     "kept off a party member; {} not logged because too many came at once",
-              g_starts, g_ownShots, g_standInShots, g_otherShots, g_velocities, g_impacts, g_disarmed.load(),
+              g_starts, g_ownShots, g_standInShots, g_otherShots, g_velocities, g_impacts, g_disarmed.load(), g_defused.load(),
               g_passedCount.load(), g_dropped.load());
     }
 }

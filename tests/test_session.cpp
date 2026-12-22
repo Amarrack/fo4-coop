@@ -2043,3 +2043,85 @@ TEST_CASE("workshop: what one player builds, moves or scraps in a settlement is 
     CHECK((std::get<WorkshopChange>(*back) == sample));
     CHECK(isReliable(WorkshopChange{}));
 }
+
+TEST_CASE("thrown: a grenade one player throws flies, lies and blows up for everyone else") {
+    std::vector<Thrown> hostHeard, aHeard, bHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb;
+    hostCb.onThrown = [&](const Thrown& t) { hostHeard.push_back(t); };
+    aCb.onThrown = [&](const Thrown& t) { aHeard.push_back(t); };
+    bCb.onThrown = [&](const Thrown& t) { bHeard.push_back(t); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    Thrown t;
+    t.player = 9;                            // a guest can't speak for someone else
+    t.number = 1;
+    t.phase = ThrowPhase::Flying;
+    t.weapon = 0x000EEBEDu;
+    t.projectile = 0x000E574Eu;
+    t.explosion = 0x000E5750u;
+    t.pos = {-70326.f, 80354.f, 7484.f};
+    t.angle = {-0.434f, 0.f, 0.889f};
+    t.vel = {900.f, 700.f, 150.f};
+    a.sendThrown(t);
+    pump();
+    Thrown want = t;
+    want.player = a.playerId();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK((hostHeard[0] == want));
+    REQUIRE(bHeard.size() == 1);
+    CHECK((bHeard[0] == want));
+    CHECK(aHeard.empty());                   // not back to the thrower
+
+    t.phase = ThrowPhase::Exploded;
+    t.pos = {-68495.f, 81840.f, 7391.f};
+    a.sendThrown(t);
+    t.number = 0;                            // no number: not sent
+    a.sendThrown(t);
+    pump();
+    REQUIRE(hostHeard.size() == 2);
+    CHECK(hostHeard[1].phase == ThrowPhase::Exploded);
+    CHECK(bHeard.size() == 2);
+
+    Thrown mine;
+    mine.number = 4;
+    mine.phase = ThrowPhase::Resting;
+    mine.weapon = 0x000E56C2u;
+    host.sendThrown(mine);                   // the host lays a mine
+    pump();
+    REQUIRE(aHeard.size() == 1);
+    CHECK(aHeard[0].player == kHostPlayer);
+    CHECK(aHeard[0].phase == ThrowPhase::Resting);
+    CHECK(bHeard.size() == 3);
+    CHECK(hostHeard.size() == 2);
+
+    const auto back = decode(encode(want));
+    REQUIRE(back.has_value());
+    CHECK((std::get<Thrown>(*back) == want));
+    // Where it is in flight may be lost (the next one comes at once); the rest must arrive.
+    CHECK(!isReliable(want));
+    for (const auto phase : {ThrowPhase::Resting, ThrowPhase::Exploded, ThrowPhase::Gone}) {
+        Thrown end = want;
+        end.phase = phase;
+        CHECK(isReliable(end));
+    }
+    auto bytes = encode(want);
+    bytes[4] = 9;                            // no such phase
+    CHECK(!decode(bytes).has_value());
+}
