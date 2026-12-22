@@ -50,5 +50,21 @@ bool isPartyId(std::uint32_t formId);
 void noteBlast(float x, float y, float z);
 // How many such losses were given back so far. Any thread.
 std::uint64_t blastGivenBack();
+// While one of these lives on a thread, health the mod itself takes off an actor on that
+// thread is real and is never given back as part of such an explosion: a hit another
+// player's game reported (the thrower's grenade above all), the host's health for a copy,
+// a death carried over. Dec 22 test: the thrower's own hit reached the host in the same
+// moment as the explosion, had no attacker either, and was given back ("health 20 -> 20"),
+// so the enemy the grenade killed for its thrower lived on for the host.
+// Game thread. This actor is being killed because another game says it died: for the next
+// three seconds nothing it loses is given back, whichever thread the kill lands on (a
+// script's Kill runs later, on the script engine's thread).
+void noteDying(std::uint32_t formId);
+struct RealDamage {
+    RealDamage();
+    ~RealDamage();
+    RealDamage(const RealDamage&) = delete;
+    RealDamage& operator=(const RealDamage&) = delete;
+};
 
 }  // namespace wp::plugin::party_hits

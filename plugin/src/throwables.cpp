@@ -71,7 +71,7 @@ std::vector<Leaving> g_leaving;  // copies whose explosion was just set off: rem
 
 // ---- numbers for the log ----
 std::atomic<std::uint64_t> g_thrown{0}, g_blown{0}, g_pickedUp{0}, g_lost{0}, g_straysRemoved{0}, g_copiesMade{0},
-    g_copiesFailed{0}, g_blasts{0}, g_blastsNoRecord{0}, g_moves{0}, g_ignoredElsewhere{0};
+    g_copiesFailed{0}, g_blasts{0}, g_blastsNative{0}, g_blastsNoRecord{0}, g_moves{0}, g_ignoredElsewhere{0};
 int               g_logs = 0;
 clock::time_point g_summaryAt{};
 
@@ -438,12 +438,20 @@ void apply(const Thrown& t) {
             // For show here: what it takes off anyone's health in our game is given back
             // (its thrower's game says what it really did).
             party_hits::noteBlast(t.pos.x, t.pos.y, t.pos.z);
-            const bool sent = scriptPlaceAtMe(ref, explosion);
+            // Made straight through the engine, like the copy itself. Dec 22 test: the
+            // script call PlaceAtMe was sent for both of the friend's grenades and the host
+            // saw and heard nothing, and nothing near lost any health to it: the script
+            // engine refuses that call for every record that isn't an actor (puppets.cpp,
+            // placeObjectAt). The script call is only tried if the engine makes nothing.
+            const auto blast = placeObjectAt(explosion, RE::NiPoint3(t.pos.x, t.pos.y, t.pos.z), RE::NiPoint3());
+            const bool sent = blast || scriptPlaceAtMe(ref, explosion);
+            const auto how = blast ? std::format("made by the engine as {:08X}", blast)
+                                   : std::string(sent ? "the engine made NOTHING; script call sent" : "NOTHING made, call REFUSED");
+            if (blast) ++g_blastsNative;
             ++g_blasts;
             LOG_I(Sync, "throws: player {}'s {} (throw {}) went off at ({:.0f}, {:.0f}, {:.0f}); the same explosion {} is set "
                         "off there in our game ({}), for show: its thrower's game says what it hurt",
-                  static_cast<int>(t.player), nameOf(t.weapon), t.number, t.pos.x, t.pos.y, t.pos.z, nameOf(explosion),
-                  sent ? "call sent" : "call REFUSED");
+                  static_cast<int>(t.player), nameOf(t.weapon), t.number, t.pos.x, t.pos.y, t.pos.z, nameOf(explosion), how);
         } else {
             ++g_blastsNoRecord;
             LOG_W(Sync, "throws: player {}'s {} (throw {}) went off, but its explosion {:08X} is not a record of our game; "
@@ -518,9 +526,9 @@ void clear() {
 std::vector<std::string> debugLines() {
     return {std::format("throws: our own {} thrown ({} went off, {} picked up again, {} left behind); stand-ins' game-made "
                         "grenades removed {}; others' throws: {} copies made ({} failed), {} glides, {} explosions set off "
-                        "({} with no record here), {} given back in health by the blast guard",
+                        "({} made by the engine, {} with no record here), {} given back in health by the blast guard",
                         g_thrown.load(), g_blown.load(), g_pickedUp.load(), g_lost.load(), g_straysRemoved.load(),
-                        g_copiesMade.load(), g_copiesFailed.load(), g_moves.load(), g_blasts.load(), g_blastsNoRecord.load(),
+                        g_copiesMade.load(), g_copiesFailed.load(), g_moves.load(), g_blasts.load(), g_blastsNative.load(), g_blastsNoRecord.load(),
                         party_hits::blastGivenBack())};
 }
 
