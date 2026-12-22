@@ -470,6 +470,17 @@ TEST_CASE("the host's NPCs: announced to guests, also to late joiners, and taken
     REQUIRE(seen);
     CHECK(seen->pos.x == doctest::Approx(100));
     CHECK((seen->flags & ActorFlags::kDead) != 0);
+    // The newest word about it, as sent (acted on at once: a death).
+    s.tick = w.now + 1;
+    s.flags = ActorFlags::kDead | ActorFlags::kPartyKill;
+    s.health = 0.25f;
+    w.host.publish(s);
+    w.pump(1);
+    const auto newest = a.newestRemote(codsworth);
+    REQUIRE(newest);
+    CHECK((newest->flags & ActorFlags::kPartyKill) != 0);
+    CHECK(newest->health == doctest::Approx(0.25f).epsilon(0.02));  // health travels as one byte
+    CHECK_FALSE(a.newestRemote(static_cast<NetId>(60000)));
     CHECK(w.host.sendAnimEvent(codsworth, "moveStart"));
     w.pump();
     CHECK(aEvents == std::vector<std::string>{"moveStart"});

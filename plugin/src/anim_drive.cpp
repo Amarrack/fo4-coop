@@ -65,6 +65,7 @@ struct Slot {
     std::atomic<bool>          wantSprint{false};
     std::atomic<int>           wantSneak{-1};    // -1 unknown, 0 standing, 1 sneaking
     std::atomic<bool>          mirror{false};    // a guest's copy of a host NPC: its own game's events are refused
+    std::atomic<int>           deathRefused{0};  // a mirror's own 'Ragdoll' (1) / 'RagdollInstant' (2) refused while it still counted as alive
     std::atomic<bool>          combatSeen{false};  // a stand-in's own AI started a fight (see takeCombat)
     std::atomic<std::uint64_t> blockedDraws{0}, blockedEvents{0};
     std::atomic<std::uint64_t> preUpdates{0};
@@ -166,7 +167,20 @@ bool overruled(Slot& slot, const char* event) {
 
 bool notifyThunk(Holder* self, const RE::BSFixedString& event) {
     Slot* slot = find(self);
-    if (slot && overruled(*slot, event.c_str())) {
+    // A guest's copy of one of the host's actors that dies in the guest's own game (the
+    // guest's own kill shot): how it falls is the game's to play. Dec 21 night test: "refused
+    // our own game's 'Ragdoll'" on the frame of the guest's kill, so the copy died without
+    // its fall. A death animation only ever comes with a death; a ragdoll can also be a
+    // knock-down of a living actor, so that one passes once the actor counts as dying, and is
+    // otherwise kept for npcs to play when it sees the death (takeRefusedDeath).
+    bool deathPass = false;
+    if (slot && slot->mirror.load(std::memory_order_relaxed) && !anim_spy::currentOrigin() && isDeathEvent(event.c_str())) {
+        const auto life = static_cast<unsigned>(static_cast<const RE::Actor*>(self)->lifeState);
+        const bool ragdoll = _strnicmp(event.c_str(), "Ragdoll", 7) == 0;
+        if (!ragdoll || life == 1u || life == 2u) deathPass = true;
+        else slot->deathRefused.store(_stricmp(event.c_str(), "RagdollInstant") == 0 ? 2 : 1, std::memory_order_relaxed);
+    }
+    if (slot && !deathPass && overruled(*slot, event.c_str())) {
         if (slot->mirror.load(std::memory_order_relaxed)) {
             if (slot->blockedEvents.fetch_add(1, std::memory_order_relaxed) < 8)
                 LOG_D(Sync, "npc {:08X}: refused our own game's '{}' (the host runs this actor); {}",
@@ -891,6 +905,17 @@ void setMirror(RE::Actor* actor, bool on) {
     if (Slot* slot = find(static_cast<const Holder*>(actor))) slot->mirror.store(on, std::memory_order_relaxed);
 }
 
+bool isDeathEvent(const char* event) {
+    return event && (_stricmp(event, "Ragdoll") == 0 || _stricmp(event, "RagdollInstant") == 0 ||
+                     _strnicmp(event, "DeathAnim", 9) == 0);
+}
+
+const char* takeRefusedDeath(RE::Actor* actor) {
+    Slot* slot = actor ? find(static_cast<const Holder*>(actor)) : nullptr;
+    const int which = slot ? slot->deathRefused.exchange(0, std::memory_order_relaxed) : 0;
+    return which == 2 ? "RagdollInstant" : which == 1 ? "Ragdoll" : nullptr;
+}
+
 void configureGuard(bool on) { g_guard = on; }
 
 bool takeCombat(RE::Actor* actor) {
@@ -919,6 +944,7 @@ void release(RE::Actor* actor) {
     std::scoped_lock lock(g_mtx);
     if (Slot* slot = find(holder)) {
         slot->mirror.store(false, std::memory_order_relaxed);
+        slot->deathRefused.store(0, std::memory_order_relaxed);
         slot->instanceCount.store(0, std::memory_order_release);
         slot->holder.store(nullptr, std::memory_order_release);
         slot->actor.store(nullptr, std::memory_order_release);

@@ -56,6 +56,9 @@ std::uint64_t     g_wordKept = 0, g_wordIgnored = 0;
 // holds the truth, as a container's does. A body the host's game created while playing
 // has another id on each PC: the host's id goes over the wire, npcs translates.
 std::unordered_map<std::uint32_t, clock::time_point> g_bodySeen;    // host: when a body was first seen dead
+// Host: an actor died a moment ago; bodies are looked at five times a second until then.
+// Guest: the host's word about a body is waiting for our copy to die; tried as often.
+clock::time_point g_bodyFastUntil{}, g_bodyScanAt{};
 std::uint64_t     g_bodiesTold = 0, g_bodiesUnknown = 0;
 std::uint64_t     g_toldCount = 0, g_truthGot = 0, g_truthSame = 0, g_truthFixed = 0, g_unread = 0, g_emptyUntold = 0;
 int               g_truthLogs = 0;
@@ -280,11 +283,11 @@ void noteTouched(clock::time_point now) {
 // tells all of them. A guest tells only those the host's own game has not spoken for after
 // a few seconds: it has run off to where the host's game has nothing loaded, and until
 // the host gets there, what the guest's game holds is all there is to go by.
-void tellContents(clock::time_point now) {
+void tellContents(clock::time_point now, bool bodiesOnly = false) {
     noteTouched(now);
     const bool host = g_host;
     int sent = 0, unread = 0;
-    for (const auto& r : objects::nearbyContainers(60.f)) {
+    for (const auto& r : bodiesOnly ? std::vector<RE::NiPointer<RE::TESObjectREFR>>{} : objects::nearbyContainers(60.f)) {
         const auto id = r->GetFormID();
         if (g_truth.count(id)) continue;  // another game's word about it is still to be done here first
         if (!host) {
@@ -330,12 +333,14 @@ void tellContents(clock::time_point now) {
     }
     g_unread += static_cast<std::uint64_t>(unread);
     if (!host) return;
-    // Bodies: told by the host only (its game runs every actor), once the body has lain
-    // dead for two seconds (what it drops as it dies is on the ground by then).
+    // Bodies: told by the host only (its game runs every actor), 0.4 s after the death, and
+    // again when what it holds changes (the gun it drops as it dies leaves it a moment
+    // later). It was 2 s, plus up to a second until the next look: in the Dec 21 night test a
+    // guest's fresh body held its own game's loot for 5 s (44 rounds where the host's had 10).
     for (const auto& r : objects::nearbyBodies(60.f)) {
         const auto id = r->GetFormID();
         const auto seen = g_bodySeen.try_emplace(id, now).first;
-        if (now - seen->second < std::chrono::seconds(2)) continue;
+        if (now - seen->second < std::chrono::milliseconds(400)) continue;
         std::vector<ContainerItem> items;
         if (!readContents(r.get(), items)) continue;
         const auto h = hashOf(items);
@@ -648,8 +653,20 @@ void applyContents(const ContainerContents& in) {
     }
     if (c.from == kHostPlayer) g_heardHost.insert(c.container);
     else if (g_heardHost.count(c.container)) return;  // the host's own game has it: another guest's word doesn't count
-    if (makeEqual(c, now)) g_truth.erase(c.container);
-    else if (g_truth.size() < 8000 || g_truth.count(c.container)) g_truth[c.container] = c;
+    if (makeEqual(c, now)) {
+        g_truth.erase(c.container);
+    } else if (g_truth.size() < 8000 || g_truth.count(c.container)) {
+        g_truth[c.container] = c;
+        auto* form = RE::TESForm::GetFormByID(c.container);
+        if (form && form->As<RE::Actor>()) g_bodyFastUntil = now + std::chrono::seconds(4);
+    }
+}
+
+void noteDeath(std::uint32_t id) {
+    if (!g_on || !g_truthOn || !g_host) return;
+    const auto now = clock::now();
+    g_bodySeen.try_emplace(id, now);
+    g_bodyFastUntil = now + std::chrono::seconds(6);
 }
 
 void playerJoined() {
@@ -705,9 +722,16 @@ void onFrame() {
     }
     if (g_truthOn && now - g_scanAt > std::chrono::seconds(1)) {
         g_scanAt = now;
+        g_bodyScanAt = now;
         tellContents(now);
+    } else if (g_truthOn && g_host && now < g_bodyFastUntil && now - g_bodyScanAt > std::chrono::milliseconds(200)) {
+        g_bodyScanAt = now;
+        tellContents(now, true);
     }
-    if (now - g_lookAt < std::chrono::seconds(2)) return;
+    // Another game's words are gone through every 2 s; five times a second while one about a
+    // body waits for our copy to die.
+    if (now - g_lookAt < (now < g_bodyFastUntil && !g_host ? std::chrono::milliseconds(200) : std::chrono::milliseconds(2000)))
+        return;
     g_lookAt = now;
     noteTouched(now);
     for (auto it = g_waiting.begin(); it != g_waiting.end();) {
@@ -762,6 +786,7 @@ void clear() {  // game thread (posted by the session when it ends)
     g_heardHost.clear();
     g_firstSeen.clear();
     g_bodySeen.clear();
+    g_bodyFastUntil = g_bodyScanAt = {};
     std::scoped_lock lock(g_mtx);
     g_out.clear();
     g_outMade.clear();

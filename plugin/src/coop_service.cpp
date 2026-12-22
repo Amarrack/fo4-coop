@@ -1247,7 +1247,13 @@ void CoopService::Impl::run(std::stop_token stop) {
                 auto s = guest->sampleRemoteNow(e.id, tick);
                 if (!s) continue;
                 s->id = e.id;
-                views.push_back({e.id, e.formId, e.baseForm, *s});
+                npcs::View view{e.id, e.formId, e.baseForm, *s};
+                if (const auto newest = guest->newestRemote(e.id)) {
+                    view.haveNewest = true;
+                    view.newestFlags = newest->flags;
+                    view.newestHealth = newest->health;
+                }
+                views.push_back(std::move(view));
             }
             const bool any = !views.empty();
             if (any || npcViewsPosted || tick % kTickRate == 0)
