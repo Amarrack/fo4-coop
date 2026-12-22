@@ -837,6 +837,10 @@ void HostSession::sendKillXp(std::uint32_t actor, std::uint16_t xp) {
     if (actor && xp && xp <= kMaxKillXp) broadcast(KillXp{kHostPlayer, actor, xp});
 }
 
+void HostSession::sendEncounter(const Encounter& encounter) {
+    if (encounter.quest) broadcast(encounter);
+}
+
 void HostSession::sendNpcGear(const NpcGear& gear) {
     if (gear.npc != kInvalidNetId) broadcast(gear);
 }

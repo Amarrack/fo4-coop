@@ -366,6 +366,19 @@ struct Encoder {
             for (std::size_t j = 0; j < k; ++j) w.writeU32(it.mods[j]);
         }
     }
+    void operator()(const Encounter& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::Encounter));
+        w.writeU32(m.quest);
+        w.writeU32(m.trigger);
+        w.writeU8(m.running ? 1 : 0);
+        const auto n = std::min(m.roles.size(), kMaxEncounterRoles);
+        w.writeU8(static_cast<std::uint8_t>(n));
+        for (std::size_t i = 0; i < n; ++i) {
+            w.writeU32(m.roles[i].alias);
+            w.writeU16(m.roles[i].index);
+            w.writeU32(m.roles[i].ref);
+        }
+    }
     void operator()(const QuestProgress& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::QuestProgress));
         w.writeU8(m.player);
@@ -821,6 +834,23 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
                 if (k > kMaxModsPerItem) return std::nullopt;
                 for (int j = 0; j < k && !r.overflowed(); ++j) it.mods.push_back(r.readU32());
                 m.items.push_back(std::move(it));
+            }
+            out = std::move(m);
+            break;
+        }
+        case MsgType::Encounter: {
+            Encounter m;
+            m.quest = r.readU32();
+            m.trigger = r.readU32();
+            m.running = r.readU8() != 0;
+            const auto n = r.readU8();
+            if (n > kMaxEncounterRoles) return std::nullopt;
+            for (int i = 0; i < n && !r.overflowed(); ++i) {
+                EncounterRole role;
+                role.alias = r.readU32();
+                role.index = r.readU16();
+                role.ref = r.readU32();
+                m.roles.push_back(role);
             }
             out = std::move(m);
             break;

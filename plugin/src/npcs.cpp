@@ -28,6 +28,7 @@
 #include "puppets.h"
 #include "shots.h"
 #include "triggers.h"
+#include "encounters.h"
 #include "wp/anim_filter.h"
 #include "wp/interpolation.h"
 #include "quests.h"
@@ -66,6 +67,7 @@ std::atomic<bool> g_bodies{true};        // npc_bodies: a guest's bodies are mov
 std::atomic<bool> g_companionTalk{false};  // guest_companion_talk: guests may talk to the host's companions
 std::atomic<bool> g_gaitFix{true};         // npc_gait_fix: a refused move event is retried after MoveStart
 std::atomic<int>  g_deadResend{15};        // npc_dead_resend: seconds between bursts that tell guests a body near them is dead (0 = off)
+std::atomic<bool> g_fetch{true};           // npc_fetch: a copy our game keeps somewhere else is brought to where the host has it
 std::atomic<bool> g_raise{true};           // npc_raise: a copy dead here but alive on the host is brought back to life
 std::atomic<bool> g_nativeKill{true};      // npc_native_kill: when script kills fail, the game's own kill is called
 std::atomic<int>  g_suppressAfter{2};      // npc_suppress_after: seconds an actor only our game has may stand before it is hidden
@@ -263,6 +265,7 @@ void configure(const Settings& s) {
     g_deadResend = std::clamp(s.npcDeadResend, 0, 600);
     g_nativeKill = s.npcNativeKill;
     g_raise = s.npcRaise;
+    g_fetch = s.npcFetch;
     g_suppressAfter = std::clamp(s.npcSuppressAfter, 0, 30);
     main_thread::post([names = s.companionFactions, refs = s.companionRefs] {
         g_companionFactionNames = names;
@@ -689,6 +692,8 @@ struct Mirror {
     bool              waking = false;        // just after one of the host's trigger boxes ran here
     int               enableTries = 0;       // our own game still had it switched off (an ambush not started here)
     clock::time_point enableAt{};
+    int               fetchTries = 0;        // our own game has it somewhere else (an encounter not started here)
+    clock::time_point fetchAt{};
     int               weaponTicks = 0, weaponTries = 0;
     // Dressed as the host's (NpcGear): tries for the host's current list, last look.
     int               gearTries = 0;
@@ -718,6 +723,9 @@ clock::time_point g_guestSummaryAt{};
 // Guest: which of our references shows which of the host's actors, kept after the host
 // stops sending one (a body stays, and can be picked up and carried later: objects.h).
 std::unordered_map<std::uint32_t, std::uint32_t> g_ourIdOfHost, g_hostIdOfOurs;
+// Our own game's references that fill the same role in a random encounter as one of the
+// host's (pair()): never hidden as "only our game has it".
+std::unordered_set<std::uint32_t> g_paired;
 
 clock::time_point g_ownAttackAt{};  // when our own character was last seen attacking
 
@@ -1052,6 +1060,12 @@ void onPlaced(NetId id, std::uint32_t ref) {
               m.placeTries);
         return;
     }
+    // Meanwhile our own game's actor of the same encounter role took its place (pair()).
+    if (const auto known = g_ourIdOfHost.find(m.refForm); known != g_ourIdOfHost.end() && g_paired.count(known->second)) {
+        g_placed[ref] = 0;
+        removeCopy(ref, "our own game's actor of the same encounter role shows the host's");
+        return;
+    }
     m.placed = m.localRef = ref;
     g_placed[ref] = m.baseForm;
     saveLeftOvers();
@@ -1282,7 +1296,7 @@ void suppressLocalOnly(clock::time_point now) {
         if (m.placePending && m.baseForm) placingBases.insert(m.baseForm);
     }
     for (const auto id : anim_drive::liveActors(1500)) {
-        if (id < 0xFF000000u || used.count(id) || g_placed.count(id) || g_hidden.count(id)) continue;
+        if (id < 0xFF000000u || used.count(id) || g_placed.count(id) || g_hidden.count(id) || g_paired.count(id)) continue;
         auto* actor = loadedActor(id);
         if (!actor || actor == player || anim_drive::standInBaseOf(actor) || isDead(actor)) continue;
         const auto p = actor->GetPosition();
@@ -1500,6 +1514,42 @@ void raiseIfHostLives(RE::Actor* actor, Mirror& m, std::uint32_t hostRef, float 
           m.ownDeathReported ? ", our kill was not taken there" : "", m.raiseTries, kRaiseTries,
           sent ? "call sent" : "call REFUSED", lifeInfo(actor));
 }
+
+// The host has it out near us, and our own game keeps the same actor somewhere else: in
+// another area, or in the holding place the game keeps random-encounter characters in until
+// one of its own encounters brings them out (Gene the dog seller, test of Dec 22: with the
+// host's game alone rolling encounters, ours never does). Ours is moved to where the host
+// has it; once it is loaded there it follows the host's like every other copy.
+constexpr int   kFetchTries = 3;
+constexpr float kFetchMeters = 90.f;  // from our own character: well inside what our game has loaded
+
+void fetch(Mirror& m, const View& v, clock::time_point now) {
+    if (!g_fetch || !g_place || m.hostDead || m.localRef >= 0xFF000000u || m.fetchTries >= kFetchTries) return;
+    if (m.fetchAt == clock::time_point{}) {
+        m.fetchAt = now + std::chrono::seconds(1);  // a copy that is only still loading shows up by itself
+        return;
+    }
+    if (now < m.fetchAt) return;
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    auto* form = RE::TESForm::GetFormByID(m.localRef);
+    auto* actor = form ? form->As<RE::Actor>() : nullptr;
+    if (!player || !player->parentCell || !actor || actor->IsDeleted() || actor->IsDisabled() || isDead(actor) ||
+        anim_drive::standInBaseOf(actor) || g_hidden.count(m.localRef))
+        return;
+    const auto& to = v.state.pos;
+    const auto  us = player->GetPosition();
+    if (distance(to, us) > kFetchMeters * kUnitsPerMeter) return;
+    ++m.fetchTries;
+    m.fetchAt = now + std::chrono::seconds(3);
+    const auto was = actor->GetPosition();
+    const auto* cell = actor->parentCell;
+    const bool sent = scriptMoveNear(actor, player, to.x - us.x, to.y - us.y, to.z - us.z);
+    LOG_I(Sync, "npc {:08X} ({}): the host has it at ({:.0f}, {:.0f}, {:.0f}), {:.0f} m from us, but our own game keeps "
+                "it somewhere else (at ({:.0f}, {:.0f}, {:.0f}), cell {:08X}: an encounter the host's game started and "
+                "ours didn't); moving ours there (try {} of {}): {}",
+          v.refForm, nameOf(actor), to.x, to.y, to.z, distance(to, us) / kUnitsPerMeter, was.x, was.y, was.z,
+          cell ? cell->GetFormID() : 0u, m.fetchTries, kFetchTries, sent ? "call sent" : "call REFUSED");
+}
 }  // namespace
 
 void apply(const std::vector<View>& views) {
@@ -1571,8 +1621,11 @@ void apply(const std::vector<View>& views) {
             m.missingWhy = why;
             m.haveTarget = false;
             letGo(m);
+            fetch(m, v, now);
             continue;
         }
+        m.fetchTries = 0;
+        m.fetchAt = {};
         const auto own = actor->GetPosition();
         const float gap = distance(s.pos, own) / kUnitsPerMeter;
         if (!m.met || m.missingWhy) {
@@ -1987,6 +2040,7 @@ void clear() {
     g_deathLagSum = g_deathLagWorst = 0.;
     g_ourIdOfHost.clear();
     g_hostIdOfOurs.clear();
+    g_paired.clear();
     for (const auto& [id, base] : g_hidden) {
         auto* form = RE::TESForm::GetFormByID(id);
         if (auto* actor = form ? form->As<RE::Actor>() : nullptr) {
@@ -2021,6 +2075,45 @@ void applyGear(NetId id, const std::vector<EquippedItem>& items) {
     ++w.revision;
 }
 
+bool pair(std::uint32_t hostRef, std::uint32_t ourRef) {
+    if (!hostRef || !ourRef) return false;
+    if (const auto it = g_ourIdOfHost.find(hostRef); it != g_ourIdOfHost.end() && it->second == ourRef) {
+        g_paired.insert(ourRef);
+        return false;
+    }
+    if (g_ourIdOfHost.size() >= 20000) return false;
+    auto* form = RE::TESForm::GetFormByID(ourRef);
+    auto* actor = form ? form->As<RE::Actor>() : nullptr;
+    if (const auto old = g_ourIdOfHost.find(hostRef); old != g_ourIdOfHost.end()) g_hostIdOfOurs.erase(old->second);
+    g_ourIdOfHost[hostRef] = ourRef;
+    g_hostIdOfOurs[ourRef] = hostRef;
+    g_paired.insert(ourRef);
+    if (!actor) return true;  // a thing, not an actor: only the ids are matched
+    // Hidden as "only our game has it" before the host told who is who: shown again.
+    if (g_hidden.erase(ourRef)) {
+        scriptEnable(actor, true);
+        saveLeftOvers();
+    }
+    g_localSeen.erase(ourRef);
+    // The host's actor is shown by a copy we placed, or by nothing yet: by ours from now on.
+    for (auto& [id, m] : g_mirrors) {
+        if (m.refForm != hostRef || m.localRef == ourRef) continue;
+        const auto copy = m.placed;
+        letGo(m);
+        m.placed = 0;
+        m.placePending = false;
+        m.localRef = ourRef;
+        m.decided = true;
+        m.met = false;
+        m.haveTarget = false;
+        if (copy && copy != ourRef) removeCopy(copy, "our own game's actor of the same encounter role shows the host's now");
+    }
+    LOG_I(Sync, "npc {:08X}: the host's actor and our own {:08X} ({}) fill the same role of a random encounter; ours "
+                "shows the host's from now on (it keeps its own lines and trade)",
+          hostRef, ourRef, nameOf(actor));
+    return true;
+}
+
 std::uint32_t hostIdOf(std::uint32_t ours, bool weHost) {
     if (weHost) return ours;
     if (const auto it = g_hostIdOfOurs.find(ours); it != g_hostIdOfOurs.end()) return it->second;
@@ -2040,6 +2133,7 @@ std::vector<std::string> debugLines() {
         lines = g_debug;
     }
     for (auto& line : aggro::debugLines()) lines.push_back(std::move(line));
+    for (auto& line : encounters::debugLines()) lines.push_back(std::move(line));
     for (auto& line : xp::debugLines()) lines.push_back(std::move(line));
     for (auto& line : quests::debugLines()) lines.push_back(std::move(line));
     for (auto& line : objects::debugLines()) lines.push_back(std::move(line));

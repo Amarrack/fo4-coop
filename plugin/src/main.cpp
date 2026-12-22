@@ -11,6 +11,7 @@
 #include "workshop.h"
 #include "xp.h"
 #include "triggers.h"
+#include "encounters.h"
 #include "destruction.h"
 #include "throwables.h"
 #include "radio.h"
@@ -131,6 +132,9 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::containers::install();
             wp::plugin::triggers::configure(settings);
             wp::plugin::triggers::install();
+            wp::plugin::encounters::configure(settings);
+            wp::plugin::encounters::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::encounters::onFrame(); });
             wp::plugin::main_thread::everyFrame([] { wp::plugin::containers::onFrame(); });
             wp::plugin::collectibles::configure(settings);
             wp::plugin::collectibles::install();

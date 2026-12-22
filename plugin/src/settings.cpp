@@ -206,6 +206,11 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "sync_doors") s.syncDoors = toBool(val);
         else if (key == "sync_locks") s.syncLocks = toBool(val);
         else if (key == "trigger_sync") s.triggerSync = toBool(val);
+        else if (key == "encounter_sync") s.encounterSync = toBool(val);
+        else if (key == "encounter_scripts") s.encounterScripts = splitList(val);
+        else if (key == "npc_fetch") s.npcFetch = toBool(val);
+        else if (key == "encounter_mirror") s.encounterMirror = toBool(val);
+        else if (key == "encounter_skip_code") s.encounterSkipCode = std::stoi(val);
         else if (key == "sync_throws") s.syncThrows = toBool(val);
         else if (key == "standin_grenade_defuse") s.standinGrenadeDefuse = toBool(val);
         else if (key == "sync_destruction") s.syncDestruction = toBool(val);

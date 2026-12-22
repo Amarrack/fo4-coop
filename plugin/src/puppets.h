@@ -334,6 +334,8 @@ bool scriptActivateBy(RE::TESObjectREFR* ref, RE::TESObjectREFR* by);
 // PlaceActorAtMe); `done` runs on the game thread with the new reference's id, 0 = failed.
 bool placeActor(std::uint32_t baseForm, std::function<void(std::uint32_t)> done);
 bool scriptEnable(RE::TESObjectREFR* ref, bool on);
+// Whether a script of that name (or one extending it) is attached to the reference. Any thread.
+bool hasScript(RE::TESObjectREFR* ref, const char* className);
 bool scriptDelete(RE::TESObjectREFR* ref);
 bool scriptRestrain(RE::Actor* actor, bool on);
 // Actor.StartCombat(target, abPreferredTarget = true): the enemy turns on this target.

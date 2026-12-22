@@ -11,6 +11,7 @@
 #include "workshop.h"
 #include "xp.h"
 #include "triggers.h"
+#include "encounters.h"
 #include "destruction.h"
 #include "throwables.h"
 #include "radio.h"
@@ -746,6 +747,8 @@ void CoopService::Impl::run(std::stop_token stop) {
             else triggers::runForHost(t.trigger, t.slot, static_cast<int>(t.player));
         });
     };
+    // Guest: a random encounter the host's game runs; ours runs the same one (encounters.h).
+    cb.onEncounter = [](const Encounter& e) { main_thread::postKeep([e] { encounters::apply(e); }); };
     // Barrels, cars... another player's game saw burn or blow up (see destruction.h).
     cb.onDestruction = [](const Destruction& d) { main_thread::postKeep([d] { destruction::apply(d); }); };
     // A grenade or mine another player threw: where it is, how it ended (see throwables.h).
@@ -1128,6 +1131,11 @@ void CoopService::Impl::run(std::stop_token stop) {
             for (const auto& r : triggers::takeRan())
                 host->sendTriggerRan(r.trigger, r.slot, static_cast<PlayerId>(r.who));
         }
+        // Random encounters our game runs: every guest's game runs the same ones (encounters.h).
+        encounters::setRole(!host && inSession, host && inSession);
+        if (host) {
+            for (const auto& e : encounters::take()) host->sendEncounter(e);
+        }
         // Radio lines our game started: as the host, every guest's radio plays them too.
         radio::setRole(!host && inSession, host && inSession);
         if (host && inSession)
@@ -1443,6 +1451,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         locks::clear();
         xp::clear();
         triggers::clear();
+        encounters::clear();
         destruction::clear();
         throwables::clear();
         workshop::clear();

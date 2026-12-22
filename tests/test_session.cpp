@@ -1490,6 +1490,15 @@ TEST_CASE("containers: what one player takes or puts in reaches everyone else, a
     REQUIRE(gearWire.has_value());
     CHECK((std::get<NpcGear>(*gearWire) == gear));
     CHECK(isReliable(gear));
+    // A random encounter of the host's and who fills its roles goes to the guests whole.
+    const Encounter enc{0x001942D7u, 0x00118091u, true, {{3, 0, 0x00194335u}, {7, 2, 0xFF0017E6u}}};
+    const auto encWire = decode(encode(enc));
+    REQUIRE(encWire.has_value());
+    CHECK((std::get<Encounter>(*encWire) == enc));
+    CHECK(isReliable(enc));
+    const auto over = decode(encode(Encounter{0x001942D7u, 0, false, {}}));
+    REQUIRE(over.has_value());
+    CHECK(!std::get<Encounter>(*over).running);
     ContainerContents big{box, {}};
     for (std::uint32_t i = 0; i < kMaxContainerItems + 50; ++i) big.items.push_back({0x1000u + i, static_cast<std::int32_t>(i)});
     const auto cut = decode(encode(big));
