@@ -1079,6 +1079,27 @@ std::string posture(RE::Actor* actor) {
     return out;
 }
 
+// How many cells out from our own cell the game keeps the outdoors loaded (uGridsToLoad 5
+// = two cells each way). 0 = could not tell.
+int loadedCellReach() {
+    static int reach = -1;
+    if (reach < 0) {
+        auto* s = RE::GetINISetting("uGridsToLoad:General");
+        const int grids = s ? s->GetInt() : 5;
+        reach = grids >= 3 && grids <= 31 ? (grids - 1) / 2 : 2;
+    }
+    return reach;
+}
+
+// Outdoor cells are squares of 4096 units; how many of them two spots are apart (the
+// larger of east-west and north-south).
+int cellsApart(float ax, float ay, float bx, float by) {
+    constexpr float kCell = 4096.f;
+    const int dx = static_cast<int>(std::floor(ax / kCell)) - static_cast<int>(std::floor(bx / kCell));
+    const int dy = static_cast<int>(std::floor(ay / kCell)) - static_cast<int>(std::floor(by / kCell));
+    return (std::max)(std::abs(dx), std::abs(dy));
+}
+
 }  // namespace
 
 std::uint32_t areaOf(const RE::TESObjectREFR* ref) {
@@ -1093,6 +1114,8 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
     auto* player = RE::PlayerCharacter::GetSingleton();
     if (!player || !player->parentCell) return;
     const std::uint32_t ourArea = areaOf(player);
+    const bool outdoors = !player->parentCell->IsInterior();
+    const auto ourPos = player->GetPosition();
 
     std::unordered_set<NetId> seen;
     for (const auto& view : remotes) {
@@ -1126,6 +1149,42 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
             p.attempts = 0;
             p.cooldown = 0;
             LOG_I(Spawn, "avatar {} ('{}') is in our area again ({:08X}): placing its stand-in here", s.id, p.name, ourArea);
+        }
+        // Outdoors the game only keeps the cells around us loaded. A stand-in moved to a spot
+        // outside them ends up in no cell, or in a cell that is not loaded, where the game
+        // stops running it: its numbers follow its player but its body never moves again
+        // (Dec 22 test: one player gave up in Concord, respawned in Sanctuary, ran back and
+        // stayed invisible; five stand-ins were placed and lost on the way, the last one
+        // stuck in the unloaded cell it was put into). So a player too far away to be
+        // loaded here has no stand-in, and gets one when they are back in reach.
+        if (const int cells = outdoors ? cellsApart(s.pos.x, s.pos.y, ourPos.x, ourPos.y) : 0; cells > loadedCellReach()) {
+            p.nearTicks = 0;
+            if (!p.far) {
+                p.far = true;
+                LOG_I(Spawn, "avatar {} ('{}') is {} cells from us ({:.0f} m), outside what our game has loaded ({} cells): "
+                             "no stand-in here until they are back in reach",
+                      s.id, p.name, cells, std::hypot(s.pos.x - ourPos.x, s.pos.y - ourPos.y) / 70.f, loadedCellReach());
+                remove(p);
+                p.handle = {};
+                p.pending = false;
+                p.attempts = 0;
+                p.cooldown = 0;
+            }
+            p.seatUse = 0;
+            p.suitUse = 0;
+            p.suitTheirs = 0;
+            continue;
+        }
+        if (p.far) {
+            // Half a second in reach first: the cell they walk into is still being loaded
+            // when they cross its edge.
+            if (++p.nearTicks < kTickRate / 2) continue;
+            p.far = false;
+            p.nearTicks = 0;
+            p.attempts = 0;
+            p.cooldown = 0;
+            LOG_I(Spawn, "avatar {} ('{}') is back in reach ({:.0f} m from us): placing its stand-in here", s.id, p.name,
+                  std::hypot(s.pos.x - ourPos.x, s.pos.y - ourPos.y) / 70.f);
         }
         // Our copy of the power armor frame its player is in or getting into: its stand-in
         // gets into it, and nobody else here can (furniture.h).
@@ -1211,6 +1270,20 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
                 LOG_I(Spawn, "stand-in {:08X} of avatar {} is in no cell (left behind when we moved far in one step, 3D {}): "
                              "placing it again here",
                       actor->GetFormID(), s.id, actor->Get3D() != nullptr);
+                remove(p);
+                p.handle = {};
+                p.attempts = 0;
+                p.lostTicks = 0;
+                continue;
+            }
+        } else if (outdoors && !actor->parentCell->IsAttached()) {
+            // In a cell, but one our game has not loaded: the game does not run it there
+            // (no animation, the body stays where it was built). Two seconds of that, with
+            // its player in reach, and it is placed again, here.
+            if (++p.lostTicks >= 2 * kTickRate) {
+                LOG_I(Spawn, "stand-in {:08X} of avatar {} is in cell {:08X}, which our game has not loaded (3D {}): "
+                             "placing it again here",
+                      actor->GetFormID(), s.id, actor->parentCell->GetFormID(), actor->Get3D() != nullptr);
                 remove(p);
                 p.handle = {};
                 p.attempts = 0;
@@ -2476,7 +2549,7 @@ std::vector<Puppets::StandIn> Puppets::standIns() {
 std::vector<std::pair<PlayerId, RE::Actor*>> Puppets::bodies() {
     std::vector<std::pair<PlayerId, RE::Actor*>> out;
     for (auto& [id, p] : puppets_) {
-        if (p.pending || p.away || p.owner == kNoPlayer) continue;
+        if (p.pending || p.away || p.far || p.owner == kNoPlayer) continue;
         auto ref = p.handle.get();
         auto* actor = ref ? ref->As<RE::Actor>() : nullptr;
         if (actor && !actor->IsDisabled() && actor->Get3D()) out.emplace_back(p.owner, actor);
