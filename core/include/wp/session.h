@@ -93,6 +93,8 @@ struct SessionCallbacks {
     std::function<void(const KillXp&)>                   onKillXp;
     // Guest: what one of the host's actors wears and holds (NpcGear).
     std::function<void(const NpcGear&)>                  onNpcGear;
+    // Guest: a random encounter the host's game runs, and who fills its roles (Encounter).
+    std::function<void(const Encounter&)>                onEncounter;
     // Host: a guest's character walked into a trigger box of the world; the host's game
     // is to run it. Guest: the host's game ran a trigger box; ours runs it too (see
     // TriggerEnter in messages.h).
@@ -228,6 +230,8 @@ public:
     void sendKillXp(std::uint32_t actor, std::uint16_t xp);
     // What one of our actors wears and holds, to every guest.
     void sendNpcGear(const NpcGear& gear);
+    // A random encounter our game runs (or stopped running), to every guest.
+    void sendEncounter(const Encounter& encounter);
     // Our own character opened (`open`) or closed a door, a fridge, a box lid...
     // Our own game built, moved, scrapped or stored something in a settlement (or tells what
     // stood there before the session). Kept for whoever joins later. False when it is no

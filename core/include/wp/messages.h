@@ -11,7 +11,8 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 30;  // 30: Thrown (grenades and mines fly, lie and blow up the same for everyone)
+inline constexpr std::uint16_t kProtocolVersion = 31;  // 31: Encounter (the host's random encounter runs in every guest's game too)
+                                                       // 30: Thrown (grenades and mines fly, lie and blow up the same for everyone)
                                                        // 29: WorkshopChange (settlement building: placed, moved, scrapped, stored)
                                                        // 28: KillXp (kill XP paid to every player); Collected.ref (the world's copy
                                                        //     of a picked-up collectible goes for everyone); CatchUp (after a loading
@@ -74,6 +75,7 @@ enum class MsgType : std::uint8_t {
     NpcGear = 70,        // fixed number, kept apart from other branches' new types
     WorkshopChange = 72, // fixed number, for the same reason
     Thrown = 73,         // fixed number, for the same reason
+    Encounter = 81,      // fixed number, for the same reason
 };
 
 enum class RejectReason : std::uint8_t {
@@ -608,6 +610,26 @@ enum class BuildChange : std::uint8_t {
     Removed,      // scrapped or stored
     AllTold,      // host: everything built at `workshop` before the session has been told
 };
+// Host -> guests: a random encounter the host's game rolled (a quest the story manager
+// started from a random-encounter box), so every guest's game runs the same one, and which
+// of the host's references fill its roles, so a guest's own actors of the same roles show
+// the host's. Sent when it starts, when the roles change, every few seconds while it runs
+// (a guest who was loading hears it too) and once when it is over (`running` false).
+struct EncounterRole {
+    std::uint32_t alias = 0;   // the role's number in the quest
+    std::uint16_t index = 0;   // which of the role's references (a group role holds several)
+    std::uint32_t ref = 0;     // the host's reference
+    bool          operator==(const EncounterRole&) const = default;
+};
+inline constexpr std::size_t kMaxEncounterRoles = 160;
+struct Encounter {
+    std::uint32_t              quest = 0;
+    std::uint32_t              trigger = 0;   // the random-encounter box it started from, 0 = not known
+    bool                       running = true;
+    std::vector<EncounterRole> roles;
+    bool                       operator==(const Encounter&) const = default;
+};
+
 struct WorkshopChange {
     PlayerId      player = kNoPlayer;   // who did it (the host fills it in for guests)
     BuildChange   what = BuildChange::Placed;
@@ -654,7 +676,7 @@ using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, H
                              ObjectRest, ObjectGone, Shots, WorldState, PlayerLife, StimpakRequest,
                              StimpakUsed, RespawnRequest, PartyRespawn, PlayerArea, ContainerChange,
                              ContainerContents, Collected, OpenState, TriggerEnter, Destruction, QuestProgress,
-                             RadioLine, KillXp, CatchUp, NpcGear, WorkshopChange, Thrown>;
+                             RadioLine, KillXp, CatchUp, NpcGear, WorkshopChange, Thrown, Encounter>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

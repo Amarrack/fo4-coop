@@ -175,6 +175,8 @@ struct Settings {
     bool                     syncContainers = true;  // what a player takes from or puts into a world container is done on every PC
     bool                     encounterSync = true;   // encounter_sync: random encounters are rolled by the host's game only
     std::vector<std::string> encounterScripts = {"RETriggerScript"};  // encounter_scripts: scripts that mark a random-encounter box
+    bool                     encounterMirror = true; // encounter_mirror: a guest's game runs the host's random encounter too (lines, trade, props)
+    int                      encounterSkipCode = 0;  // encounter_skip_code: the story manager's "passed over, go on" answer
     bool                     npcFetch = true;        // npc_fetch: a guest's copy standing somewhere else is brought to where the host has it
     bool                     triggerSync = true;     // a guest's walk into a trigger box (ambush, encounter) is run by the host's game only
     bool                     containerTruth = true;  // ... and a guest's containers are made to hold what the host's hold

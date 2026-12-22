@@ -77,6 +77,7 @@ std::string msgTypeName(std::uint8_t type) {
         case MsgType::NpcGear: return "NpcGear";
         case MsgType::WorkshopChange: return "WorkshopChange";
         case MsgType::Thrown: return "Thrown";
+        case MsgType::Encounter: return "Encounter";
     }
     return "type " + std::to_string(type);
 }

@@ -15,6 +15,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "encounters.h"
 #include "intro_skip.h"
 #include "triggers.h"
 
@@ -124,14 +125,16 @@ bool shared(RE::TESQuest* q) {
 }
 
 // A random-encounter quest (RESceneKMK08 "Gene the reluctant dog vendor", REObjectCT03,
-// RECampLC01, RETravel..., REAssault...): "RE" and a capital letter. With encounter_sync
-// only the host's game runs these, and moving one on by console in a game where it isn't
-// running does nothing, so they are not shared as quests: the encounter itself reaches the
-// guests as the host's actors (triggers.h).
+// RECampLC01, RETravel..., REAssault...). With encounter_sync only the host's game rolls
+// these. One that runs in both games (encounters.h makes a guest's game run the host's) is
+// shared like any quest; one that runs in one game only is not: moving a quest on by
+// console in a game where it isn't running does nothing.
 bool encounterQuest(RE::TESQuest* q) {
-    if (!triggers::encountersHostOnly()) return false;
-    const char* ed = editorId(q);
-    return ed[0] == 'R' && ed[1] == 'E' && ed[2] >= 'A' && ed[2] <= 'Z';
+    return triggers::encountersHostOnly() && encounters::isEncounterQuestId(editorId(q));
+}
+// Guest: an encounter quest that is ours alone (not the host's running here too).
+bool encounterNotShared(RE::TESQuest* q) {
+    return encounterQuest(q) && triggers::guestNow() && !encounters::mirrored(q->GetFormID());
 }
 
 bool isDone(int s) { return s == kObjCompleted || s == kObjCompletedDisplayed; }
@@ -164,18 +167,13 @@ void expect(std::uint32_t quest, QuestChange what, std::uint16_t value) {
 }
 
 void report(RE::TESQuest* q, QuestChange what, std::uint16_t value, const char* text) {
-    if (encounterQuest(q)) {
+    if (encounterNotShared(q)) {
         if (g_logs < 400) {
             ++g_logs;
-            if (triggers::guestNow())
-                LOG_W(Sync, "encounters: our own game moved random-encounter quest {} on ({} {}), though only the "
-                            "host's game should run those (one that started before we joined, or by a way that is "
-                            "not held yet); the others don't see it, not shared",
-                      nameOf(q), text, value);
-            else
-                LOG_I(Sync, "encounters: our game: random encounter {} {} {}; the guests see its actors, the quest "
-                            "itself runs here only",
-                      nameOf(q), text, value);
+            LOG_W(Sync, "encounters: our own game moved random-encounter quest {} on ({} {}), and it is not one the "
+                        "host's game runs (it started before we joined, or by a way that is not held yet); the "
+                        "others don't see it, not shared",
+                  nameOf(q), text, value);
         }
         return;
     }
@@ -290,10 +288,10 @@ void run(const Todo& t) {
         LOG_I(Sync, "quests: {} moved {} on; it is in quest_skip, left alone", from, nameOf(q));
         return;
     }
-    if (encounterQuest(q)) {
+    if (encounterNotShared(q)) {
         ++g_skipped;
-        LOG_D(Sync, "quests: {} moved random-encounter quest {} on; those run in the host's game only, left alone",
-              from, nameOf(q));
+        LOG_D(Sync, "quests: {} moved random-encounter quest {} on; it doesn't run in our game, left alone", from,
+              nameOf(q));
         return;
     }
     if (p.late && !g_catchUp) {
