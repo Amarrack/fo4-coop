@@ -81,6 +81,10 @@ std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyContainers(float meters);
 // Game thread. Dead actors (not players or stand-ins) within `meters` of any player, also
 // those the game created while playing: what their bodies hold is looted like a container.
 std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyBodies(float meters);
+// The references of the world that carry a lock (doors, gates, safes, containers,
+// terminals; locked or not) loaded within `meters` of our own character. Game thread.
+// (For locks.h.)
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyLocks(float meters);
 // The things of the world that break in stages (explosive barrels, cars, gas pumps, fusion
 // boxes...) loaded within `meters` of our own character. Game thread. (For destruction.h.)
 std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyBreakables(float meters);

@@ -230,6 +230,12 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         noteOpenState(*door);
         if (cb_.onOpenState) cb_.onOpenState(*door);
         broadcast(*door, peer.id);
+    } else if (auto* lock = std::get_if<LockState>(&*msg)) {
+        if (!lock->ref) return;
+        lock->player = peer.id;           // a player speaks for itself only
+        noteLockState(*lock);
+        if (cb_.onLockState) cb_.onLockState(*lock);
+        broadcast(*lock, peer.id);
     } else if (auto* broke = std::get_if<Destruction>(&*msg)) {
         if (!broke->ref || !broke->stage) return;
         broke->player = peer.id;          // a player speaks for itself only
@@ -456,6 +462,8 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
         sendTo(peer, q);
     }
     // Doors, fridges and lids players opened (or closed again) before this player came.
+    // Locks first: a gate is unlocked before it swings open.
+    for (const auto& [ref, locked] : lockStates_) sendTo(peer, LockState{kNoPlayer, ref, locked});
     for (const auto& [ref, open] : openStates_) sendTo(peer, OpenState{kNoPlayer, ref, open});
     // Barrels, cars... that burnt or blew up before this player came.
     for (const auto& [ref, stage] : destruction_) sendTo(peer, Destruction{kNoPlayer, ref, stage});
@@ -473,6 +481,8 @@ void HostSession::sendCatchUp(Peer& peer) {
     if (world_) sendTo(peer, *world_);
     // Doors and lids as they were left, broken things as far as they are broken, items
     // taken from the world. Each is how it stands now: hearing it twice does no harm.
+    // Locks first: a gate is unlocked before it swings open.
+    for (const auto& [ref, locked] : lockStates_) sendTo(peer, LockState{kNoPlayer, ref, locked});
     for (const auto& [ref, open] : openStates_) sendTo(peer, OpenState{kNoPlayer, ref, open});
     for (const auto& [ref, stage] : destruction_) sendTo(peer, Destruction{kNoPlayer, ref, stage});
     std::size_t gone = 0;
@@ -482,9 +492,10 @@ void HostSession::sendCatchUp(Peer& peer) {
             ++gone;
         }
     sendWorkshops(peer);
-    log(LogLevel::Debug, std::format("host: told player {} again: {} doors/lids, {} broken things, {} items taken from the world, "
+    log(LogLevel::Debug, std::format("host: told player {} again: {} locks, {} doors/lids, {} broken things, {} items taken from the world, "
                                      "{} built or moved and {} scrapped settlement objects",
-                                     static_cast<int>(peer.id), openStates_.size(), destruction_.size(), gone, built_.size(),
+                                     static_cast<int>(peer.id), lockStates_.size(), openStates_.size(), destruction_.size(), gone,
+                                     built_.size(),
                                      scrapped_.size()));
 }
 
@@ -871,6 +882,17 @@ void HostSession::noteContainer(const ContainerChange& c) {
 
 void HostSession::noteOpenState(const OpenState& o) {
     if (openStates_.size() < 20000 || openStates_.count(o.ref)) openStates_[o.ref] = o.open;
+}
+
+void HostSession::noteLockState(const LockState& l) {
+    if (lockStates_.size() < 20000 || lockStates_.count(l.ref)) lockStates_[l.ref] = l.locked;
+}
+
+void HostSession::sendLockState(std::uint32_t ref, bool locked) {
+    if (!ref) return;
+    const LockState l{kHostPlayer, ref, locked};
+    noteLockState(l);
+    broadcast(l);
 }
 
 void HostSession::sendOpenState(std::uint32_t ref, bool open) {

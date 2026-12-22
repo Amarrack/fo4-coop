@@ -174,6 +174,8 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (quest->player != id_ && quest->quest && cb_.onQuest) cb_.onQuest(*quest);
     } else if (auto* door = std::get_if<OpenState>(&*msg)) {
         if (door->player != id_ && cb_.onOpenState) cb_.onOpenState(*door);
+    } else if (auto* lock = std::get_if<LockState>(&*msg)) {
+        if (lock->player != id_ && lock->ref && cb_.onLockState) cb_.onLockState(*lock);
     } else if (auto* thrown = std::get_if<Thrown>(&*msg)) {
         if (thrown->player != id_ && cb_.onThrown) cb_.onThrown(*thrown);
     } else if (auto* built = std::get_if<WorkshopChange>(&*msg)) {
@@ -350,6 +352,10 @@ void ClientSession::sendWorkshop(WorkshopChange change) {
     change.player = id_;
     send(change);
 }
+void ClientSession::sendLockState(std::uint32_t ref, bool locked) {
+    if (state_ == State::InSession && ref) send(LockState{id_, ref, locked});
+}
+
 void ClientSession::sendOpenState(std::uint32_t ref, bool open) {
     if (state_ == State::InSession && ref) send(OpenState{id_, ref, open});
 }

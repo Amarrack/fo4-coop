@@ -1611,6 +1611,64 @@ TEST_CASE("doors and fridges: what one player opens or closes reaches everyone e
     CHECK(isReliable(OpenState{}));
 }
 
+TEST_CASE("locks: a lock one player's game opens is open for everyone else, also for who joins later") {
+    std::vector<LockState> hostHeard, aHeard, bHeard, cHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb, cCb;
+    hostCb.onLockState = [&](const LockState& l) { hostHeard.push_back(l); };
+    aCb.onLockState = [&](const LockState& l) { aHeard.push_back(l); };
+    bCb.onLockState = [&](const LockState& l) { bHeard.push_back(l); };
+    cCb.onLockState = [&](const LockState& l) { cHeard.push_back(l); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb), c(*cNet, cfg("C", 7), cCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    const std::uint32_t gate = 0x0005C66C, safe = 0x00077A90;
+    a.sendLockState(gate, false);            // a guest opens the gate at its terminal
+    pump();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK((hostHeard[0] == LockState{a.playerId(), gate, false}));
+    CHECK(aHeard.empty());                   // not back to who did it
+    REQUIRE(bHeard.size() == 1);
+    CHECK((bHeard[0] == LockState{a.playerId(), gate, false}));
+
+    host.sendLockState(safe, false);         // the host picks a safe
+    host.sendLockState(safe, true);          // ... and a script locks it again
+    a.sendLockState(0, false);               // nothing: not sent
+    pump();
+    CHECK(hostHeard.size() == 1);
+    REQUIRE(aHeard.size() == 2);
+    CHECK((aHeard[1] == LockState{kHostPlayer, safe, true}));
+    CHECK(bHeard.size() == 3);
+
+    // Who joins later hears how things stand now: the gate unlocked, the safe locked.
+    c.join("host");
+    pump();
+    REQUIRE(cHeard.size() == 2);
+    CHECK(std::any_of(cHeard.begin(), cHeard.end(), [&](const LockState& l) { return l == LockState{kNoPlayer, gate, false}; }));
+    CHECK(std::any_of(cHeard.begin(), cHeard.end(), [&](const LockState& l) { return l == LockState{kNoPlayer, safe, true}; }));
+
+    const auto back = decode(encode(LockState{3, gate, true}));
+    REQUIRE(back.has_value());
+    CHECK((std::get<LockState>(*back) == LockState{3, gate, true}));
+    CHECK(isReliable(LockState{}));
+}
+
 TEST_CASE("triggers: a guest walking into a trigger box is told to the host only, as that guest") {
     std::vector<TriggerEnter> hostHeard, aHeard, bHeard;
     auto hub = makeLoopbackHub();

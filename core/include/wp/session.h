@@ -82,6 +82,8 @@ struct SessionCallbacks {
     std::function<void(const Collected&)>                onCollected;
     // Another player opened or closed a door, a fridge, a box lid... (see OpenState).
     std::function<void(const OpenState&)>                onOpenState;
+    // A lock was opened or locked again in another player's game (see LockState).
+    std::function<void(const LockState&)>                onLockState;
     // A quest moved on in another player's game (or, on joining, earlier this session:
     // `late`): our game does the same to its own copy (see QuestProgress).
     std::function<void(const QuestProgress&)>            onQuest;
@@ -237,6 +239,8 @@ public:
     void sendThrown(Thrown thrown);
     std::size_t workshopKept() const { return built_.size() + scrapped_.size(); }
     void sendOpenState(std::uint32_t ref, bool open);
+    // A lock our own game saw opened (or locked again): see LockState.
+    void sendLockState(std::uint32_t ref, bool locked);
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
     // names a shooter we don't simulate is left out.
@@ -354,6 +358,9 @@ private:
     // What was last opened or closed by a player, per reference: told to whoever joins later.
     std::unordered_map<std::uint32_t, bool> openStates_;
     void noteOpenState(const OpenState& o);
+    // Which locks were opened or locked again this session, per reference: told to whoever joins later.
+    std::unordered_map<std::uint32_t, bool> lockStates_;
+    void noteLockState(const LockState& l);
     // How far each breakable thing is broken (highest stage heard): told to whoever joins later.
     std::unordered_map<std::uint32_t, std::uint8_t> destruction_;
     // False when the stage is no news (we already had it or a higher one).
@@ -437,6 +444,8 @@ public:
     // A grenade or mine our own character threw (see Thrown).
     void sendThrown(Thrown thrown);
     void sendOpenState(std::uint32_t ref, bool open);
+    // A lock our own game saw opened (or locked again): see LockState.
+    void sendLockState(std::uint32_t ref, bool locked);
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
     // names a shooter we don't simulate is left out.
