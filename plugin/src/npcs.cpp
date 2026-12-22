@@ -24,6 +24,7 @@
 #include "furniture.h"
 #include "main_thread.h"
 #include "looks.h"
+#include "party_hits.h"
 #include "puppets.h"
 #include "shots.h"
 #include "triggers.h"
@@ -786,8 +787,12 @@ void syncHealth(RE::Actor* actor, Mirror& m, NetId id, float hostHealth, clock::
     // Never lifted while our own hits are on their way, nor after our own shot left nothing.
     if (diff > 0.f && (m.ownPending > 0.f || (cur <= 0.005f && ownAttackRecent(now)))) diff = 0.f;
     if (std::abs(diff) > 0.012f) {
-        if (diff > 0.f) actor->RestoreActorValue(*avs->health, diff * maxHp);
-        else actor->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, *avs->health, diff * maxHp);
+        if (diff > 0.f) {
+            actor->RestoreActorValue(*avs->health, diff * maxHp);
+        } else {
+            const party_hits::RealDamage real;  // the host's health, also beside a grenade shown here
+            actor->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, *avs->health, diff * maxHp);
+        }
         const float after = actor->GetActorValue(*avs->health) / maxHp;
         if (m.healthWrites++ < 8)
             LOG_D(Sync, "npc {:08X} ({}): health {:.0f}% in our game, {:.0f}% on the host{}: set, now {:.0f}%", m.refForm,
@@ -1337,6 +1342,8 @@ bool nativeKill(RE::Actor* actor, RE::Actor* killer) {
     if (!vtbl || !rtti::inGameImage(reinterpret_cast<std::uintptr_t>(vtbl)) || !rtti::inGameImage(vtbl[kKillImpl]))
         return false;
     float hp = 100.f;
+    party_hits::noteDying(actor->GetFormID());
+    const party_hits::RealDamage real;
     if (auto* avs = RE::ActorValue::GetSingleton(); avs && avs->health) {
         hp = (std::max)(actor->GetActorValue(*avs->health), 1.f);
         actor->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, *avs->health, -(hp + 10.f));
@@ -1415,10 +1422,12 @@ void chaseDeaths(clock::time_point now) {
         if (c.party) credit = xp::creditFor(true, ref);  // none when our player was already paid for it
         std::string how;
         bool sent = false;
+        party_hits::noteDying(actor->GetFormID());
         const auto emptyHealth = [&] {
             auto* avs = RE::ActorValue::GetSingleton();
             if (!avs || !avs->health) return false;
             const float hp = actor->GetActorValue(*avs->health);
+            const party_hits::RealDamage real;
             if (hp > -1.f) actor->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, *avs->health, -(hp + 5.f));
             return true;
         };
@@ -1913,6 +1922,8 @@ void applyHit(std::uint32_t refForm, float fraction, NetId attacker) {
     if (maxHp <= 0.f) return;
     const float points = (std::min)(fraction, 1.2f) * maxHp;
     const float before = actor->GetActorValue(*avs->health);
+    // Real also when it lands beside that player's grenade going off here for show.
+    const party_hits::RealDamage real;
     actor->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, *avs->health, -points);
     const float after = actor->GetActorValue(*avs->health);
     aggro::noteHit(refForm, attacker, (std::min)(fraction, 1.2f));  // threat for the one who did it
@@ -1927,6 +1938,7 @@ void applyHit(std::uint32_t refForm, float fraction, NetId attacker) {
     const bool onlyDowned = life == 7u || life == 8u || (npcRecord && npcRecord->IsEssential());
     const bool kill = after <= (std::max)(0.5f, maxHp * 0.01f) && !isDead(actor) && !onlyDowned;
     if (kill && after > 0.f) actor->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, *avs->health, -(after + 1.f));
+    if (kill) party_hits::noteDying(actor->GetFormID());
     if (kill) xp::notePartyKill(refForm, "a guest's hit");
     const bool sent = kill ? scriptKill(actor, xp::creditFor(true, refForm)) : false;
     if (logs < 200 || kill) {
@@ -1948,6 +1960,7 @@ void hurtPlayer(float points) {
         return;
     }
     const float before = player->GetActorValue(*avs->health);
+    const party_hits::RealDamage real;
     player->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, *avs->health, -(std::min)(points, 5000.f));
     const float after = player->GetActorValue(*avs->health);
     total += points;

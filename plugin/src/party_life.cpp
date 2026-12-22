@@ -11,6 +11,7 @@
 #include "diag.h"
 #include "intro_skip.h"
 #include "overlay.h"
+#include "party_hits.h"
 #include "puppets.h"
 #include "rtti_peek.h"
 #include "screen_fx.h"
@@ -408,7 +409,10 @@ void holdDown(RE::PlayerCharacter* player) {
                     "taking the health away again (time {})",
               hp, static_cast<unsigned>(player->lifeState), g_holds);
     scriptNoBleedoutRecovery(player, true);
-    if (hp > 0.f) player->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, *avs->health, -(hp + 1.f));
+    if (hp > 0.f) {
+        const party_hits::RealDamage real;
+        player->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, *avs->health, -(hp + 1.f));
+    }
     g_upSince = {};
 }
 
