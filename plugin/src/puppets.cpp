@@ -538,6 +538,18 @@ void Puppets::playEvent(NetId avatar, const std::string& name) {
     auto ref = p.handle.get();
     auto* actor = ref ? ref->As<RE::Actor>() : nullptr;
     if (!actor || !actor->Get3D()) return;
+    // While the game takes the stand-in into or out of power armor, its player's events
+    // stay off it. Dec 22 test: the stand-in had started its climb into the frame when a
+    // replayed 'g_archetypeBaseStateStartInstant' put its graph back to standing 4 s in;
+    // it stood there, a step into the frame, and was never in the suit.
+    if (p.suitStage == 1 || p.suitStage == 2 || p.suitStage == 4) {
+        ++p.eventsRefused;
+        static std::unordered_set<std::string> kept;
+        if (kept.size() < 100 && kept.insert(name).second)
+            LOG_I(Anim, "animation event '{}' on avatar {}'s stand-in: not played (it is getting into or out of power armor)",
+                  name, avatar);
+        return;
+    }
     // First as a game action, when the event stands for one (sprint, draw, attack,
     // reload ...): the game then picks the animation that fits the stand-in's own state
     // and weapon. Otherwise, or when the game refuses the action, as the plain event.
@@ -2136,6 +2148,16 @@ bool Puppets::suit(RE::Actor* actor, Puppet& p, const ActorState& s) {
         p.suitHidden = frame;
         furniture::hideSuit(frame, true);
     };
+    // A climb that is given up: the stand-in is taken out of whatever hold the frame has
+    // on it (moved onto itself, the way out of furniture that works), and put in at once
+    // a second later. Dec 22 test: asked while it stood stuck in its climb, the game did
+    // not put it into the suit.
+    auto dropClimb = [&] {
+        intro_skip::runConsole(std::format("\"{0:08X}\".moveto \"{0:08X}\"", actor->GetFormID()));
+        p.suitRef = 0;  // the update after the wait puts it in at once
+        p.suitStage = 0;
+        p.suitWait = kTickRate;
+    };
     const bool busy = p.suitStage == 1 || p.suitStage == 2 || p.suitStage == 4;
     if (p.suitWait > 0) {
         --p.suitWait;
@@ -2216,7 +2238,7 @@ bool Puppets::suit(RE::Actor* actor, Puppet& p, const ActorState& s) {
         p.suitClimb = 0;
         // Climbing in takes the game about ten seconds (12 s from the key to "in" on its
         // player's PC, Dec 22): looked at every second, not once after four.
-        p.suitWait = (animated ? 1 : 2) * kTickRate;
+        p.suitWait = (animated ? 1 : 3) * kTickRate;
         return true;
     }
     if (p.suitStage == 1 || p.suitStage == 2) {
@@ -2237,8 +2259,7 @@ bool Puppets::suit(RE::Actor* actor, Puppet& p, const ActorState& s) {
                 LOG_I(Sync, "power armor: avatar {}'s player is {:.1f} m from {:08X}, so in the suit and walking, {} s into "
                             "its stand-in's climb; put in at once instead",
                       s.id, away, want, p.suitClimb);
-                p.suitRef = 0;  // the next update puts it in at once
-                p.suitStage = 0;
+                dropClimb();
                 return true;
             }
             if (p.suitClimb < kSuitClimbSeconds) {
@@ -2249,8 +2270,12 @@ bool Puppets::suit(RE::Actor* actor, Puppet& p, const ActorState& s) {
         if (p.suitTries < 3) {
             LOG_W(Sync, "power armor: avatar {}'s stand-in did NOT get into {:08X} ({}); trying again at once", s.id, want,
                   p.suitStage == 1 ? std::format("climbing in, {} s", p.suitClimb) : std::string("put in at once"));
-            p.suitRef = 0;  // the next update puts it in again
-            p.suitStage = 0;
+            if (p.suitStage == 1) {
+                dropClimb();
+            } else {
+                p.suitRef = 0;  // the next update puts it in again
+                p.suitStage = 0;
+            }
             return true;
         }
         LOG_W(Sync, "power armor: avatar {}'s stand-in did NOT get into {:08X} after {} tries; it stays out, and our "
