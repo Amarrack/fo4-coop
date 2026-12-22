@@ -11,6 +11,7 @@
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "crash_log.h"
@@ -39,11 +40,22 @@ constexpr std::int64_t kSuitLeaveMs = 6000;  // the way out took 3.4 s in the De
 struct SuitEnter {
     Seat              seat;
     clock::time_point at{};
+    bool              confirmed = true;  // false: only the key press on the frame so far
 };
+// Getting in starts at the key press: putting in a fusion core and stepping up come before
+// the game's furniture event (2.8 s before, Dec 22 test), and the others' stand-in should
+// start then too. A press that brings no furniture event in this time was no way in.
+constexpr auto kSuitPressWindow = std::chrono::seconds(6);
+constexpr auto kSuitPressLook = std::chrono::milliseconds(300);  // a transfer opens its menu by then
+struct SuitPress {
+    std::uint32_t     ref = 0;
+    clock::time_point at{};
+};
+SuitPress g_suitPress;  // game thread
 SuitEnter g_suitEnter;  // under g_ownMtx
 Seat      g_suitNow;    // game thread
 std::uint64_t g_suitIns = 0, g_suitOuts = 0;
-std::atomic<std::uint32_t> g_suitEnterId{0}, g_suitNowId{0}, g_suitRecentId{0};
+std::atomic<std::uint32_t> g_suitEnterId{0}, g_suitNowId{0}, g_suitRecentId{0}, g_suitPressedId{0};
 std::atomic<std::int64_t>  g_suitEnterAt{0}, g_suitRecentAt{0};  // steady clock, ms
 
 std::int64_t nowMs() {
@@ -131,7 +143,9 @@ std::set<std::uint32_t> readLocks(std::set<std::uint32_t>& hidden) {
 // Any thread: our character is on its way out of this frame (still noted as in it while
 // the game says it is not, or out of it a moment ago).
 bool leavingSuit(std::uint32_t frame) {
-    if (frame == g_suitNowId.load(std::memory_order_relaxed) && !g_suitEnterId.load(std::memory_order_relaxed)) return true;
+    if (frame == g_suitNowId.load(std::memory_order_relaxed) && !g_suitEnterId.load(std::memory_order_relaxed) &&
+        frame != g_suitPressedId.load(std::memory_order_relaxed))
+        return true;
     return frame == g_suitRecentId.load(std::memory_order_relaxed) &&
            nowMs() - g_suitRecentAt.load(std::memory_order_relaxed) < kSuitLeaveMs;
 }
@@ -278,6 +292,7 @@ Seat ownSuit() {
         std::scoped_lock lock(g_ownMtx);
         if (g_suitEnter.seat.ref == enter.seat.ref) g_suitEnter = {};
         g_suitEnterId.store(0, std::memory_order_relaxed);
+        g_suitPressedId.store(0, std::memory_order_relaxed);
         enter = {};
     };
     if (in) {
@@ -296,9 +311,12 @@ Seat ownSuit() {
             wasIn = false;
             forgetEnter();
         }
-        if (enter.seat.ref && now - enter.at < kSuitEnterWindow) want = enter.seat;  // climbing in
+        const auto window = enter.confirmed ? std::chrono::duration_cast<clock::duration>(kSuitEnterWindow)
+                                            : std::chrono::duration_cast<clock::duration>(kSuitPressWindow);
+        if (enter.seat.ref && now - enter.at < window) want = enter.seat;  // climbing in
         else if (enter.seat.ref) {
-            LOG_I(Sync, "power armor: we started into {:08X} but were never in it; counted as out", enter.seat.ref);
+            LOG_I(Sync, "power armor: we started into {:08X} but were never in it{}; counted as out", enter.seat.ref,
+                  enter.confirmed ? "" : " (a key press on the frame that led to nothing)");
             forgetEnter();
         }
     }
@@ -477,6 +495,33 @@ void frame() {
             const auto text = std::format("{} is using this", it->second.empty() ? "Another player" : it->second);
             RE::SendHUDMessage::ShowHUDMessage(text.c_str(), nullptr, false, true);
             LOG_I(Sync, "furniture: we tried {:08X}, which {} is using", tried, it->second);
+        } else if (g_suits.load(std::memory_order_relaxed)) {
+            auto* form = RE::TESForm::GetFormByID(tried);
+            auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
+            auto* player = RE::PlayerCharacter::GetSingleton();
+            if (ref && isFrame(ref) && player && !inPowerArmor(player) && !leavingSuit(tried))
+                g_suitPress = {tried, clock::now() + kSuitPressLook};
+        }
+    }
+    // A key press on a free frame a moment ago: unless it opened the frame's inventory, our
+    // character is getting in (core first, when the frame has none).
+    if (g_suitPress.ref && clock::now() >= g_suitPress.at) {
+        const auto id = std::exchange(g_suitPress.ref, 0u);
+        auto* form = RE::TESForm::GetFormByID(id);
+        auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        auto* ui = RE::UI::GetSingleton();
+        const bool menu = ui && (ui->GetMenuOpen("ContainerMenu") || ui->GetMenuOpen("PipboyMenu"));
+        std::scoped_lock lock(g_ownMtx);
+        if (ref && isFrame(ref) && player && !inPowerArmor(player) && !menu && !g_suitEnter.seat.ref &&
+            !g_blocked.contains(id)) {
+            g_suitEnter = {{id, ref->GetObjectReference()->GetFormID()}, clock::now(), false};
+            g_suitPressedId.store(id, std::memory_order_relaxed);
+            LOG_I(Sync, "power armor: we pressed the key on {}: getting in starts now (the game's own word comes later)",
+                  describe(ref));
+        } else if (ref) {
+            LOG_D(Sync, "power armor: key press on {} not counted as getting in ({})", describe(ref),
+                  menu ? "a menu opened" : "in a suit, blocked, or already getting in");
         }
     }
     // Blocks a save kept from an earlier session: lifted once their references are there.

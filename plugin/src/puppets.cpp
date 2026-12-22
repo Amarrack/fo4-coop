@@ -2213,6 +2213,16 @@ bool Puppets::suit(RE::Actor* actor, Puppet& p, const ActorState& s) {
     if (!want) {
         p.suitTries = 0;
         p.suitRefits = 0;
+        // In a suit nobody asked for: a climb that went on after its player turned out not
+        // to be getting in. Out again.
+        if (!p.suitUse && in && p.suitStage == 0) {
+            fresh();
+            scriptSwitchToPowerArmor(actor, nullptr);
+            LOG_I(Sync, "power armor: avatar {}'s stand-in is in a suit its player is not in; it gets out", s.id);
+            p.suitStage = 4;
+            p.suitWait = 3 * kTickRate;
+            return true;
+        }
         return false;
     }
     auto* form = RE::TESForm::GetFormByID(want);
