@@ -182,6 +182,7 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "npc_gear") s.npcGear = toBool(val);
         else if (key == "npc_suppress_local") s.npcSuppressLocal = toBool(val);
         else if (key == "npc_restrain") s.npcRestrain = toBool(val);
+        else if (key == "npc_fling_guard") s.npcFlingGuard = toBool(val);
         else if (key == "npc_cleanup") s.npcCleanup = toBool(val);
         else if (key == "npc_bodies") s.npcBodies = toBool(val);
         else if (key == "sync_objects") s.syncObjects = toBool(val);
