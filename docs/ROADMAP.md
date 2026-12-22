@@ -181,7 +181,8 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] 🧪 Crafting stations, chairs and beds: one player at a time, stand-ins use them too (PR 10)
 - [ ] 🧪 The host's NPCs at chairs, beds, guard posts and stations: guests put their copies into the same furniture (PR 59)
 - [ ] ⬜ Activators: switches, buttons, elevators, lights, alarms
-- [ ] ⬜ Terminals, locks and removed objects
+- [ ] 🧪 Locks: one opened in any game (terminal, lockpick, key, quest) is open in every game (PR 66)
+- [ ] ⬜ Terminals and removed objects
 - [ ] ⬜ Busy indicator for pickpocketing, hacking and lockpicking
 - [ ] ⬜ Player-to-player trading
 - [ ] 🧪 Power armor basics: getting in and out, suit shown on the stand-in, one player per suit (PR 44)

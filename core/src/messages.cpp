@@ -380,6 +380,12 @@ struct Encoder {
         w.writeU32(m.ref);
         w.writeU8(m.open ? 1 : 0);
     }
+    void operator()(const LockState& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::LockState));
+        w.writeU8(m.player);
+        w.writeU32(m.ref);
+        w.writeU8(m.locked ? 1 : 0);
+    }
     void operator()(const TriggerEnter& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::TriggerEnter));
         w.writeU8(m.player);
@@ -835,6 +841,14 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.player = r.readU8();
             m.ref = r.readU32();
             m.open = r.readU8() != 0;
+            out = m;
+            break;
+        }
+        case MsgType::LockState: {
+            LockState m;
+            m.player = r.readU8();
+            m.ref = r.readU32();
+            m.locked = r.readU8() != 0;
             out = m;
             break;
         }

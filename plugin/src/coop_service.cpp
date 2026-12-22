@@ -7,6 +7,7 @@
 #include "quests.h"
 #include "containers.h"
 #include "doors.h"
+#include "locks.h"
 #include "workshop.h"
 #include "xp.h"
 #include "triggers.h"
@@ -133,6 +134,7 @@ void CoopService::configure(const Settings& s) {
     collectibles::configure(s);
     quests::configure(s);
     doors::configure(s);
+    locks::configure(s);
     xp::configure(s);
     destruction::configure(s);
     throwables::configure(s);
@@ -167,6 +169,7 @@ void CoopService::start(const Settings& s) {
     collectibles::configure(s);
     quests::configure(s);
     doors::configure(s);
+    locks::configure(s);
     xp::configure(s);
     destruction::configure(s);
     throwables::configure(s);
@@ -724,6 +727,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         main_thread::postKeep([g, who] { collectibles::apply(g, who); });
     };
     cb.onOpenState = [](const OpenState& o) { main_thread::postKeep([o] { doors::apply(o); }); };
+    cb.onLockState = [](const LockState& l) { main_thread::postKeep([l] { locks::apply(l); }); };
     // A quest moved on in another player's game: ours does the same (see quests.h).
     cb.onQuest = [&names](const QuestProgress& q) {
         std::string who;
@@ -1102,6 +1106,12 @@ void CoopService::Impl::run(std::stop_token stop) {
                 if (host) host->sendKillXp(k.actor, k.xp);
                 else guest->sendKillXp(k.actor, k.xp);
             }
+            // Locks our game saw opened or locked again (before the doors: a gate is unlocked
+            // before it swings open).
+            for (const auto& l : locks::take()) {
+                if (host) host->sendLockState(l.ref, l.locked);
+                else guest->sendLockState(l.ref, l.locked);
+            }
             // Doors, fridges and lids our own character opened or closed.
             for (const auto& d : doors::take()) {
                 if (host) host->sendOpenState(d.ref, d.open);
@@ -1430,6 +1440,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         collectibles::clear();
         quests::clear();
         doors::clear();
+        locks::clear();
         xp::clear();
         triggers::clear();
         destruction::clear();
