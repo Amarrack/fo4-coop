@@ -161,6 +161,7 @@ struct Settings {
     bool                     npcGear = true;         // guests' copies of the host's actors wear and hold what the host's do
     bool                     npcSpawned = true;      // actors the host's game created while playing are sent, guests place copies
     bool                     npcSuppressLocal = true;  // guest: actors only its own game created are hidden for the session
+    bool                     npcFlingGuard = true;   // host: an actor its physics threw skywards is held on the ground
     bool                     npcRestrain = false;    // guest: its copies are also restrained by script (Actor.SetRestrained)
     bool                     npcBodies = true;       // guest: a dead actor's body is moved to where the host's came to lie
     bool                     companionTalk = false;  // guest_companion_talk: guests may talk to / command the host's companions

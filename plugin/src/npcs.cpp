@@ -30,6 +30,7 @@
 #include "triggers.h"
 #include "encounters.h"
 #include "wp/anim_filter.h"
+#include "wp/fling.h"
 #include "wp/interpolation.h"
 #include "quests.h"
 #include "rewards.h"
@@ -62,6 +63,7 @@ std::atomic<bool> g_playerDamage{true};  // player_damage
 std::atomic<bool> g_gearOn{true};        // npc_gear: guests' copies wear and hold what the host's do
 std::atomic<bool> g_spawned{true};       // npc_spawned: actors created while playing are sent / placed too
 std::atomic<bool> g_suppress{true};      // npc_suppress_local: a guest hides the actors only its own game created
+std::atomic<bool> g_flingGuard{true};   // npc_fling_guard: the host holds an actor its physics threw skywards on the ground
 std::atomic<bool> g_restrain{false};     // npc_restrain: a guest's copies are also restrained by script
 std::atomic<bool> g_cleanup{true};       // npc_cleanup: undo after a load what a save kept from a session
 std::atomic<bool> g_bodies{true};        // npc_bodies: a guest's bodies are moved to where the host's lie
@@ -177,8 +179,15 @@ struct Sent {
     std::vector<EquippedItem> gear;
     clock::time_point gearLookAt{}, gearToldAt{};
     bool              gearTold = false;
+    // Thrown skywards by the game's physics and held on the ground (wp/fling.h).
+    fling::Watch      fling;
+    clock::time_point flingAt{};
+    float             flingHealth = 0.f;  // its health when it was caught
+    int               flingPuts = 0;
 };
 std::unordered_map<std::uint32_t, Sent> g_sent;  // by reference id
+int g_flingCaught = 0, g_flingLogs = 0;
+std::uint64_t g_flingPuts = 0;
 clock::time_point g_hostReadAt{};  // host: when its actors were last read (sampleHost)
 std::uint64_t     g_gearTold = 0;
 // Every actor the host's game has seen dead this session, by reference id. Those near a
@@ -259,6 +268,7 @@ void configure(const Settings& s) {
     g_gearOn = s.npcGear;
     g_suppress = s.npcSuppressLocal;
     g_restrain = s.npcRestrain;
+    g_flingGuard = s.npcFlingGuard;
     g_cleanup = s.npcCleanup;
     g_bodies = s.npcBodies;
     g_companionTalk = s.companionTalk;
@@ -291,9 +301,9 @@ void configure(const Settings& s) {
               s.syncNpcs, g_range.load() / kUnitsPerMeter, g_max.load(), g_every.load(), g_place.load(),
               g_hold.load() ? "events" : "none", g_events.load());
         LOG_I(Sync, "npcs: npc_health {}, npc_deaths {}, npc_damage {}, player_damage {}, npc_spawned {}, npc_suppress_local {}, "
-                    "npc_restrain {}, npc_cleanup {}, npc_gear {}",
+                    "npc_restrain {}, npc_cleanup {}, npc_gear {}, npc_fling_guard {}",
               g_health.load(), g_deaths.load(), g_damage.load(), g_playerDamage.load(), g_spawned.load(), g_suppress.load(),
-              g_restrain.load(), g_cleanup.load(), g_gearOn.load());
+              g_restrain.load(), g_cleanup.load(), g_gearOn.load(), g_flingGuard.load());
     }
 }
 
@@ -353,6 +363,69 @@ RE::TESObjectREFR* ourSeat(std::uint32_t id, std::uint32_t base, const Vec3& nea
     }
     auto* found = furniture::findOurs(id, base, near);
     return found && furniture::isSeat(found) ? found : nullptr;
+}
+
+// Host: an actor the game's physics threw skywards is held where it last stood (wp/fling.h).
+// Dec 22 test: the Concord Deathclaw walked over two raiders it had killed, shot 36 m up in
+// under a second in the host's game, and died of the fall. `p` is where the game has it at
+// this read; when it is put back, `p` is where we put it, so the guests never see it fly.
+static void guardFling(RE::Actor* actor, std::uint32_t id, Sent& sent, RE::NiPoint3& p, clock::time_point now) {
+    const float dt = std::chrono::duration<float>(now - sent.at).count();
+    const bool dead = isDead(actor);
+    const bool eligible = !dead && !isDown(actor) && sitState(actor) == 0;
+    const bool was = sent.fling.holding();
+    const auto r = sent.fling.step({p.x, p.y, p.z}, dt, eligible);
+    auto* avs = RE::ActorValue::GetSingleton();
+    const float health = avs && avs->health ? actor->GetActorValue(*avs->health) : 0.f;
+    if (r.put) {
+        actor->SetPosition(RE::NiPoint3(r.putAt.x, r.putAt.y, r.putAt.z), true);
+        ++sent.flingPuts;
+        ++g_flingPuts;
+    }
+    switch (r.action) {
+    case fling::Action::Caught:
+        ++g_flingCaught;
+        sent.flingAt = now;
+        sent.flingHealth = health;
+        sent.flingPuts = 1;
+        LOG_W(Sync, "npcs: {:08X} ({}) was thrown skywards by the game's physics: rising {:.0f} units a second, already "
+                    "{:.1f} m above ({:.0f}, {:.0f}, {:.0f}) where it stood; held there until it stops rising, so it has "
+                    "nothing to fall from (npc_fling_guard; health {:.0f})",
+              id, sent.name, r.upSpeed, r.rise / kUnitsPerMeter, r.putAt.x, r.putAt.y, r.putAt.z, health);
+        break;
+    case fling::Action::Hold:
+        if (r.put && g_flingLogs < 400 && sent.flingPuts % 30 == 0) {
+            ++g_flingLogs;
+            LOG_D(Sync, "npcs: {:08X} ({}) still thrown upwards ({:.0f} units a second); put back {} times so far", id,
+                  sent.name, r.upSpeed, sent.flingPuts);
+        }
+        break;
+    case fling::Action::Released:
+    case fling::Action::GaveUp: {
+        if (!was) break;
+        const float held = std::chrono::duration<float>(now - sent.flingAt).count();
+        if (dead)
+            LOG_W(Sync, "npcs: {:08X} ({}) DIED while held on the ground after being thrown ({:.1f} s, put back {} times; "
+                        "health was {:.0f})",
+                  id, sent.name, held, sent.flingPuts, sent.flingHealth);
+        else if (r.action == fling::Action::GaveUp)
+            LOG_W(Sync, "npcs: {:08X} ({}) was still rising after {:.1f} s of being held (put back {} times); left to the "
+                        "game again (health {:.0f}, was {:.0f})",
+                  id, sent.name, held, sent.flingPuts, health, sent.flingHealth);
+        else
+            LOG_I(Sync, "npcs: {:08X} ({}) no longer rises; let go after {:.1f} s on the ground (put back {} times; health "
+                        "{:.0f}, was {:.0f} when it was thrown)",
+                  id, sent.name, held, sent.flingPuts, health, sent.flingHealth);
+        break;
+    }
+    default:
+        break;
+    }
+    if (r.put) {
+        p = RE::NiPoint3(r.putAt.x, r.putAt.y, r.putAt.z);
+        sent.pos = r.putAt;  // no speed from the way back down
+        sent.vel = {};
+    }
 }
 
 std::vector<Sample> sampleHost(Tick tick) {
@@ -431,7 +504,8 @@ std::vector<Sample> sampleHost(Tick tick) {
         auto* actor = c.actor;
         const bool isNew = !g_sent.count(c.id);
         auto& sent = g_sent[c.id];
-        const auto p = actor->GetPosition();
+        auto p = actor->GetPosition();
+        if (!isNew && g_flingGuard) guardFling(actor, c.id, sent, p, now);
         Sample smp;
         smp.refForm = c.id;
         const char* how = "";
@@ -616,6 +690,9 @@ std::vector<Sample> sampleHost(Tick tick) {
         auto line = std::format("npcs (host): sending {} actors within {:.0f} m of any player", g_sent.size(),
                                 range / kUnitsPerMeter);
         if (over) line += std::format("; {} more are near but over the limit of {}", over, limit);
+        if (g_flingCaught)
+            line += std::format("; {} thrown skywards by physics and held on the ground (put back {} times)", g_flingCaught,
+                                g_flingPuts);
         if (runtime)
             line += std::format("; {} actors created while playing are near and NOT sent (npc_spawned = 0, or no "
                                 "record to place them from)", runtime);
