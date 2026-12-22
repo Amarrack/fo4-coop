@@ -23,6 +23,7 @@
 #include "puppets.h"
 #include "shots.h"
 #include "triggers.h"
+#include "wp/anim_filter.h"
 #include "wp/interpolation.h"
 #include "quests.h"
 #include "rtti_peek.h"
@@ -601,7 +602,7 @@ struct Mirror {
     std::uint32_t     gearRev = 0;
     clock::time_point gearAt{}, gearTryAt{};
     bool              gearMatched = false;
-    int               events = 0, eventsTaken = 0, eventLogs = 0;
+    int               events = 0, eventsTaken = 0, eventLogs = 0, eventsHeld = 0;
     // Walk changes (npc_gait_fix). wantGait: the host's last one (MoveStart, ToTrotForward,
     // MoveStop ...); ourGait: the last one our copy took ("" = standing, after a reset).
     // While they differ, wantGait is sent again every frame until our graph takes it.
@@ -1546,6 +1547,21 @@ void playEvent(NetId id, const std::string& name) {
     if (!g_events || !g_place || !m.haveTarget || m.hostDead) return;
     auto* actor = m.localRef ? loadedActor(m.localRef) : nullptr;
     if (!actor || isDead(actor)) return;
+    // Sitting down, lying down, getting up, paired animations: the host's game prepared its
+    // actor for these (put it into the furniture, loaded the furniture's animations). Ours
+    // is not prepared, or is only just going in on its own. Dec 21 test: the host's
+    // 'sitStartFromStand' replayed on a raider half a second after our own game had sat it
+    // down crashed the game inside the animation system.
+    if (animEventNeedsGameSetup(name)) {
+        ++m.eventsHeld;
+        if (m.eventLogs < 40) {
+            ++m.eventLogs;
+            LOG_D(Sync, "npc {:08X} ({}): the host's '{}' not replayed: it only works on an actor the game has "
+                        "put into furniture or paired up itself ({} such so far)",
+                  m.refForm, m.name, name, m.eventsHeld);
+        }
+        return;
+    }
     bool taken = false;
     {
         anim_spy::Origin origin("the host's npc event");

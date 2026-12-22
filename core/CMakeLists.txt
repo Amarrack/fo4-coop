@@ -11,7 +11,8 @@ add_library(wp_core STATIC
   src/client_session.cpp
   src/diagnostics.cpp
   src/zip_writer.cpp
-  src/threat.cpp)
+  src/threat.cpp
+  src/anim_filter.cpp)
 
 target_include_directories(wp_core PUBLIC include)
 target_include_directories(wp_core PRIVATE ${enet_SOURCE_DIR}/include)
