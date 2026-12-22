@@ -15,7 +15,6 @@ inline constexpr std::uint16_t kProtocolVersion = 31;  // 31: LockState (a lock 
                                                        //     Encounter (the host's random encounter runs in every guest's game too);
                                                        //     QuestReward (what a talk or a quest hands one player, every player gets)
                                                        // 30: Thrown (grenades and mines fly, lie and blow up the same for everyone)
-                                                       // 30: Thrown (grenades and mines fly, lie and blow up the same for everyone)
                                                        // 29: WorkshopChange (settlement building: placed, moved, scrapped, stored)
                                                        // 28: KillXp (kill XP paid to every player); Collected.ref (the world's copy
                                                        //     of a picked-up collectible goes for everyone); CatchUp (after a loading
