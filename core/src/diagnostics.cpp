@@ -74,6 +74,7 @@ std::string msgTypeName(std::uint8_t type) {
         case MsgType::QuestProgress: return "QuestProgress";
         case MsgType::RadioLine: return "RadioLine";
         case MsgType::KillXp: return "KillXp";
+        case MsgType::QuestReward: return "QuestReward";
         case MsgType::CatchUp: return "CatchUp";
         case MsgType::NpcGear: return "NpcGear";
         case MsgType::WorkshopChange: return "WorkshopChange";

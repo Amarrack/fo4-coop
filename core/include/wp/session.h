@@ -93,6 +93,9 @@ struct SessionCallbacks {
     // Another player's game paid kill XP for an actor: ours pays the same unless it already
     // did (see KillXp).
     std::function<void(const KillXp&)>                   onKillXp;
+    // Another player was handed a reward in a talk or by a quest: our game gives our own
+    // player the same unless it already did (see QuestReward).
+    std::function<void(const QuestReward&)>              onQuestReward;
     // Guest: what one of the host's actors wears and holds (NpcGear).
     std::function<void(const NpcGear&)>                  onNpcGear;
     // Guest: a random encounter the host's game runs, and who fills its roles (Encounter).
@@ -230,6 +233,9 @@ public:
     void sendRadio(const RadioLine& line);
     // Our own game paid `xp` kill XP for actor `actor` (our id of it): every guest hears.
     void sendKillXp(std::uint32_t actor, std::uint16_t xp);
+    // Our own player was handed `count` of `item` as a reward (`quest`: the quest that
+    // moved on with it, 0 = a talk only): every guest hears.
+    void sendQuestReward(std::uint32_t item, std::uint32_t count, std::uint32_t quest);
     // What one of our actors wears and holds, to every guest.
     void sendNpcGear(const NpcGear& gear);
     // A random encounter our game runs (or stopped running), to every guest.
@@ -441,6 +447,9 @@ public:
     // Our own game paid `xp` kill XP for actor `actor` (the host's id of it): the host and
     // every other guest hear.
     void sendKillXp(std::uint32_t actor, std::uint16_t xp);
+    // Our own player was handed `count` of `item` as a reward (`quest`: the quest that
+    // moved on with it, 0 = a talk only): the host and every other guest hear.
+    void sendQuestReward(std::uint32_t item, std::uint32_t count, std::uint32_t quest);
     // Our own character opened (`open`) or closed a door, a fridge, a box lid...
     // Our own character built, moved, scrapped or stored something in a settlement: the
     // host decides and passes it on.

@@ -32,6 +32,7 @@
 #include "wp/anim_filter.h"
 #include "wp/interpolation.h"
 #include "quests.h"
+#include "rewards.h"
 #include "rtti_peek.h"
 #include "xp.h"
 
@@ -2136,6 +2137,7 @@ std::vector<std::string> debugLines() {
     for (auto& line : encounters::debugLines()) lines.push_back(std::move(line));
     for (auto& line : xp::debugLines()) lines.push_back(std::move(line));
     for (auto& line : quests::debugLines()) lines.push_back(std::move(line));
+    for (auto& line : rewards::debugLines()) lines.push_back(std::move(line));
     for (auto& line : objects::debugLines()) lines.push_back(std::move(line));
     for (auto& line : throwables::debugLines()) lines.push_back(std::move(line));
     for (auto& line : triggers::debugLines()) lines.push_back(std::move(line));

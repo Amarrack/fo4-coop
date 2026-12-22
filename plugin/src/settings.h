@@ -184,6 +184,7 @@ struct Settings {
     bool                     collectibleFallback = true; // ... and its perk or stat is given directly when the item alone did not
     bool                     questSync = true;       // quest stages, objectives and completions are the party's (quests.h)
     bool                     questObjectives = true; // ... objectives too, not only stages
+    bool                     questRewards = true;    // what a talk or quest hands one player, every player is given (rewards.h)
     bool                     questCatchUp = true;    // ... and a late joiner's game catches up on this session's changes
     std::vector<std::string> questSkip = {"MQ101*", "COM*", "Followers"};  // editor IDs never shared; * = starts with
     bool                     syncDoors = true;       // doors, fridges and lids a player opens or closes do the same on every PC

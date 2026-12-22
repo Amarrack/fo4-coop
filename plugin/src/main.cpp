@@ -5,6 +5,7 @@
 
 #include "collectibles.h"
 #include "quests.h"
+#include "rewards.h"
 #include "containers.h"
 #include "doors.h"
 #include "locks.h"
@@ -142,6 +143,9 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::quests::configure(settings);
             wp::plugin::quests::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::quests::onFrame(); });
+            wp::plugin::rewards::configure(settings);
+            wp::plugin::rewards::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::rewards::onFrame(); });
             wp::plugin::doors::configure(settings);
             wp::plugin::doors::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::doors::onFrame(); });

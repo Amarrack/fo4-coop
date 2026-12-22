@@ -353,6 +353,13 @@ struct Encoder {
         w.writeU32(m.actor);
         w.writeU16(m.xp);
     }
+    void operator()(const QuestReward& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::QuestReward));
+        w.writeU8(m.player);
+        w.writeU32(m.item);
+        w.writeU32(m.count);
+        w.writeU32(m.quest);
+    }
     void operator()(const NpcGear& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::NpcGear));
         w.writeU32(m.npc);
@@ -819,6 +826,16 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.player = r.readU8();
             m.actor = r.readU32();
             m.xp = r.readU16();
+            out = m;
+            break;
+        }
+        case MsgType::QuestReward: {
+            QuestReward m;
+            m.player = r.readU8();
+            m.item = r.readU32();
+            m.count = r.readU32();
+            m.quest = r.readU32();
+            if (!validQuestReward(m)) return std::nullopt;
             out = m;
             break;
         }

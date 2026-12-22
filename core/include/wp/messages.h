@@ -12,7 +12,9 @@
 namespace wp {
 
 inline constexpr std::uint16_t kProtocolVersion = 31;  // 31: LockState (a lock opened by a terminal, a pick or a key is open for everyone);
-                                                       //     Encounter (the host's random encounter runs in every guest's game too)
+                                                       //     Encounter (the host's random encounter runs in every guest's game too);
+                                                       //     QuestReward (what a talk or a quest hands one player, every player gets)
+                                                       // 30: Thrown (grenades and mines fly, lie and blow up the same for everyone)
                                                        // 30: Thrown (grenades and mines fly, lie and blow up the same for everyone)
                                                        // 29: WorkshopChange (settlement building: placed, moved, scrapped, stored)
                                                        // 28: KillXp (kill XP paid to every player); Collected.ref (the world's copy
@@ -76,6 +78,7 @@ enum class MsgType : std::uint8_t {
     NpcGear = 70,        // fixed number, kept apart from other branches' new types
     WorkshopChange = 72, // fixed number, for the same reason
     Thrown = 73,         // fixed number, for the same reason
+    QuestReward = 74,    // fixed number, for the same reason
     LockState = 80,      // fixed number, for the same reason
     Encounter = 81,      // fixed number, for the same reason
 };
@@ -590,6 +593,28 @@ struct KillXp {
     bool          operator==(const KillXp&) const = default;
 };
 inline constexpr std::uint16_t kMaxKillXp = 5000;  // more than any one kill pays
+
+// Quest rewards are the party's (Nick, Dec 22: "I got the caps and 50 fusion cells. The
+// other player did not get those rewards"). Setting the same stage in every game pays what
+// the stage's own script pays, but many rewards are handed over by the line of dialogue
+// that was spoken (Preston's caps and fusion cells in Concord), and only one player has
+// that talk. So a game whose player was handed `count` of `item` by a script, during a
+// talk or as one of its quests moved on, says so, and every other game gives its own
+// player the same, less what its own game handed over by itself (see plugin rewards.h).
+// `quest`: the quest that moved on at that moment, 0 = none (a talk only). A guest's word
+// is passed on by the host to every other guest. Not kept for later joiners.
+struct QuestReward {
+    PlayerId      player = kNoPlayer;
+    std::uint32_t item = 0;   // the item's record (caps are an item too)
+    std::uint32_t count = 0;
+    std::uint32_t quest = 0;
+    bool          operator==(const QuestReward&) const = default;
+};
+inline constexpr std::uint32_t kMaxRewardCount = 100000;  // more than any one reward hands over
+// Records made while playing (ids from FF000000 on) mean nothing in another game.
+inline bool validQuestReward(const QuestReward& r) {
+    return r.item && r.item < 0xFF000000u && r.count && r.count <= kMaxRewardCount;
+}
 // Guest -> host: our own loading screen just ended (a door, fast travel). While a game
 // loads, what the others did nearby either reached it before the place was loaded (and
 // had nothing to work on) or was told once and never again: a container looted, an item
@@ -689,7 +714,7 @@ using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, H
                              ObjectRest, ObjectGone, Shots, WorldState, PlayerLife, StimpakRequest,
                              StimpakUsed, RespawnRequest, PartyRespawn, PlayerArea, ContainerChange,
                              ContainerContents, Collected, OpenState, TriggerEnter, Destruction, QuestProgress,
-                             RadioLine, KillXp, CatchUp, NpcGear, WorkshopChange, Thrown, LockState, Encounter>;
+                             RadioLine, KillXp, CatchUp, NpcGear, WorkshopChange, Thrown, QuestReward, LockState, Encounter>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.
