@@ -1490,6 +1490,15 @@ TEST_CASE("containers: what one player takes or puts in reaches everyone else, a
     REQUIRE(gearWire.has_value());
     CHECK((std::get<NpcGear>(*gearWire) == gear));
     CHECK(isReliable(gear));
+    // A random encounter of the host's and who fills its roles goes to the guests whole.
+    const Encounter enc{0x001942D7u, 0x00118091u, true, {{3, 0, 0x00194335u}, {7, 2, 0xFF0017E6u}}};
+    const auto encWire = decode(encode(enc));
+    REQUIRE(encWire.has_value());
+    CHECK((std::get<Encounter>(*encWire) == enc));
+    CHECK(isReliable(enc));
+    const auto over = decode(encode(Encounter{0x001942D7u, 0, false, {}}));
+    REQUIRE(over.has_value());
+    CHECK(!std::get<Encounter>(*over).running);
     ContainerContents big{box, {}};
     for (std::uint32_t i = 0; i < kMaxContainerItems + 50; ++i) big.items.push_back({0x1000u + i, static_cast<std::int32_t>(i)});
     const auto cut = decode(encode(big));
@@ -1609,6 +1618,64 @@ TEST_CASE("doors and fridges: what one player opens or closes reaches everyone e
     REQUIRE(back.has_value());
     CHECK((std::get<OpenState>(*back) == OpenState{3, door, true}));
     CHECK(isReliable(OpenState{}));
+}
+
+TEST_CASE("locks: a lock one player's game opens is open for everyone else, also for who joins later") {
+    std::vector<LockState> hostHeard, aHeard, bHeard, cHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb, cCb;
+    hostCb.onLockState = [&](const LockState& l) { hostHeard.push_back(l); };
+    aCb.onLockState = [&](const LockState& l) { aHeard.push_back(l); };
+    bCb.onLockState = [&](const LockState& l) { bHeard.push_back(l); };
+    cCb.onLockState = [&](const LockState& l) { cHeard.push_back(l); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb), c(*cNet, cfg("C", 7), cCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    const std::uint32_t gate = 0x0005C66C, safe = 0x00077A90;
+    a.sendLockState(gate, false);            // a guest opens the gate at its terminal
+    pump();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK((hostHeard[0] == LockState{a.playerId(), gate, false}));
+    CHECK(aHeard.empty());                   // not back to who did it
+    REQUIRE(bHeard.size() == 1);
+    CHECK((bHeard[0] == LockState{a.playerId(), gate, false}));
+
+    host.sendLockState(safe, false);         // the host picks a safe
+    host.sendLockState(safe, true);          // ... and a script locks it again
+    a.sendLockState(0, false);               // nothing: not sent
+    pump();
+    CHECK(hostHeard.size() == 1);
+    REQUIRE(aHeard.size() == 2);
+    CHECK((aHeard[1] == LockState{kHostPlayer, safe, true}));
+    CHECK(bHeard.size() == 3);
+
+    // Who joins later hears how things stand now: the gate unlocked, the safe locked.
+    c.join("host");
+    pump();
+    REQUIRE(cHeard.size() == 2);
+    CHECK(std::any_of(cHeard.begin(), cHeard.end(), [&](const LockState& l) { return l == LockState{kNoPlayer, gate, false}; }));
+    CHECK(std::any_of(cHeard.begin(), cHeard.end(), [&](const LockState& l) { return l == LockState{kNoPlayer, safe, true}; }));
+
+    const auto back = decode(encode(LockState{3, gate, true}));
+    REQUIRE(back.has_value());
+    CHECK((std::get<LockState>(*back) == LockState{3, gate, true}));
+    CHECK(isReliable(LockState{}));
 }
 
 TEST_CASE("triggers: a guest walking into a trigger box is told to the host only, as that guest") {
@@ -1785,6 +1852,67 @@ TEST_CASE("radio: a line the host's radio starts reaches every guest, not later 
     CHECK(std::get<RadioLine>(*back2) == heard);
     CHECK(std::get<RadioLine>(*back2).liveMs == 312);
     CHECK(isReliable(RadioLine{}));
+}
+
+TEST_CASE("quest rewards: what one player was handed reaches every other player") {
+    std::vector<QuestReward> hostHeard, aHeard, bHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb;
+    hostCb.onQuestReward = [&](const QuestReward& r) { hostHeard.push_back(r); };
+    aCb.onQuestReward = [&](const QuestReward& r) { aHeard.push_back(r); };
+    bCb.onQuestReward = [&](const QuestReward& r) { bHeard.push_back(r); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    const std::uint32_t caps = 0x0000000Fu, cells = 0x000C1897u, min00 = 0x001A001Cu;
+    // Preston paid the host: both guests hear it, the host doesn't hear itself.
+    host.sendQuestReward(caps, 100, min00);
+    host.sendQuestReward(cells, 50, min00);
+    host.sendQuestReward(0, 5, min00);              // nothing: no item
+    host.sendQuestReward(caps, 0, min00);           // nothing: none of it
+    host.sendQuestReward(0xFF001234u, 1, min00);    // nothing: made while playing, unknown elsewhere
+    host.sendQuestReward(caps, kMaxRewardCount + 1, min00);  // nothing: no reward is that big
+    pump();
+    REQUIRE(aHeard.size() == 2);
+    CHECK((aHeard[0] == QuestReward{kHostPlayer, caps, 100, min00}));
+    CHECK((aHeard[1] == QuestReward{kHostPlayer, cells, 50, min00}));
+    REQUIRE(bHeard.size() == 2);
+    CHECK(hostHeard.empty());
+
+    // Guest A was paid in a talk of its own (no quest moved on): the host and guest B hear
+    // it, named as A's; A doesn't.
+    a.sendQuestReward(caps, 25, 0);
+    pump();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK(hostHeard[0].item == caps);
+    CHECK(hostHeard[0].count == 25);
+    CHECK(hostHeard[0].quest == 0);
+    CHECK(hostHeard[0].player != kHostPlayer);
+    REQUIRE(bHeard.size() == 3);
+    CHECK(bHeard[2] == hostHeard[0]);
+    CHECK(aHeard.size() == 2);
+
+    const QuestReward sample{2, cells, 50, min00};
+    const auto back = decode(encode(sample));
+    REQUIRE(back.has_value());
+    CHECK((std::get<QuestReward>(*back) == sample));
+    CHECK_FALSE(decode(encode(QuestReward{2, 0xFF000001u, 1, 0})).has_value());
+    CHECK(isReliable(QuestReward{}));
 }
 
 TEST_CASE("kill XP: what one player's game paid for a kill reaches every other player") {

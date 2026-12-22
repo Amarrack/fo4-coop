@@ -203,6 +203,8 @@ private:
         int   suitWait = 0;               // ticks before the next look
         int   suitTries = 0;              // tries to get it in for this frame
         int   suitLook = 0;               // ticks since the last "still in?" look
+        int   suitClimb = 0;              // seconds its climb in (stage 1) has been watched
+        std::uint32_t suitHidden = 0;     // our frame switched off: its player wears the suit, the stand-in is not in
         int   suitRefits = 0;             // times its own AI took it out and it was put back
     };
 
@@ -332,6 +334,8 @@ bool scriptActivateBy(RE::TESObjectREFR* ref, RE::TESObjectREFR* by);
 // PlaceActorAtMe); `done` runs on the game thread with the new reference's id, 0 = failed.
 bool placeActor(std::uint32_t baseForm, std::function<void(std::uint32_t)> done);
 bool scriptEnable(RE::TESObjectREFR* ref, bool on);
+// Whether a script of that name (or one extending it) is attached to the reference. Any thread.
+bool hasScript(RE::TESObjectREFR* ref, const char* className);
 bool scriptDelete(RE::TESObjectREFR* ref);
 bool scriptRestrain(RE::Actor* actor, bool on);
 // Actor.StartCombat(target, abPreferredTarget = true): the enemy turns on this target.

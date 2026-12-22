@@ -120,6 +120,13 @@ struct User {
     std::string   name;       // their character's name, for "X is using this"
 };
 void setUsers(const std::vector<User>& users);
+
+// Game thread. A frame of ours switched off (hidden = true) while its player wears the
+// suit and its stand-in here would not get into it, so that no empty suit stands where
+// there is none; switched on again when its player gets out. Remembered with the blocks,
+// so a save made in between gets its frame back after the next load.
+void hideSuit(std::uint32_t ref, bool hidden);
+bool suitHidden(std::uint32_t ref);
 // Session over: every block of ours is lifted.
 void clear();
 

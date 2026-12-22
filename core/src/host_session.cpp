@@ -209,6 +209,14 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
                                          static_cast<int>(peer.id), kill->xp, kill->actor));
         if (cb_.onKillXp) cb_.onKillXp(*kill);
         broadcast(*kill, peer.id);
+    } else if (auto* reward = std::get_if<QuestReward>(&*msg)) {
+        if (!validQuestReward(*reward)) return;
+        reward->player = peer.id;         // a player speaks for itself only
+        log(LogLevel::Info, std::format("host: player {} was handed {} of {:08X} as a reward (quest {:08X}); every "
+                                        "player gets it",
+                                        static_cast<int>(peer.id), reward->count, reward->item, reward->quest));
+        if (cb_.onQuestReward) cb_.onQuestReward(*reward);
+        broadcast(*reward, peer.id);
     } else if (auto* quest = std::get_if<QuestProgress>(&*msg)) {
         if (!quest->quest || !validQuestChange(quest->what)) return;
         quest->player = peer.id;          // a player speaks for itself only
@@ -230,6 +238,12 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         noteOpenState(*door);
         if (cb_.onOpenState) cb_.onOpenState(*door);
         broadcast(*door, peer.id);
+    } else if (auto* lock = std::get_if<LockState>(&*msg)) {
+        if (!lock->ref) return;
+        lock->player = peer.id;           // a player speaks for itself only
+        noteLockState(*lock);
+        if (cb_.onLockState) cb_.onLockState(*lock);
+        broadcast(*lock, peer.id);
     } else if (auto* broke = std::get_if<Destruction>(&*msg)) {
         if (!broke->ref || !broke->stage) return;
         broke->player = peer.id;          // a player speaks for itself only
@@ -456,6 +470,8 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
         sendTo(peer, q);
     }
     // Doors, fridges and lids players opened (or closed again) before this player came.
+    // Locks first: a gate is unlocked before it swings open.
+    for (const auto& [ref, locked] : lockStates_) sendTo(peer, LockState{kNoPlayer, ref, locked});
     for (const auto& [ref, open] : openStates_) sendTo(peer, OpenState{kNoPlayer, ref, open});
     // Barrels, cars... that burnt or blew up before this player came.
     for (const auto& [ref, stage] : destruction_) sendTo(peer, Destruction{kNoPlayer, ref, stage});
@@ -473,6 +489,8 @@ void HostSession::sendCatchUp(Peer& peer) {
     if (world_) sendTo(peer, *world_);
     // Doors and lids as they were left, broken things as far as they are broken, items
     // taken from the world. Each is how it stands now: hearing it twice does no harm.
+    // Locks first: a gate is unlocked before it swings open.
+    for (const auto& [ref, locked] : lockStates_) sendTo(peer, LockState{kNoPlayer, ref, locked});
     for (const auto& [ref, open] : openStates_) sendTo(peer, OpenState{kNoPlayer, ref, open});
     for (const auto& [ref, stage] : destruction_) sendTo(peer, Destruction{kNoPlayer, ref, stage});
     std::size_t gone = 0;
@@ -482,9 +500,10 @@ void HostSession::sendCatchUp(Peer& peer) {
             ++gone;
         }
     sendWorkshops(peer);
-    log(LogLevel::Debug, std::format("host: told player {} again: {} doors/lids, {} broken things, {} items taken from the world, "
+    log(LogLevel::Debug, std::format("host: told player {} again: {} locks, {} doors/lids, {} broken things, {} items taken from the world, "
                                      "{} built or moved and {} scrapped settlement objects",
-                                     static_cast<int>(peer.id), openStates_.size(), destruction_.size(), gone, built_.size(),
+                                     static_cast<int>(peer.id), lockStates_.size(), openStates_.size(), destruction_.size(), gone,
+                                     built_.size(),
                                      scrapped_.size()));
 }
 
@@ -826,6 +845,15 @@ void HostSession::sendKillXp(std::uint32_t actor, std::uint16_t xp) {
     if (actor && xp && xp <= kMaxKillXp) broadcast(KillXp{kHostPlayer, actor, xp});
 }
 
+void HostSession::sendEncounter(const Encounter& encounter) {
+    if (encounter.quest) broadcast(encounter);
+}
+
+void HostSession::sendQuestReward(std::uint32_t item, std::uint32_t count, std::uint32_t quest) {
+    const QuestReward r{kHostPlayer, item, count, quest};
+    if (validQuestReward(r)) broadcast(r);
+}
+
 void HostSession::sendNpcGear(const NpcGear& gear) {
     if (gear.npc != kInvalidNetId) broadcast(gear);
 }
@@ -871,6 +899,17 @@ void HostSession::noteContainer(const ContainerChange& c) {
 
 void HostSession::noteOpenState(const OpenState& o) {
     if (openStates_.size() < 20000 || openStates_.count(o.ref)) openStates_[o.ref] = o.open;
+}
+
+void HostSession::noteLockState(const LockState& l) {
+    if (lockStates_.size() < 20000 || lockStates_.count(l.ref)) lockStates_[l.ref] = l.locked;
+}
+
+void HostSession::sendLockState(std::uint32_t ref, bool locked) {
+    if (!ref) return;
+    const LockState l{kHostPlayer, ref, locked};
+    noteLockState(l);
+    broadcast(l);
 }
 
 void HostSession::sendOpenState(std::uint32_t ref, bool open) {

@@ -5,11 +5,14 @@
 
 #include "collectibles.h"
 #include "quests.h"
+#include "rewards.h"
 #include "containers.h"
 #include "doors.h"
+#include "locks.h"
 #include "workshop.h"
 #include "xp.h"
 #include "triggers.h"
+#include "encounters.h"
 #include "destruction.h"
 #include "throwables.h"
 #include "radio.h"
@@ -130,6 +133,9 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::containers::install();
             wp::plugin::triggers::configure(settings);
             wp::plugin::triggers::install();
+            wp::plugin::encounters::configure(settings);
+            wp::plugin::encounters::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::encounters::onFrame(); });
             wp::plugin::main_thread::everyFrame([] { wp::plugin::containers::onFrame(); });
             wp::plugin::collectibles::configure(settings);
             wp::plugin::collectibles::install();
@@ -137,9 +143,15 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::quests::configure(settings);
             wp::plugin::quests::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::quests::onFrame(); });
+            wp::plugin::rewards::configure(settings);
+            wp::plugin::rewards::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::rewards::onFrame(); });
             wp::plugin::doors::configure(settings);
             wp::plugin::doors::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::doors::onFrame(); });
+            wp::plugin::locks::configure(settings);
+            wp::plugin::locks::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::locks::onFrame(); });
             wp::plugin::xp::configure(settings);
             wp::plugin::xp::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::xp::onFrame(); });

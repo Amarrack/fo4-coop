@@ -70,6 +70,11 @@ void frame();
 void applyGear(NetId id, const std::vector<EquippedItem>& items);
 // Guest: an animation event the host's game sent this actor.
 void playEvent(NetId id, const std::string& name);
+// Guest, game thread: our reference `ourRef` is the host's `hostRef` (the same role of a
+// random encounter both games run, encounters.h). An actor of ours shows the host's actor
+// from now on, in place of a placed copy; for anything else only the ids are matched (what
+// hostIdOf/ourIdOf answer). True when this was news.
+bool pair(std::uint32_t hostRef, std::uint32_t ourRef);
 // Guest: gives every actor back to our own game (session over).
 void clear();
 // A game was just loaded (any thread): a save made during a session keeps the copies we

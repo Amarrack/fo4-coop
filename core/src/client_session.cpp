@@ -166,14 +166,20 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (got->player != id_ && got->item && cb_.onCollected) cb_.onCollected(*got);
     } else if (auto* gear = std::get_if<NpcGear>(&*msg)) {
         if (gear->npc != kInvalidNetId && cb_.onNpcGear) cb_.onNpcGear(*gear);
+    } else if (auto* enc = std::get_if<Encounter>(&*msg)) {
+        if (enc->quest && cb_.onEncounter) cb_.onEncounter(*enc);
     } else if (auto* radio = std::get_if<RadioLine>(&*msg)) {
         if (radio->scene && radio->topic && cb_.onRadio) cb_.onRadio(*radio);
     } else if (auto* kill = std::get_if<KillXp>(&*msg)) {
         if (kill->player != id_ && kill->actor && kill->xp && kill->xp <= kMaxKillXp && cb_.onKillXp) cb_.onKillXp(*kill);
+    } else if (auto* reward = std::get_if<QuestReward>(&*msg)) {
+        if (reward->player != id_ && validQuestReward(*reward) && cb_.onQuestReward) cb_.onQuestReward(*reward);
     } else if (auto* quest = std::get_if<QuestProgress>(&*msg)) {
         if (quest->player != id_ && quest->quest && cb_.onQuest) cb_.onQuest(*quest);
     } else if (auto* door = std::get_if<OpenState>(&*msg)) {
         if (door->player != id_ && cb_.onOpenState) cb_.onOpenState(*door);
+    } else if (auto* lock = std::get_if<LockState>(&*msg)) {
+        if (lock->player != id_ && lock->ref && cb_.onLockState) cb_.onLockState(*lock);
     } else if (auto* thrown = std::get_if<Thrown>(&*msg)) {
         if (thrown->player != id_ && cb_.onThrown) cb_.onThrown(*thrown);
     } else if (auto* built = std::get_if<WorkshopChange>(&*msg)) {
@@ -337,6 +343,11 @@ void ClientSession::sendKillXp(std::uint32_t actor, std::uint16_t xp) {
     if (state_ == State::InSession && actor && xp && xp <= kMaxKillXp) send(KillXp{id_, actor, xp});
 }
 
+void ClientSession::sendQuestReward(std::uint32_t item, std::uint32_t count, std::uint32_t quest) {
+    const QuestReward r{id_, item, count, quest};
+    if (state_ == State::InSession && validQuestReward(r)) send(r);
+}
+
 void ClientSession::sendQuest(std::uint32_t quest, QuestChange what, std::uint16_t value) {
     if (state_ == State::InSession && quest && validQuestChange(what)) send(QuestProgress{id_, quest, what, value, false});
 }
@@ -350,6 +361,10 @@ void ClientSession::sendWorkshop(WorkshopChange change) {
     change.player = id_;
     send(change);
 }
+void ClientSession::sendLockState(std::uint32_t ref, bool locked) {
+    if (state_ == State::InSession && ref) send(LockState{id_, ref, locked});
+}
+
 void ClientSession::sendOpenState(std::uint32_t ref, bool open) {
     if (state_ == State::InSession && ref) send(OpenState{id_, ref, open});
 }

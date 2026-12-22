@@ -29,6 +29,17 @@
 // (GameScript::BasicEventHandler), which is hooked here: the vtable of its trigger-enter
 // and trigger-leave parts, found by asking the game's own type information.
 // INI trigger_sync.
+//
+// Random encounters (INI encounter_sync, encounter_scripts): a box of this kind doesn't
+// hold anything; its script asks the game's story manager for an encounter, and the story
+// manager picks one of many at random (a trader such as Gene with his dogs, super mutants
+// against stingwings, a camp). A guest's game running the box rolled another one than the
+// host's (Nick's test, Dec 22: Gene on the road for the friend only). So a guest's game
+// never runs such a box: not for its own walk-in (always sent to the host, also when
+// nobody is near), not when the host's game ran it, and not when the area loads (the
+// box's script is not told) until the host's game has rolled one from that box. Then the
+// guest's game runs that very encounter (encounters.h): the box is released, its script is
+// told what it missed, and the story manager lets only the host's quest start.
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -68,6 +79,19 @@ bool waking(const RE::NiPoint3& where);
 std::vector<Entered> take();
 // Game thread, host: a guest walked into a trigger box: our game runs it.
 void runForGuest(std::uint32_t trigger, std::uint8_t slot, int player);
+// Whether random encounters are the host's alone (encounter_sync with trigger_sync). Any thread.
+bool encountersHostOnly();
+// Whether the reference is a random-encounter box (one of encounter_scripts on it). Any thread.
+bool isEncounterBox(RE::TESObjectREFR* ref);
+// Game thread, guest: the host's encounter from this box is to run in our game too. From
+// now on the box's script hears everything in our game, and is told at once what it missed
+// so far (the area loaded, we walked in); `force`: told all of it whether missed or not.
+// False (and why in `said`) when the box isn't there in our game.
+bool releaseEncounterBox(std::uint32_t trigger, bool force, std::string& said);
+// Game thread, guest: the host's encounter from this box is over: its script is not told again.
+void holdEncounterBox(std::uint32_t trigger);
+// Whether we are a guest in a session right now. Any thread.
+bool guestNow();
 // The session is over (game thread).
 void clear();
 // Lines for the F6 Debug tab (any thread).

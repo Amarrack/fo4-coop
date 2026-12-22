@@ -15,7 +15,9 @@
 #include <unordered_map>
 #include <vector>
 
+#include "encounters.h"
 #include "intro_skip.h"
+#include "triggers.h"
 
 namespace wp::plugin::quests {
 namespace {
@@ -62,6 +64,8 @@ struct XpLook {
 };
 std::vector<XpLook> g_xpLooks;
 clock::time_point   g_objLookAt{}, g_summaryAt{};
+std::uint32_t       g_ownQuest = 0;  // the quest of ours that last moved on by itself, and when
+clock::time_point   g_ownAt{};
 std::uint64_t g_reported = 0, g_heard = 0, g_applied = 0, g_already = 0, g_skipped = 0, g_unknown = 0;
 float         g_xpGained = 0.f;
 int           g_logs = 0, g_hudShown = 0, g_hudHeld = 0;
@@ -122,6 +126,19 @@ bool shared(RE::TESQuest* q) {
     return !RE::TESFullName::GetFullName(*q).empty() || !q->objectives.empty();
 }
 
+// A random-encounter quest (RESceneKMK08 "Gene the reluctant dog vendor", REObjectCT03,
+// RECampLC01, RETravel..., REAssault...). With encounter_sync only the host's game rolls
+// these. One that runs in both games (encounters.h makes a guest's game run the host's) is
+// shared like any quest; one that runs in one game only is not: moving a quest on by
+// console in a game where it isn't running does nothing.
+bool encounterQuest(RE::TESQuest* q) {
+    return triggers::encountersHostOnly() && encounters::isEncounterQuestId(editorId(q));
+}
+// Guest: an encounter quest that is ours alone (not the host's running here too).
+bool encounterNotShared(RE::TESQuest* q) {
+    return encounterQuest(q) && triggers::guestNow() && !encounters::mirrored(q->GetFormID());
+}
+
 bool isDone(int s) { return s == kObjCompleted || s == kObjCompletedDisplayed; }
 bool isFailed(int s) { return s == kObjFailed || s == kObjFailedDisplayed; }
 
@@ -152,11 +169,23 @@ void expect(std::uint32_t quest, QuestChange what, std::uint16_t value) {
 }
 
 void report(RE::TESQuest* q, QuestChange what, std::uint16_t value, const char* text) {
+    if (encounterNotShared(q)) {
+        if (g_logs < 400) {
+            ++g_logs;
+            LOG_W(Sync, "encounters: our own game moved random-encounter quest {} on ({} {}), and it is not one the "
+                        "host's game runs (it started before we joined, or by a way that is not held yet); the "
+                        "others don't see it, not shared",
+                  nameOf(q), text, value);
+        }
+        return;
+    }
     if (expected(q->GetFormID(), what, value)) {
         LOG_D(Sync, "quests: {} {} {}: the party's doing, not reported back", nameOf(q), text, value);
         return;
     }
     ++g_reported;
+    g_ownQuest = q->GetFormID();
+    g_ownAt = clock::now();
     if (g_logs < 400) {
         ++g_logs;
         LOG_I(Sync, "quests: our game: {} {} {}; the whole party gets it", nameOf(q), text, value);
@@ -261,6 +290,12 @@ void run(const Todo& t) {
     if (skipped(q)) {
         ++g_skipped;
         LOG_I(Sync, "quests: {} moved {} on; it is in quest_skip, left alone", from, nameOf(q));
+        return;
+    }
+    if (encounterNotShared(q)) {
+        ++g_skipped;
+        LOG_D(Sync, "quests: {} moved random-encounter quest {} on; it doesn't run in our game, left alone", from,
+              nameOf(q));
         return;
     }
     if (p.late && !g_catchUp) {
@@ -474,12 +509,17 @@ void onFrame() {
 
 void afterLoad() { g_baseline = false; }
 
+std::uint32_t ownChange(std::chrono::milliseconds within) {
+    return g_ownQuest && clock::now() - g_ownAt < within ? g_ownQuest : 0u;
+}
+
 void clear() {
     g_active = false;
     g_baseline = false;
     g_todo.clear();
     g_expect.clear();
     g_xpLooks.clear();
+    g_ownQuest = 0;
     g_hudHeld = 0;
     publish();
     std::scoped_lock lock(g_mtx);

@@ -35,6 +35,15 @@ std::atomic<std::uint64_t> g_blastGiven{0};
 constexpr float            kBlastRange = 1750.f;   // 25 m
 constexpr std::int64_t     kBlastMs = 1500;
 
+thread_local int           t_realDamage = 0;       // RealDamage alive on this thread
+
+struct Dying {
+    std::atomic<std::uint32_t> id{0};
+    std::atomic<std::int64_t>  untilMs{0};
+};
+std::array<Dying, 16>      g_dying{};
+std::atomic<unsigned>      g_dyingNext{0};
+
 std::int64_t nowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -42,6 +51,9 @@ std::int64_t nowMs() {
 bool inBlast(RE::Actor* a) {
     const auto now = nowMs();
     if (now >= g_blastUntilMs.load(std::memory_order_relaxed)) return false;
+    const auto id = a->GetFormID();
+    for (const auto& d : g_dying)
+        if (d.id.load(std::memory_order_relaxed) == id && now < d.untilMs.load(std::memory_order_relaxed)) return false;
     const auto p = a->GetPosition();
     std::scoped_lock lock(g_blastMtx);
     for (const auto& b : g_blastList) {
@@ -97,7 +109,7 @@ void handle(RE::Actor* self, RE::Actor* attacker, float damage, const std::atomi
     // Another player's grenade going off in our game is for show (throwables.h): what it
     // takes off anyone is given back, and the game's reaction to the loss is skipped.
     // (Our own character's hits are never part of it: we may be shooting at the same enemy.)
-    if (self && (!attacker || isStandIn(attacker->GetFormID())) &&
+    if (self && t_realDamage == 0 && (!attacker || isStandIn(attacker->GetFormID())) &&
         !(g_friendlyFire.load(std::memory_order_relaxed) && isOwn(self)) && inBlast(self)) {
         Seen s;
         s.victim = self->GetFormID();
@@ -215,6 +227,16 @@ void noteBlast(float x, float y, float z) {
     *slot = {x, y, z, now + kBlastMs};
     g_blastUntilMs.store(now + kBlastMs, std::memory_order_relaxed);
 }
+
+void noteDying(std::uint32_t formId) {
+    if (!formId) return;
+    auto& d = g_dying[g_dyingNext.fetch_add(1, std::memory_order_relaxed) % g_dying.size()];
+    d.untilMs.store(nowMs() + 3000, std::memory_order_relaxed);
+    d.id.store(formId, std::memory_order_relaxed);
+}
+
+RealDamage::RealDamage() { ++t_realDamage; }
+RealDamage::~RealDamage() { --t_realDamage; }
 
 std::uint64_t blastGivenBack() { return g_blastGiven.load(std::memory_order_relaxed); }
 

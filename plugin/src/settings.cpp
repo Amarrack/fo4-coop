@@ -204,7 +204,13 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "share_collectibles") s.shareCollectibles = toBool(val);
         else if (key == "collectible_fallback") s.collectibleFallback = toBool(val);
         else if (key == "sync_doors") s.syncDoors = toBool(val);
+        else if (key == "sync_locks") s.syncLocks = toBool(val);
         else if (key == "trigger_sync") s.triggerSync = toBool(val);
+        else if (key == "encounter_sync") s.encounterSync = toBool(val);
+        else if (key == "encounter_scripts") s.encounterScripts = splitList(val);
+        else if (key == "npc_fetch") s.npcFetch = toBool(val);
+        else if (key == "encounter_mirror") s.encounterMirror = toBool(val);
+        else if (key == "encounter_skip_code") s.encounterSkipCode = std::stoi(val);
         else if (key == "sync_throws") s.syncThrows = toBool(val);
         else if (key == "standin_grenade_defuse") s.standinGrenadeDefuse = toBool(val);
         else if (key == "sync_destruction") s.syncDestruction = toBool(val);
@@ -223,6 +229,7 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "force_difficulty") s.forceDifficulty = toBool(val);
         else if (key == "quest_sync") s.questSync = toBool(val);
         else if (key == "quest_objectives") s.questObjectives = toBool(val);
+        else if (key == "quest_rewards") s.questRewards = toBool(val);
         else if (key == "quest_catch_up") s.questCatchUp = toBool(val);
         else if (key == "quest_skip") s.questSkip = splitList(val);
         else if (key == "restore_difficulty") s.restoreDifficulty = toBool(val);

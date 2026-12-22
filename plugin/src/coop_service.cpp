@@ -5,11 +5,14 @@
 #include "anim_spy.h"
 #include "collectibles.h"
 #include "quests.h"
+#include "rewards.h"
 #include "containers.h"
 #include "doors.h"
+#include "locks.h"
 #include "workshop.h"
 #include "xp.h"
 #include "triggers.h"
+#include "encounters.h"
 #include "destruction.h"
 #include "throwables.h"
 #include "radio.h"
@@ -132,7 +135,9 @@ void CoopService::configure(const Settings& s) {
     containers::configure(s);
     collectibles::configure(s);
     quests::configure(s);
+    rewards::configure(s);
     doors::configure(s);
+    locks::configure(s);
     xp::configure(s);
     destruction::configure(s);
     throwables::configure(s);
@@ -166,7 +171,9 @@ void CoopService::start(const Settings& s) {
     containers::configure(s);
     collectibles::configure(s);
     quests::configure(s);
+    rewards::configure(s);
     doors::configure(s);
+    locks::configure(s);
     xp::configure(s);
     destruction::configure(s);
     throwables::configure(s);
@@ -724,6 +731,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         main_thread::postKeep([g, who] { collectibles::apply(g, who); });
     };
     cb.onOpenState = [](const OpenState& o) { main_thread::postKeep([o] { doors::apply(o); }); };
+    cb.onLockState = [](const LockState& l) { main_thread::postKeep([l] { locks::apply(l); }); };
     // A quest moved on in another player's game: ours does the same (see quests.h).
     cb.onQuest = [&names](const QuestProgress& q) {
         std::string who;
@@ -732,6 +740,13 @@ void CoopService::Impl::run(std::stop_token stop) {
             who = it != names.end() ? it->second : std::format("Player {}", static_cast<int>(q.player));
         }
         main_thread::postKeep([q, who] { quests::apply(q, who); });
+    };
+    // Another player was handed a reward in a talk or by a quest: our player gets the same
+    // unless our own game handed it over too (see rewards.h).
+    cb.onQuestReward = [&names](const QuestReward& r) {
+        const auto it = names.find(r.player);
+        std::string who = it != names.end() ? it->second : std::format("Player {}", static_cast<int>(r.player));
+        main_thread::postKeep([r, who] { rewards::heard(r, who); });
     };
     // Host: a guest walked into a trigger box (an ambush ...); our game runs it. Guest:
     // the host's game ran one; ours runs it too (triggers.h).
@@ -742,6 +757,8 @@ void CoopService::Impl::run(std::stop_token stop) {
             else triggers::runForHost(t.trigger, t.slot, static_cast<int>(t.player));
         });
     };
+    // Guest: a random encounter the host's game runs; ours runs the same one (encounters.h).
+    cb.onEncounter = [](const Encounter& e) { main_thread::postKeep([e] { encounters::apply(e); }); };
     // Barrels, cars... another player's game saw burn or blow up (see destruction.h).
     cb.onDestruction = [](const Destruction& d) { main_thread::postKeep([d] { destruction::apply(d); }); };
     // A grenade or mine another player threw: where it is, how it ended (see throwables.h).
@@ -1096,11 +1113,22 @@ void CoopService::Impl::run(std::stop_token stop) {
                 if (host) host->sendQuest(c.quest, c.what, c.value);
                 else guest->sendQuest(c.quest, c.what, c.value);
             }
+            // What a talk or a quest handed our own player: every player gets the same (rewards.h).
+            for (const auto& r : rewards::take()) {
+                if (host) host->sendQuestReward(r.item, r.count, r.quest);
+                else guest->sendQuestReward(r.item, r.count, r.quest);
+            }
             // Kill XP our own game paid: every player gets the same (xp.h).
             xp::setHost(host.has_value());
             for (const auto& k : xp::take()) {
                 if (host) host->sendKillXp(k.actor, k.xp);
                 else guest->sendKillXp(k.actor, k.xp);
+            }
+            // Locks our game saw opened or locked again (before the doors: a gate is unlocked
+            // before it swings open).
+            for (const auto& l : locks::take()) {
+                if (host) host->sendLockState(l.ref, l.locked);
+                else guest->sendLockState(l.ref, l.locked);
             }
             // Doors, fridges and lids our own character opened or closed.
             for (const auto& d : doors::take()) {
@@ -1117,6 +1145,11 @@ void CoopService::Impl::run(std::stop_token stop) {
         } else {
             for (const auto& r : triggers::takeRan())
                 host->sendTriggerRan(r.trigger, r.slot, static_cast<PlayerId>(r.who));
+        }
+        // Random encounters our game runs: every guest's game runs the same ones (encounters.h).
+        encounters::setRole(!host && inSession, host && inSession);
+        if (host) {
+            for (const auto& e : encounters::take()) host->sendEncounter(e);
         }
         // Radio lines our game started: as the host, every guest's radio plays them too.
         radio::setRole(!host && inSession, host && inSession);
@@ -1429,9 +1462,12 @@ void CoopService::Impl::run(std::stop_token stop) {
         containers::clear();
         collectibles::clear();
         quests::clear();
+        rewards::clear();
         doors::clear();
+        locks::clear();
         xp::clear();
         triggers::clear();
+        encounters::clear();
         destruction::clear();
         throwables::clear();
         workshop::clear();

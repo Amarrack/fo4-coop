@@ -43,6 +43,8 @@ constexpr float kHeightSlack = 150.0f;     // teleport mode keeps the game's own
 constexpr float kFollowSnapDistance = 1500.0f;  // walking modes: jump only when this far behind
 constexpr float kMinFollowGap = 100.0f;  // follow mode never aims closer than this to us
 constexpr float kArriveDistance = 80.0f;   // closer than this and not moving: stand still
+constexpr int   kSuitClimbSeconds = 14;    // a stand-in climbing into power armor is given this long
+constexpr float kSuitWalkedMeters = 3.0f;  // its player this far from the frame: in the suit and walking
 
 RE::BSTSmartPointer<RE::BSScript::IVirtualMachine> vm() {
     auto* game = RE::GameVM::GetSingleton();
@@ -2096,11 +2098,14 @@ void Puppets::remove(Puppet& p) {
     p.seatWait = 0;
     p.seatTries = 0;
     p.seatCheck = false;
+    if (p.suitHidden) furniture::hideSuit(p.suitHidden, false);
+    p.suitHidden = 0;
     p.suitRef = 0;
     p.suitStage = 0;
     p.suitWait = 0;
     p.suitTries = 0;
     p.suitLook = 0;
+    p.suitClimb = 0;
     p.suitRefits = 0;
     p.suitGaveUp = 0;
 }
@@ -2111,6 +2116,26 @@ void Puppets::remove(Puppet& p) {
 bool Puppets::suit(RE::Actor* actor, Puppet& p, const ActorState& s) {
     const std::uint32_t want = p.suitGaveUp != p.suitUse ? p.suitUse : 0;
     if (!p.suitUse) p.suitGaveUp = 0;
+    // A frame switched off because the stand-in would not get in: back when its player is
+    // out of the suit (or in another one), where the stand-in stands, as its player's is.
+    if (p.suitHidden && !furniture::suitHidden(p.suitHidden)) {
+        p.suitHidden = 0;  // a loaded save has its own word on the frame: from the start again
+        p.suitGaveUp = 0;
+    }
+    if (p.suitHidden && p.suitHidden != p.suitUse) {
+        if (auto* form = RE::TESForm::GetFormByID(p.suitHidden); form && form->As<RE::TESObjectREFR>())
+            intro_skip::runConsole(std::format("\"{:08X}\".moveto \"{:08X}\"", p.suitHidden, actor->GetFormID()));
+        furniture::hideSuit(p.suitHidden, false);
+        p.suitHidden = 0;
+    }
+    // No empty suit stands where its player walks around in it: the frame is switched off.
+    auto giveUp = [&](std::uint32_t frame) {
+        p.suitGaveUp = frame;
+        p.suitRef = 0;
+        p.suitStage = 0;
+        p.suitHidden = frame;
+        furniture::hideSuit(frame, true);
+    };
     const bool busy = p.suitStage == 1 || p.suitStage == 2 || p.suitStage == 4;
     if (p.suitWait > 0) {
         --p.suitWait;
@@ -2188,7 +2213,10 @@ bool Puppets::suit(RE::Actor* actor, Puppet& p, const ActorState& s) {
               p.suitTries, sent ? "call sent" : "call NOT sent");
         p.suitRef = want;
         p.suitStage = animated ? 1 : 2;
-        p.suitWait = (animated ? 4 : 2) * kTickRate;
+        p.suitClimb = 0;
+        // Climbing in takes the game about ten seconds (12 s from the key to "in" on its
+        // player's PC, Dec 22): looked at every second, not once after four.
+        p.suitWait = (animated ? 1 : 2) * kTickRate;
         return true;
     }
     if (p.suitStage == 1 || p.suitStage == 2) {
@@ -2200,19 +2228,35 @@ bool Puppets::suit(RE::Actor* actor, Puppet& p, const ActorState& s) {
             fresh();
             return false;
         }
+        if (p.suitStage == 1) {
+            // Still climbing? Its player walking away from where the frame stands is in the
+            // suit already (we may have heard of it only then): no more waiting.
+            ++p.suitClimb;
+            const float away = frame ? dist2d(frame->GetPosition(), s.pos) / 70.f : 0.f;
+            if (away > kSuitWalkedMeters && p.suitClimb >= 2) {
+                LOG_I(Sync, "power armor: avatar {}'s player is {:.1f} m from {:08X}, so in the suit and walking, {} s into "
+                            "its stand-in's climb; put in at once instead",
+                      s.id, away, want, p.suitClimb);
+                p.suitRef = 0;  // the next update puts it in at once
+                p.suitStage = 0;
+                return true;
+            }
+            if (p.suitClimb < kSuitClimbSeconds) {
+                p.suitWait = kTickRate;
+                return true;
+            }
+        }
         if (p.suitTries < 3) {
             LOG_W(Sync, "power armor: avatar {}'s stand-in did NOT get into {:08X} ({}); trying again at once", s.id, want,
-                  p.suitStage == 1 ? "climbing in" : "put in at once");
+                  p.suitStage == 1 ? std::format("climbing in, {} s", p.suitClimb) : std::string("put in at once"));
             p.suitRef = 0;  // the next update puts it in again
             p.suitStage = 0;
             return true;
         }
-        LOG_W(Sync, "power armor: avatar {}'s stand-in did NOT get into {:08X} after {} tries; it stays out, and the "
-                    "frame stays blocked here while its player wears it",
+        LOG_W(Sync, "power armor: avatar {}'s stand-in did NOT get into {:08X} after {} tries; it stays out, and our "
+                    "frame is switched off and blocked here while its player wears the suit",
               s.id, want, p.suitTries);
-        p.suitGaveUp = want;
-        p.suitRef = 0;
-        p.suitStage = 0;
+        giveUp(want);
         return false;
     }
     if (p.suitStage == 3 && ++p.suitLook >= kTickRate) {
@@ -2230,11 +2274,10 @@ bool Puppets::suit(RE::Actor* actor, Puppet& p, const ActorState& s) {
                 p.suitWait = 2 * kTickRate;
                 return true;
             }
-            LOG_W(Sync, "power armor: avatar {}'s stand-in keeps leaving {:08X}; it stays out, the frame stays blocked here",
+            LOG_W(Sync, "power armor: avatar {}'s stand-in keeps leaving {:08X}; it stays out, our frame is switched off "
+                        "and blocked here while its player wears the suit",
                   s.id, want);
-            p.suitGaveUp = want;
-            p.suitRef = 0;
-            p.suitStage = 0;
+            giveUp(want);
         }
     }
     return false;
@@ -2587,6 +2630,10 @@ bool scriptSetAngle(RE::TESObjectREFR* ref, float ax, float ay, float az) { retu
 // ObjectReference.SetMotionType(aeMotionType, abAllowActivate): 1 = dynamic (physics moves it), 2 = keyframed (only we do).
 bool scriptSetMotionType(RE::TESObjectREFR* ref, int type) { return ref && fire(ref, "SetMotionType", type, true); }
 
+bool hasScript(RE::TESObjectREFR* ref, const char* className) {
+    return ref && className && *className && boundObject(ref, className) != nullptr;
+}
+
 bool scriptEnable(RE::TESObjectREFR* ref, bool on) { return ref && fire(ref, on ? "Enable" : "Disable", false); }
 bool scriptDelete(RE::TESObjectREFR* ref) { return ref && fire(ref, "Delete"); }
 bool scriptRestrain(RE::Actor* actor, bool on) { return actor && fire(actor, "SetRestrained", on); }
@@ -2615,8 +2662,24 @@ bool scriptBlockActivation(RE::TESObjectREFR* ref, bool blocked, bool hideText) 
 bool scriptSnapInto(RE::Actor* actor, RE::TESObjectREFR* furniture) {
     return actor && furniture && fire(actor, "SnapIntoInteraction", furniture);
 }
+// Actor.SwitchToPowerArmor(frame): the actor is in that suit at once (the frame comes to
+// it); no frame = out of its suit. Through the console's CallFunction: our own script call
+// with the frame as its argument was thrown out by the game on both PCs in the Dec 22 test
+// ("Type mismatch for argument 1" in the Papyrus log, at the second of every try), so no
+// stand-in ever got in and the empty frame stayed where it stood. The console finds the
+// frame by its id itself.
 bool scriptSwitchToPowerArmor(RE::Actor* actor, RE::TESObjectREFR* frame) {
-    return actor && fire(actor, "SwitchToPowerArmor", frame);  // null frame = None: get out
+    if (!actor) return false;
+    if (frame) {
+        intro_skip::runConsole(std::format("\"{:08X}\".cf \"Actor.SwitchToPowerArmor\" {:08X}", actor->GetFormID(),
+                                           frame->GetFormID()));
+        return true;
+    }
+    // Out: the console call without a frame, and our own call with None (no object to
+    // mistype). Either one is enough, and a second "get out" does nothing.
+    intro_skip::runConsole(std::format("\"{:08X}\".cf \"Actor.SwitchToPowerArmor\"", actor->GetFormID()));
+    fire(actor, "SwitchToPowerArmor", static_cast<RE::TESObjectREFR*>(nullptr));
+    return true;
 }
 bool scriptActivateBy(RE::TESObjectREFR* ref, RE::TESObjectREFR* by) {
     return ref && by && fire(ref, "Activate", by, true);

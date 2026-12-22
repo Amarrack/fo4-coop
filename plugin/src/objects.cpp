@@ -2014,6 +2014,12 @@ std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyBodies(float meters) {
         true);
 }
 
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyLocks(float meters) {
+    return nearbyRefs(meters, false, 600, [](RE::TESObjectREFR* ref, RE::TESBoundObject*) {
+        return !ref->As<RE::Actor>() && ref->extraList && ref->extraList->HasType(RE::EXTRA_DATA_TYPE::kLock);
+    });
+}
+
 std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyBreakables(float meters) {
     return nearbyRefs(meters, false, 600, [](RE::TESObjectREFR* ref, RE::TESBoundObject* base) {
         // Characters break in their own way (limbs, death), synced elsewhere.

@@ -1,4 +1,5 @@
 #include "intro_skip.h"
+#include "rewards.h"
 
 #include <atomic>
 #include <chrono>
@@ -9,6 +10,7 @@
 #include <deque>
 #include <mutex>
 #include <sstream>
+#include <string_view>
 
 #include "diag.h"
 #include "main_thread.h"
@@ -400,6 +402,16 @@ void runConsole(const std::string& command) {
         return;
     }
     LOG_I(Core, "console: {}", command);
+    // What this mod adds to our own player is no reward of the game's (rewards.h).
+    if (constexpr std::string_view add = "player.additem "; command.rfind(add, 0) == 0) {
+        const char* at = command.c_str() + add.size();
+        if (*at == '"') ++at;
+        char* end = nullptr;
+        const auto item = std::strtoul(at, &end, 16);
+        if (end && *end == '"') ++end;
+        const auto count = end && end != at ? std::strtoul(end, nullptr, 10) : 0ul;
+        if (item && count) rewards::ours(static_cast<std::uint32_t>(item), static_cast<std::uint32_t>(count));
+    }
     script->SetText(command);
     RE::ScriptCompiler compiler;
     script->CompileAndRun(&compiler, RE::COMPILER_NAME::kSystemWindow, nullptr);

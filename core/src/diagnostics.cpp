@@ -68,15 +68,18 @@ std::string msgTypeName(std::uint8_t type) {
         case MsgType::ContainerContents: return "ContainerContents";
         case MsgType::Collected: return "Collected";
         case MsgType::OpenState: return "OpenState";
+        case MsgType::LockState: return "LockState";
         case MsgType::TriggerEnter: return "TriggerEnter";
         case MsgType::Destruction: return "Destruction";
         case MsgType::QuestProgress: return "QuestProgress";
         case MsgType::RadioLine: return "RadioLine";
         case MsgType::KillXp: return "KillXp";
+        case MsgType::QuestReward: return "QuestReward";
         case MsgType::CatchUp: return "CatchUp";
         case MsgType::NpcGear: return "NpcGear";
         case MsgType::WorkshopChange: return "WorkshopChange";
         case MsgType::Thrown: return "Thrown";
+        case MsgType::Encounter: return "Encounter";
     }
     return "type " + std::to_string(type);
 }
