@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "rtti_peek.h"
+#include "xp.h"
 
 namespace wp::plugin::party_hits {
 namespace {
@@ -27,7 +28,10 @@ std::atomic<bool>                         g_friendlyFire{false};
 struct Blast {
     float        x = 0, y = 0, z = 0;
     std::int64_t untilMs = 0;
+    bool         counts = false;  // we host: what it takes off anyone outside the party stays off
 };
+std::atomic<bool>          g_weHost{false};
+std::atomic<std::uint64_t> g_blastKept{0}, g_blastKills{0};
 std::mutex                 g_blastMtx;
 std::array<Blast, 8>       g_blastList{};          // under g_blastMtx
 std::atomic<std::int64_t>  g_blastUntilMs{0};      // the latest end of any: no lock taken when none is live
@@ -48,20 +52,22 @@ std::int64_t nowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-bool inBlast(RE::Actor* a) {
+// 0 = in none, 1 = in one that is for show, 2 = in one whose damage counts here.
+int inBlast(RE::Actor* a, bool dyingToo = false) {
     const auto now = nowMs();
-    if (now >= g_blastUntilMs.load(std::memory_order_relaxed)) return false;
+    if (now >= g_blastUntilMs.load(std::memory_order_relaxed)) return 0;
     const auto id = a->GetFormID();
     for (const auto& d : g_dying)
-        if (d.id.load(std::memory_order_relaxed) == id && now < d.untilMs.load(std::memory_order_relaxed)) return false;
+        if (!dyingToo && d.id.load(std::memory_order_relaxed) == id && now < d.untilMs.load(std::memory_order_relaxed))
+            return 0;
     const auto p = a->GetPosition();
     std::scoped_lock lock(g_blastMtx);
     for (const auto& b : g_blastList) {
         if (now >= b.untilMs) continue;
         const float dx = p.x - b.x, dy = p.y - b.y, dz = p.z - b.z;
-        if (dx * dx + dy * dy + dz * dz < kBlastRange * kBlastRange) return true;
+        if (dx * dx + dy * dy + dz * dz < kBlastRange * kBlastRange) return b.counts ? 2 : 1;
     }
-    return false;
+    return 0;
 }
 std::atomic<health_t>                     g_origActor{nullptr}, g_origPlayer{nullptr};
 std::array<std::atomic<std::uint32_t>, 8> g_standInIds{};
@@ -73,6 +79,7 @@ struct Seen {
     std::uint32_t victim = 0, attacker = 0;
     float         damage = 0, before = 0, after = 0;
     bool          party = false;  // attacker was one of the party: given back
+    bool          kept = false;   // lost to another player's grenade on the host: it counts
     bool          blast = false;  // lost to an explosion set off for show: given back
 };
 std::mutex        g_mtx;
@@ -110,19 +117,39 @@ void handle(RE::Actor* self, RE::Actor* attacker, float damage, const std::atomi
     // takes off anyone is given back, and the game's reaction to the loss is skipped.
     // (Our own character's hits are never part of it: we may be shooting at the same enemy.)
     if (self && t_realDamage == 0 && (!attacker || isStandIn(attacker->GetFormID())) &&
-        !(g_friendlyFire.load(std::memory_order_relaxed) && isOwn(self)) && inBlast(self)) {
-        Seen s;
-        s.victim = self->GetFormID();
-        s.attacker = attacker ? attacker->GetFormID() : 0;
-        s.damage = damage;
-        s.before = health(self);
-        auto* avs = RE::ActorValue::GetSingleton();
-        if (avs && avs->health) self->RestoreActorValue(*avs->health, std::fabs(damage));
-        s.blast = true;
-        s.after = health(self);
-        g_blastGiven.fetch_add(1, std::memory_order_relaxed);
-        keep(s);
-        return;
+        !(g_friendlyFire.load(std::memory_order_relaxed) && isOwn(self))) {
+        if (const int blast = inBlast(self)) {
+            Seen s;
+            s.victim = self->GetFormID();
+            s.attacker = attacker ? attacker->GetFormID() : 0;
+            s.damage = damage;
+            s.before = health(self);
+            // On the host, what the grenade does to anyone outside the party is the real thing:
+            // the host's game has the last word on every enemy's health anyway, and it works
+            // the blast out for itself. Dec 22 test (second): the thrower's own game took
+            // nothing off a Bloodbug 0.8 m from his grenade, the host's copy of the blast took
+            // 148 off it and gave it back, so the grenade did nothing for anybody.
+            if (blast == 2 && !isParty(self)) {
+                // Killed by it: the party's kill, said before the game lets it die.
+                if (s.before <= 0.f) {
+                    xp::notePartyKill(s.victim, "a guest's grenade");
+                    g_blastKills.fetch_add(1, std::memory_order_relaxed);
+                }
+                if (call) call(self, attacker, damage);
+                s.kept = true;
+                s.after = health(self);
+                g_blastKept.fetch_add(1, std::memory_order_relaxed);
+                keep(s);
+                return;
+            }
+            auto* avs = RE::ActorValue::GetSingleton();
+            if (avs && avs->health) self->RestoreActorValue(*avs->health, std::fabs(damage));
+            s.blast = true;
+            s.after = health(self);
+            g_blastGiven.fetch_add(1, std::memory_order_relaxed);
+            keep(s);
+            return;
+        }
     }
     // Only a party member being hurt is looked at; every other actor goes straight through.
     if (!g_on.load(std::memory_order_relaxed) || !self || !isParty(self)) {
@@ -224,7 +251,7 @@ void noteBlast(float x, float y, float z) {
     auto* slot = &g_blastList[0];
     for (auto& b : g_blastList)
         if (b.untilMs < slot->untilMs) slot = &b;  // the one that ended longest ago
-    *slot = {x, y, z, now + kBlastMs};
+    *slot = {x, y, z, now + kBlastMs, g_weHost.load(std::memory_order_relaxed)};
     g_blastUntilMs.store(now + kBlastMs, std::memory_order_relaxed);
 }
 
@@ -237,6 +264,11 @@ void noteDying(std::uint32_t formId) {
 
 RealDamage::RealDamage() { ++t_realDamage; }
 RealDamage::~RealDamage() { --t_realDamage; }
+
+void setHost(bool weHost) { g_weHost.store(weHost, std::memory_order_relaxed); }
+bool blastCounts() { return g_weHost.load(std::memory_order_relaxed); }
+bool inCountingBlast(RE::Actor* actor) { return actor && inBlast(actor, true) == 2; }
+std::uint64_t blastKept() { return g_blastKept.load(std::memory_order_relaxed); }
 
 std::uint64_t blastGivenBack() { return g_blastGiven.load(std::memory_order_relaxed); }
 
@@ -259,6 +291,14 @@ void onFrame() {
         seen.swap(g_seen);
     }
     for (const auto& s : seen) {
+        if (s.kept) {
+            if (g_blastLogged++ < 80)
+                LOG_I(Sync, "party hits: {} lost {:.1f} health to another player's grenade going off here; we host, so it "
+                            "counts (health now {:.0f}{}; {} such so far, {} kills)",
+                      name(s.victim), std::fabs(s.damage), s.after, s.before <= 0.f ? ", it dies: the party's kill" : "",
+                      g_blastKept.load(), g_blastKills.load());
+            continue;
+        }
         // Party-on-party hits always (they are rare and are the point); others, the first 60.
         if (s.blast) {
             if (g_blastLogged++ < 80)

@@ -1976,7 +1976,17 @@ void applyHit(std::uint32_t refForm, float fraction, NetId attacker) {
     if (maxHp <= 0.f) return;
     const float points = (std::min)(fraction, 1.2f) * maxHp;
     const float before = actor->GetActorValue(*avs->health);
-    // Real also when it lands beside that player's grenade going off here for show.
+    // Inside that player's grenade going off here, our own game has already taken off what
+    // the blast does (party_hits: on the host it counts), so the thrower's word for the same
+    // blast is left out, unless it says the actor died: then it dies here too.
+    if (party_hits::inCountingBlast(actor) && points < before) {
+        if (logs++ < 200)
+            LOG_D(Sync, "npcs: {:08X} ({}) hit by {} for {:.0f} inside that player's grenade blast: left out, our own game "
+                        "counted the blast (health {:.0f})",
+                  refForm, nameOf(actor), by, points, before);
+        return;
+    }
+    // Real also when it lands beside that player's grenade going off here.
     const party_hits::RealDamage real;
     actor->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, *avs->health, -points);
     const float after = actor->GetActorValue(*avs->health);
