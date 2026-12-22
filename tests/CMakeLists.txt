@@ -7,6 +7,7 @@ add_executable(wp_tests
   test_session.cpp
   test_enet.cpp
   test_diagnostics.cpp
-  test_threat.cpp)
+  test_threat.cpp
+  test_anim_filter.cpp)
 target_link_libraries(wp_tests PRIVATE wp_core doctest::doctest)
 add_test(NAME wp_tests COMMAND wp_tests)
