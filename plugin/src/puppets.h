@@ -203,6 +203,8 @@ private:
         int   suitWait = 0;               // ticks before the next look
         int   suitTries = 0;              // tries to get it in for this frame
         int   suitLook = 0;               // ticks since the last "still in?" look
+        int   suitClimb = 0;              // seconds its climb in (stage 1) has been watched
+        std::uint32_t suitHidden = 0;     // our frame switched off: its player wears the suit, the stand-in is not in
         int   suitRefits = 0;             // times its own AI took it out and it was put back
     };
 

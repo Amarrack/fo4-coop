@@ -31,8 +31,11 @@ std::atomic<bool> g_sync{true}, g_lock{true}, g_installed{false}, g_suits{true},
 // Power armor. g_suitEnter: the frame our character just started getting into (from the
 // furniture event, any thread). g_suitNow: what ownSuit() last said (game thread).
 // The atomics answer suitTransfer() on whatever thread the container event comes.
-constexpr auto kSuitEnterWindow = std::chrono::seconds(8);    // getting in takes about 3 s
+// Getting in takes long: 9.4 s from the furniture event to "in" in the Dec 22 test, where
+// the old 8 s let go of the suit for a second and a half in the middle of it.
+constexpr auto kSuitEnterWindow = std::chrono::seconds(15);
 constexpr auto kSuitRecentWindow = std::chrono::seconds(10);  // pieces go back into the frame on the way out
+constexpr std::int64_t kSuitLeaveMs = 6000;  // the way out took 3.4 s in the Dec 22 test
 struct SuitEnter {
     Seat              seat;
     clock::time_point at{};
@@ -56,6 +59,10 @@ std::atomic<std::uint32_t> g_activated{0};  // a reference our character just tr
 // Game thread only.
 std::unordered_map<std::uint32_t, std::string> g_blocked;  // our references blocked now -> who is on it
 std::set<std::uint32_t>                        g_stale;     // blocked in an earlier session, to lift
+// Frames of ours switched off because their player wears the suit and its stand-in would
+// not get in (hideSuit), and those a save kept so from an earlier session.
+std::set<std::uint32_t> g_hidden, g_staleHidden;
+std::uint64_t           g_hides = 0, g_shows = 0;
 clock::time_point g_staleAt{};
 int               g_staleTries = 0;
 std::uint64_t     g_blocks = 0, g_unblocks = 0, g_refused = 0;
@@ -94,22 +101,39 @@ void writeLocks() {
     std::ofstream out(kLocksFile, std::ios::trunc);
     if (!out) return;
     out << "; WastelandParty: furniture blocked because another player was using it. Lifted after the next load.\n";
-    for (const auto& [id, who] : g_blocked) out << std::format("{:08X}\n", id);
-    for (const auto id : g_stale) out << std::format("{:08X}\n", id);
+    out << "; \"hidden\": a power armor frame switched off while its player wore the suit. Switched on again too.\n";
+    std::set<std::uint32_t> all;
+    for (const auto& [id, who] : g_blocked) all.insert(id);
+    all.insert(g_stale.begin(), g_stale.end());
+    all.insert(g_hidden.begin(), g_hidden.end());
+    all.insert(g_staleHidden.begin(), g_staleHidden.end());
+    for (const auto id : all)
+        out << std::format("{:08X}{}\n", id, g_hidden.contains(id) || g_staleHidden.contains(id) ? " hidden" : "");
 }
 
-std::set<std::uint32_t> readLocks() {
+std::set<std::uint32_t> readLocks(std::set<std::uint32_t>& hidden) {
     std::set<std::uint32_t> ids;
     std::ifstream in(kLocksFile);
     std::string line;
     while (std::getline(in, line)) {
         if (line.empty() || line[0] == ';') continue;
         try {
-            if (const auto id = static_cast<std::uint32_t>(std::stoul(line, nullptr, 16))) ids.insert(id);
+            if (const auto id = static_cast<std::uint32_t>(std::stoul(line, nullptr, 16))) {
+                ids.insert(id);
+                if (line.find("hidden") != std::string::npos) hidden.insert(id);
+            }
         } catch (...) {
         }
     }
     return ids;
+}
+
+// Any thread: our character is on its way out of this frame (still noted as in it while
+// the game says it is not, or out of it a moment ago).
+bool leavingSuit(std::uint32_t frame) {
+    if (frame == g_suitNowId.load(std::memory_order_relaxed) && !g_suitEnterId.load(std::memory_order_relaxed)) return true;
+    return frame == g_suitRecentId.load(std::memory_order_relaxed) &&
+           nowMs() - g_suitRecentAt.load(std::memory_order_relaxed) < kSuitLeaveMs;
 }
 
 class FurnitureSink final : public RE::BSTEventSink<RE::TESFurnitureEvent> {
@@ -125,6 +149,10 @@ public:
             if (target && isFrame(target)) {
                 if (inPowerArmor(player)) {
                     LOG_D(Sync, "power armor: furniture event for {} while we are in a suit; left alone", describe(target));
+                } else if (leavingSuit(target->GetFormID())) {
+                    // Getting out plays in the frame too: the game sends this same event for
+                    // it (Dec 22 test: 36 ms after "out"). Not a new way in.
+                    LOG_D(Sync, "power armor: furniture event for {} as we get out of it; left alone", describe(target));
                 } else if (g_suits.load(std::memory_order_relaxed)) {
                     g_suitEnter = {{target->GetFormID(), target->GetObjectReference()->GetFormID()}, clock::now()};
                     g_suitEnterId.store(target->GetFormID(), std::memory_order_relaxed);
@@ -328,10 +356,14 @@ void install() {
 }
 
 void afterLoad() {
-    g_stale = readLocks();
+    g_staleHidden.clear();
+    g_stale = readLocks(g_staleHidden);
+    g_hidden.clear();  // the loaded save has its own word on them
     g_staleTries = 0;
     g_staleAt = clock::now() + std::chrono::seconds(3);
-    if (!g_stale.empty()) LOG_I(Sync, "furniture: {} blocks from an earlier session to lift", g_stale.size());
+    if (!g_stale.empty())
+        LOG_I(Sync, "furniture: {} blocks from an earlier session to lift ({} of them power armor frames to switch on again)",
+              g_stale.size(), g_staleHidden.size());
     std::scoped_lock lock(g_ownMtx);
     g_own = {};  // a loaded save starts standing; the event says when that isn't so
     g_suitEnter = {};
@@ -409,7 +441,28 @@ void setUsers(const std::vector<User>& users) {
     if (changed) writeLocks();
 }
 
+void hideSuit(std::uint32_t id, bool hidden) {
+    if (!id || hidden == g_hidden.contains(id)) return;
+    auto* form = RE::TESForm::GetFormByID(id);
+    auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
+    const bool sent = ref && scriptEnable(ref, !hidden);
+    if (hidden) {
+        g_hidden.insert(id);
+        ++g_hides;
+    } else {
+        g_hidden.erase(id);
+        ++g_shows;
+    }
+    LOG_I(Sync, "power armor: our frame {} is switched {}: {}", ref ? describe(ref) : std::format("{:08X}", id),
+          hidden ? "off (its player wears the suit, and its stand-in here does not)" : "on again",
+          sent ? "call sent" : "call NOT sent");
+    writeLocks();
+}
+
+bool suitHidden(std::uint32_t id) { return g_hidden.contains(id); }
+
 void clear() {
+    for (const auto id : std::set<std::uint32_t>(g_hidden)) hideSuit(id, false);
     if (g_blocked.empty()) return;
     for (const auto& [id, who] : g_blocked) block(id, false);
     g_unblocks += g_blocked.size();
@@ -438,6 +491,12 @@ void frame() {
                 continue;
             }
             block(*it, false);
+            if (g_staleHidden.erase(*it)) {
+                auto* frame = form->As<RE::TESObjectREFR>();
+                const bool sent = isFrame(frame) && frame->IsDisabled() && scriptEnable(frame, true);
+                LOG_I(Sync, "power armor: {} was switched off in an earlier session: {}", describe(frame),
+                      sent ? "switched on again" : "left as it is (on already, or not a frame)");
+            }
             it = g_stale.erase(it);
             changed = true;
         }
@@ -445,6 +504,7 @@ void frame() {
         if (++g_staleTries >= 30 && !g_stale.empty()) {
             LOG_I(Sync, "furniture: {} old blocks not found in this game; forgotten", g_stale.size());
             g_stale.clear();
+            g_staleHidden.clear();
             changed = true;
         }
         if (changed) writeLocks();
@@ -459,9 +519,9 @@ void frame() {
                                     g_own.ref ? std::format("{:08X}", g_own.ref) : std::string("none"), g_enters,
                                     g_exits, g_skipped));
     }
-    lines.push_back(std::format("power armor: ours {}; got in {} times, out {}{}",
+    lines.push_back(std::format("power armor: ours {}; got in {} times, out {}{}; frames switched off here now {} (off {} times, on {})",
                                 g_suitNow.ref ? std::format("{:08X}", g_suitNow.ref) : std::string("none"), g_suitIns,
-                                g_suitOuts, powerArmorOn() ? "" : " (not shared)"));
+                                g_suitOuts, powerArmorOn() ? "" : " (not shared)", g_hidden.size(), g_hides, g_shows));
     std::string blocked;
     for (const auto& [id, who] : g_blocked) blocked += std::format("{}{:08X} ({})", blocked.empty() ? "" : ", ", id, who);
     lines.push_back(std::format("furniture: blocked here {}; blocks {}, unblocks {}, calls not sent {}, old to lift {}",
