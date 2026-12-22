@@ -173,6 +173,9 @@ struct Settings {
     bool                     standinSilent = true;   // stand-ins never speak: unaggressive, helping nobody, voice lines cut off
     bool                     reviveInstant = true;   // a healed player's "down" timer is cut short instead of waited out
     bool                     syncContainers = true;  // what a player takes from or puts into a world container is done on every PC
+    bool                     encounterSync = true;   // encounter_sync: random encounters are rolled by the host's game only
+    std::vector<std::string> encounterScripts = {"RETriggerScript"};  // encounter_scripts: scripts that mark a random-encounter box
+    bool                     npcFetch = true;        // npc_fetch: a guest's copy standing somewhere else is brought to where the host has it
     bool                     triggerSync = true;     // a guest's walk into a trigger box (ambush, encounter) is run by the host's game only
     bool                     containerTruth = true;  // ... and a guest's containers are made to hold what the host's hold
     bool                     shareCollectibles = true;   // a magazine or bobblehead anyone collects is given to every player

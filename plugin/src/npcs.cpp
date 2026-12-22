@@ -65,6 +65,7 @@ std::atomic<bool> g_bodies{true};        // npc_bodies: a guest's bodies are mov
 std::atomic<bool> g_companionTalk{false};  // guest_companion_talk: guests may talk to the host's companions
 std::atomic<bool> g_gaitFix{true};         // npc_gait_fix: a refused move event is retried after MoveStart
 std::atomic<int>  g_deadResend{15};        // npc_dead_resend: seconds between bursts that tell guests a body near them is dead (0 = off)
+std::atomic<bool> g_fetch{true};           // npc_fetch: a copy our game keeps somewhere else is brought to where the host has it
 std::atomic<bool> g_raise{true};           // npc_raise: a copy dead here but alive on the host is brought back to life
 std::atomic<bool> g_nativeKill{true};      // npc_native_kill: when script kills fail, the game's own kill is called
 std::atomic<int>  g_suppressAfter{2};      // npc_suppress_after: seconds an actor only our game has may stand before it is hidden
@@ -262,6 +263,7 @@ void configure(const Settings& s) {
     g_deadResend = std::clamp(s.npcDeadResend, 0, 600);
     g_nativeKill = s.npcNativeKill;
     g_raise = s.npcRaise;
+    g_fetch = s.npcFetch;
     g_suppressAfter = std::clamp(s.npcSuppressAfter, 0, 30);
     main_thread::post([names = s.companionFactions, refs = s.companionRefs] {
         g_companionFactionNames = names;
@@ -688,6 +690,8 @@ struct Mirror {
     bool              waking = false;        // just after one of the host's trigger boxes ran here
     int               enableTries = 0;       // our own game still had it switched off (an ambush not started here)
     clock::time_point enableAt{};
+    int               fetchTries = 0;        // our own game has it somewhere else (an encounter not started here)
+    clock::time_point fetchAt{};
     int               weaponTicks = 0, weaponTries = 0;
     // Dressed as the host's (NpcGear): tries for the host's current list, last look.
     int               gearTries = 0;
@@ -1491,6 +1495,42 @@ void raiseIfHostLives(RE::Actor* actor, Mirror& m, std::uint32_t hostRef, float 
           m.ownDeathReported ? ", our kill was not taken there" : "", m.raiseTries, kRaiseTries,
           sent ? "call sent" : "call REFUSED", lifeInfo(actor));
 }
+
+// The host has it out near us, and our own game keeps the same actor somewhere else: in
+// another area, or in the holding place the game keeps random-encounter characters in until
+// one of its own encounters brings them out (Gene the dog seller, test of Dec 22: with the
+// host's game alone rolling encounters, ours never does). Ours is moved to where the host
+// has it; once it is loaded there it follows the host's like every other copy.
+constexpr int   kFetchTries = 3;
+constexpr float kFetchMeters = 90.f;  // from our own character: well inside what our game has loaded
+
+void fetch(Mirror& m, const View& v, clock::time_point now) {
+    if (!g_fetch || !g_place || m.hostDead || m.localRef >= 0xFF000000u || m.fetchTries >= kFetchTries) return;
+    if (m.fetchAt == clock::time_point{}) {
+        m.fetchAt = now + std::chrono::seconds(1);  // a copy that is only still loading shows up by itself
+        return;
+    }
+    if (now < m.fetchAt) return;
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    auto* form = RE::TESForm::GetFormByID(m.localRef);
+    auto* actor = form ? form->As<RE::Actor>() : nullptr;
+    if (!player || !player->parentCell || !actor || actor->IsDeleted() || actor->IsDisabled() || isDead(actor) ||
+        anim_drive::standInBaseOf(actor) || g_hidden.count(m.localRef))
+        return;
+    const auto& to = v.state.pos;
+    const auto  us = player->GetPosition();
+    if (distance(to, us) > kFetchMeters * kUnitsPerMeter) return;
+    ++m.fetchTries;
+    m.fetchAt = now + std::chrono::seconds(3);
+    const auto was = actor->GetPosition();
+    const auto* cell = actor->parentCell;
+    const bool sent = scriptMoveNear(actor, player, to.x - us.x, to.y - us.y, to.z - us.z);
+    LOG_I(Sync, "npc {:08X} ({}): the host has it at ({:.0f}, {:.0f}, {:.0f}), {:.0f} m from us, but our own game keeps "
+                "it somewhere else (at ({:.0f}, {:.0f}, {:.0f}), cell {:08X}: an encounter the host's game started and "
+                "ours didn't); moving ours there (try {} of {}): {}",
+          v.refForm, nameOf(actor), to.x, to.y, to.z, distance(to, us) / kUnitsPerMeter, was.x, was.y, was.z,
+          cell ? cell->GetFormID() : 0u, m.fetchTries, kFetchTries, sent ? "call sent" : "call REFUSED");
+}
 }  // namespace
 
 void apply(const std::vector<View>& views) {
@@ -1562,8 +1602,11 @@ void apply(const std::vector<View>& views) {
             m.missingWhy = why;
             m.haveTarget = false;
             letGo(m);
+            fetch(m, v, now);
             continue;
         }
+        m.fetchTries = 0;
+        m.fetchAt = {};
         const auto own = actor->GetPosition();
         const float gap = distance(s.pos, own) / kUnitsPerMeter;
         if (!m.met || m.missingWhy) {

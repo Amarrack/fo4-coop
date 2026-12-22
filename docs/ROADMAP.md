@@ -85,6 +85,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] 🧪 Enemies the host's game spawns appear for guests
 - [ ] 🧪 Threat rules: who each enemy attacks (damage, distance, sight, taunt, stealth)
 - [ ] 🔨 Guest world suppression: guest-only spawns are hidden and ambush triggers run on the host (PR 6); guest AI and quest scripts still run (what a guest's quest scripts change is shared with the party, PR 28)
+- [ ] 🔨 Random encounters rolled by the host only (`encounter_sync`): a guest's game never runs a random-encounter box (walk-in, the host's run, area load), and a character the guest's game keeps elsewhere is moved to where the host has it (`npc_fetch`). Built, untested. Not yet: guests talking or trading with an encounter character (its quest runs in the host's game only), encounter objects that aren't actors
 - [ ] 🔨 Host-rolled loot: containers show the host's contents; leveled and legendary spawns are not rolled by the host yet
 - [ ] 🔨 Weapon fire seen by everyone: a shot probe logs projectiles; shots are not sent yet
 - [ ] 🔨 Grenades and explosions: burning and exploding barrels and cars (PR 9); thrown grenades, molotovs and laid mines fly and blow up the same for everyone (thrower's game flies them, untested); missiles not yet

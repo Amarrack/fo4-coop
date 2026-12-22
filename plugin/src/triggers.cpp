@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <format>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -57,6 +58,54 @@ clock::time_point g_wakeUntil{};
 RE::NiPoint3      g_wakeAt{};
 int g_logs = 0, g_heldCount = 0, g_ownCount = 0, g_ranCount = 0, g_wokeCount = 0;
 
+// Random encounters (encounter_sync): which one shows up at a spot is rolled by the game
+// (the box's script asks the story manager, which picks one of many at random), so a
+// guest's game running such a box gets another encounter than the host's did.
+std::atomic<bool> g_encounters{true};
+std::mutex        g_encMtx;  // g_encScripts, g_encKnown
+std::shared_ptr<const std::vector<std::string>> g_encScripts;
+std::unordered_set<std::uint32_t>               g_encKnown;  // boxes found to be random-encounter ones
+std::atomic<int> g_encSent{0}, g_encNotRun{0}, g_encLoads{0}, g_encLogs{0};
+
+// A random-encounter box: one of the encounter_scripts (or a script extending one) is
+// attached to it. Any thread.
+bool encounterBox(RE::TESObjectREFR* ref) {
+    if (!g_encounters.load(std::memory_order_relaxed) || !ref) return false;
+    const auto id = ref->GetFormID();
+    std::shared_ptr<const std::vector<std::string>> names;
+    {
+        std::scoped_lock lock(g_encMtx);
+        if (g_encKnown.count(id)) return true;
+        names = g_encScripts;
+    }
+    if (!names) return false;
+    for (const auto& n : *names) {
+        if (!hasScript(ref, n.c_str())) continue;
+        std::scoped_lock lock(g_encMtx);
+        if (g_encKnown.size() < 8192) g_encKnown.insert(id);
+        return true;
+    }
+    return false;
+}
+
+// The same, for the events every reference of a loading area gets: only activators are
+// looked at more closely (the game's random-encounter boxes are activators).
+bool encounterBoxLoading(RE::TESObjectREFR* ref) {
+    if (!g_encounters.load(std::memory_order_relaxed) || !ref) return false;
+    const auto* base = ref->GetObjectReference();
+    return base && base->Is(RE::ENUM_FORM_ID::kACTI) && encounterBox(ref);
+}
+
+// Guest: the area with a random-encounter box loads. Its script would roll an encounter of
+// our game's own; the host's game rolls for everyone, so the script never hears of it.
+void noteEncounterLoadHeld(RE::TESObjectREFR* ref, const char* what) {
+    ++g_encLoads;
+    if (g_encLogs++ < 200)
+        LOG_I(Sync, "encounters: random-encounter box {:08X} {}; its script is not told in our game (only the "
+                    "host's game rolls random encounters, and what it starts reaches us as the host's actors)",
+              ref->GetFormID(), what);
+}
+
 // The event: two references, the trigger box and the one who walked in. Which one is in
 // which place is told by the player: whichever holds our own character.
 struct TriggerEvent {
@@ -93,7 +142,10 @@ void publish() {
     std::scoped_lock lock(g_mtx);
     g_debug = {std::format("triggers: {} walk-ins of ours sent to the host, {} run by our own game alone, {} run here "
                            "for guests, {} of the host's runs run here too",
-                           g_heldCount, g_ownCount, g_ranCount, g_wokeCount)};
+                           g_heldCount, g_ownCount, g_ranCount, g_wokeCount),
+               std::format("encounters: host rolls {}; random-encounter boxes: {} walk-ins of ours sent to the host, {} "
+                           "of the host's runs not run here, {} area loads not told to their script",
+                           g_encounters.load() ? "on" : "off", g_encSent.load(), g_encNotRun.load(), g_encLoads.load())};
 }
 
 // Host: every guest's game runs this box too (once per 10 s per box).
@@ -113,10 +165,29 @@ void noteHandler(void* part, std::uint32_t offset) {
 
 std::int32_t loadedThunk(void* sink, const void* event, void* source) {
     noteHandler(sink, kLoadedPart);
+    if (g_on && g_guest && g_encounters && event) {
+        const auto* ev = static_cast<const RE::TESObjectLoadedEvent*>(event);
+        if (ev->loaded) {
+            auto* form = RE::TESForm::GetFormByID(ev->formID);
+            auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
+            if (encounterBoxLoading(ref)) {
+                noteEncounterLoadHeld(ref, "was loaded");
+                return 0;  // kContinue
+            }
+        }
+    }
     return g_origLoaded.load()(sink, event, source);
 }
 std::int32_t cellThunk(void* sink, const void* event, void* source) {
     noteHandler(sink, kCellPart);
+    if (g_on && g_guest && g_encounters && event) {
+        const auto* ev = static_cast<const RE::TESCellAttachDetachEvent*>(event);
+        auto* ref = ev->isAttaching ? ev->refr.get() : nullptr;
+        if (encounterBoxLoading(ref)) {
+            noteEncounterLoadHeld(ref, "came into the loaded area");
+            return 0;  // kContinue
+        }
+    }
     return g_origCell.load()(sink, event, source);
 }
 
@@ -138,6 +209,23 @@ std::int32_t enterThunk(void* sink, const void* event, void* source) {
     const int slot = g_on ? playerSlot(event, trigger) : -1;
     if (slot >= 0 && trigger && g_guest) {
         auto* player = RE::PlayerCharacter::GetSingleton();
+        // A random-encounter box is never run by a guest's own game, near the others or not:
+        // the roll is the host's.
+        if (encounterBox(trigger)) {
+            g_held.insert(trigger->GetFormID());
+            ++g_heldCount;
+            ++g_encSent;
+            {
+                std::scoped_lock lock(g_mtx);
+                if (g_out.size() < 64) g_out.push_back({trigger->GetFormID(), static_cast<std::uint8_t>(slot)});
+            }
+            if (g_encLogs++ < 200)
+                LOG_I(Sync, "encounters: we walked into random-encounter box {}; not run by our own game, sent to "
+                            "the host: only the host's game rolls which encounter shows up, and everyone gets that one",
+                      describe(trigger));
+            publish();
+            return 0;  // kContinue
+        }
         if (othersNear(player)) {
             g_held.insert(trigger->GetFormID());
             ++g_heldCount;
@@ -213,7 +301,16 @@ bool hookPart(std::uint32_t wanted, std::atomic<process_t>& orig, process_t mine
 
 }  // namespace
 
-void configure(const Settings& s) { g_on = s.triggerSync; }
+void configure(const Settings& s) {
+    g_on = s.triggerSync;
+    g_encounters = s.encounterSync && !s.encounterScripts.empty();
+    auto names = std::make_shared<const std::vector<std::string>>(s.encounterScripts);
+    std::scoped_lock lock(g_encMtx);
+    g_encScripts = std::move(names);
+}
+
+bool encountersHostOnly() { return g_on && g_encounters; }
+bool guestNow() { return g_guest; }
 
 void install() {
     if (g_installed.exchange(true)) return;
@@ -232,6 +329,12 @@ void install() {
         g_on = false;
         LOG_W(Sync, "triggers: NOT shared: every game runs its own trigger boxes");
     }
+    if (g_on && g_encounters)
+        LOG_I(Sync, "encounters: random encounters are rolled by the host's game only (encounter_sync 1): a guest's "
+                    "game never runs a random-encounter box itself");
+    else
+        LOG_I(Sync, "encounters: every game rolls its own random encounters ({}); players can see different ones",
+              g_on ? "encounter_sync 0" : "trigger boxes are not shared");
 }
 
 void setRole(bool guest, bool host) {
@@ -267,6 +370,15 @@ void runForHost(std::uint32_t triggerId, std::uint8_t slot, int who) {
     else if (!trigger->parentCell || !trigger->parentCell->IsAttached()) why = "our game hasn't loaded that place";
     if (why) {
         LOG_D(Sync, "triggers: the host's game ran trigger box {:08X}; not here: {}", triggerId, why);
+        return;
+    }
+    if (encounterBox(trigger)) {
+        ++g_encNotRun;
+        if (g_encLogs++ < 200)
+            LOG_I(Sync, "encounters: the host's game ran random-encounter box {} ({}); NOT run here: our game would "
+                        "roll an encounter of its own. The host's encounter reaches us as the host's actors",
+                  describe(trigger), who == 0 ? "the host walked in" : std::format("player {} walked in", who));
+        publish();
         return;
     }
     const auto now = clock::now();

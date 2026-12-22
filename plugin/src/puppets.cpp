@@ -2587,6 +2587,10 @@ bool scriptSetAngle(RE::TESObjectREFR* ref, float ax, float ay, float az) { retu
 // ObjectReference.SetMotionType(aeMotionType, abAllowActivate): 1 = dynamic (physics moves it), 2 = keyframed (only we do).
 bool scriptSetMotionType(RE::TESObjectREFR* ref, int type) { return ref && fire(ref, "SetMotionType", type, true); }
 
+bool hasScript(RE::TESObjectREFR* ref, const char* className) {
+    return ref && className && *className && boundObject(ref, className) != nullptr;
+}
+
 bool scriptEnable(RE::TESObjectREFR* ref, bool on) { return ref && fire(ref, on ? "Enable" : "Disable", false); }
 bool scriptDelete(RE::TESObjectREFR* ref) { return ref && fire(ref, "Delete"); }
 bool scriptRestrain(RE::Actor* actor, bool on) { return actor && fire(actor, "SetRestrained", on); }

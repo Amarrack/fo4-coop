@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "intro_skip.h"
+#include "triggers.h"
 
 namespace wp::plugin::quests {
 namespace {
@@ -122,6 +123,17 @@ bool shared(RE::TESQuest* q) {
     return !RE::TESFullName::GetFullName(*q).empty() || !q->objectives.empty();
 }
 
+// A random-encounter quest (RESceneKMK08 "Gene the reluctant dog vendor", REObjectCT03,
+// RECampLC01, RETravel..., REAssault...): "RE" and a capital letter. With encounter_sync
+// only the host's game runs these, and moving one on by console in a game where it isn't
+// running does nothing, so they are not shared as quests: the encounter itself reaches the
+// guests as the host's actors (triggers.h).
+bool encounterQuest(RE::TESQuest* q) {
+    if (!triggers::encountersHostOnly()) return false;
+    const char* ed = editorId(q);
+    return ed[0] == 'R' && ed[1] == 'E' && ed[2] >= 'A' && ed[2] <= 'Z';
+}
+
 bool isDone(int s) { return s == kObjCompleted || s == kObjCompletedDisplayed; }
 bool isFailed(int s) { return s == kObjFailed || s == kObjFailedDisplayed; }
 
@@ -152,6 +164,21 @@ void expect(std::uint32_t quest, QuestChange what, std::uint16_t value) {
 }
 
 void report(RE::TESQuest* q, QuestChange what, std::uint16_t value, const char* text) {
+    if (encounterQuest(q)) {
+        if (g_logs < 400) {
+            ++g_logs;
+            if (triggers::guestNow())
+                LOG_W(Sync, "encounters: our own game moved random-encounter quest {} on ({} {}), though only the "
+                            "host's game should run those (one that started before we joined, or by a way that is "
+                            "not held yet); the others don't see it, not shared",
+                      nameOf(q), text, value);
+            else
+                LOG_I(Sync, "encounters: our game: random encounter {} {} {}; the guests see its actors, the quest "
+                            "itself runs here only",
+                      nameOf(q), text, value);
+        }
+        return;
+    }
     if (expected(q->GetFormID(), what, value)) {
         LOG_D(Sync, "quests: {} {} {}: the party's doing, not reported back", nameOf(q), text, value);
         return;
@@ -261,6 +288,12 @@ void run(const Todo& t) {
     if (skipped(q)) {
         ++g_skipped;
         LOG_I(Sync, "quests: {} moved {} on; it is in quest_skip, left alone", from, nameOf(q));
+        return;
+    }
+    if (encounterQuest(q)) {
+        ++g_skipped;
+        LOG_D(Sync, "quests: {} moved random-encounter quest {} on; those run in the host's game only, left alone",
+              from, nameOf(q));
         return;
     }
     if (p.late && !g_catchUp) {
