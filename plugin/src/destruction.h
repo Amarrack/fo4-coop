@@ -13,7 +13,7 @@
 // yet gets it when it loads. The host remembers the highest stage of each, for whoever
 // joins later. Stages only go up. INI sync_destruction. Log lines start "destruction:".
 //
-// Explosions of grenades, mines and missiles are not this: they come with the shots
+// Explosions of grenades and mines are not this (throwables.h), nor missiles: they come with the shots
 // (shots.h), which are not shared yet.
 #include <vector>
 

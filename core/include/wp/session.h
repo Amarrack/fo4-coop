@@ -103,6 +103,8 @@ struct SessionCallbacks {
     // Another player built, moved, scrapped or stored something in a settlement, or it
     // stood so before we joined (see WorkshopChange).
     std::function<void(const WorkshopChange&)>           onWorkshop;
+    // A grenade or mine another player threw: where it is, where it lies, how it ended.
+    std::function<void(const Thrown&)>                   onThrown;
     // Shots other players' games (and, on a guest, the host's NPCs) fired and where they
     // landed; each one is delivered once.
     std::function<void(const std::vector<Shot>&, const std::vector<ShotImpact>&)> onShots;
@@ -231,6 +233,8 @@ public:
     // stood there before the session). Kept for whoever joins later. False when it is no
     // news (scrapped already, or a change to something that is gone).
     bool sendWorkshop(WorkshopChange change);
+    // A grenade or mine our own character threw (see Thrown).
+    void sendThrown(Thrown thrown);
     std::size_t workshopKept() const { return built_.size() + scrapped_.size(); }
     void sendOpenState(std::uint32_t ref, bool open);
     // Shots our own actors fired and where they landed. Each shot gets its number written
@@ -430,6 +434,8 @@ public:
     // Our own character built, moved, scrapped or stored something in a settlement: the
     // host decides and passes it on.
     void sendWorkshop(WorkshopChange change);
+    // A grenade or mine our own character threw (see Thrown).
+    void sendThrown(Thrown thrown);
     void sendOpenState(std::uint32_t ref, bool open);
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what

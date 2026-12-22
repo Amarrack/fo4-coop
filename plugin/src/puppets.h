@@ -343,6 +343,9 @@ bool scriptStartCombat(RE::Actor* enemy, RE::Actor* target);
 // new reference's id, 0 when the engine made none.
 std::uint32_t placeObjectAt(std::uint32_t baseForm, const RE::NiPoint3& pos, const RE::NiPoint3& angle);
 bool placeObject(std::uint32_t baseForm, std::function<void(std::uint32_t)> done);
+// ObjectReference.PlaceAtMe(base) on any reference: a new instance of record `baseForm`
+// where `at` is. An explosion record goes off there (throwables.h).
+bool scriptPlaceAtMe(RE::TESObjectREFR* at, std::uint32_t baseForm);
 // ObjectReference.TranslateTo: the game glides it there at `speed` units a second.
 bool scriptTranslateTo(RE::TESObjectREFR* ref, float x, float y, float z, float ax, float ay, float az, float speed);
 bool scriptStopTranslation(RE::TESObjectREFR* ref);

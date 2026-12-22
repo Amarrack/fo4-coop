@@ -18,6 +18,7 @@
 #include "main_thread.h"
 #include "rtti_peek.h"
 #include "puppets.h"
+#include "throwables.h"
 #include "workshop.h"
 
 namespace wp::plugin::objects {
@@ -598,6 +599,8 @@ void scan(clock::time_point now, RE::PlayerCharacter* player) {
             if (!ref || ref == player || ref->IsDeleted() || ref->IsDisabled() || ref->Is(RE::ENUM_FORM_ID::kACHR)) continue;
             auto* base = ref->GetObjectReference();
             if (!looseKind(base) || !ref->Get3D()) continue;
+            // Our copy of a grenade another player threw is that throw, not a loose item.
+            if (throwables::isCopy(ref->GetFormID())) continue;
             // Built in a settlement while playing: the workshop sync places and moves those.
             if (ref->GetFormID() >= 0xFF000000u && workshop::tied(ref)) continue;
             const auto p = ref->GetPosition();

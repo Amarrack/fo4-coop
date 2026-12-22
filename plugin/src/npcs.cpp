@@ -1,6 +1,7 @@
 #include "npcs.h"
 #include "diag.h"
 #include "objects.h"
+#include "throwables.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1700,6 +1701,7 @@ std::vector<std::string> debugLines() {
     for (auto& line : xp::debugLines()) lines.push_back(std::move(line));
     for (auto& line : quests::debugLines()) lines.push_back(std::move(line));
     for (auto& line : objects::debugLines()) lines.push_back(std::move(line));
+    for (auto& line : throwables::debugLines()) lines.push_back(std::move(line));
     for (auto& line : triggers::debugLines()) lines.push_back(std::move(line));
     return lines;
 }

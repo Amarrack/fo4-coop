@@ -16,6 +16,9 @@
 //    (0x110 in CommonLibF4's numbering), on the Actor table and the player's table, each
 //    checked through the game's type information before it is patched.
 //
+// Dec 21 test: the health is already taken when HandleHealthDamage runs ("health 98 -> 130"
+// after giving 32 back), so giving back works for a hit the victim survives.
+//
 // Unproven in game: whether the game has already taken the health when HandleHealthDamage
 // runs (the first calls on party members are logged with health before and after, so the
 // next log says), and whether skipping its reaction is enough to keep a stand-in calm
@@ -39,5 +42,13 @@ void setStandIns(const std::vector<RE::Actor*>& actors);
 void onFrame();
 // Is this form id our character or one of the stand-ins? Any thread.
 bool isPartyId(std::uint32_t formId);
+// Game thread. An explosion is set off at this place in our game for show only (another
+// player's grenade: throwables.h). For the next second and a half, health that anyone
+// within 25 m loses to no attacker or to a stand-in is given straight back: the
+// thrower's own game says what the grenade really did. Our own character is left out with
+// friendly_fire = 1.
+void noteBlast(float x, float y, float z);
+// How many such losses were given back so far. Any thread.
+std::uint64_t blastGivenBack();
 
 }  // namespace wp::plugin::party_hits

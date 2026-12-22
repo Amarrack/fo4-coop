@@ -181,6 +181,8 @@ struct Settings {
     bool                     questCatchUp = true;    // ... and a late joiner's game catches up on this session's changes
     std::vector<std::string> questSkip = {"MQ101*", "COM*", "Followers"};  // editor IDs never shared; * = starts with
     bool                     syncDoors = true;       // doors, fridges and lids a player opens or closes do the same on every PC
+    bool                     syncThrows = true;           // a thrown grenade or laid mine flies, lies and blows up the same in every game
+    bool                     standinGrenadeDefuse = true; // the grenade our game launches for a stand-in loses its explosion and is removed
     bool                     syncDestruction = true; // barrels, cars... that burn or blow up in one game do so in every game
     bool                     syncWorkshop = true;       // what a player builds, moves, scraps or stores in a settlement is so on every PC
     bool                     workshopHostWorld = true;  // ... the host's settlement is the one everyone sees (a guest's own is hidden)
