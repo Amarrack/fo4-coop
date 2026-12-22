@@ -79,6 +79,9 @@ struct Own {
 };
 std::unordered_map<std::uint32_t, Own>              g_own;
 std::unordered_set<std::uint32_t>                   g_scrapped;   // objects of the world known to be gone (told or heard)
+// Guest: objects of the world our own save had scrapped before the session. Never told, and
+// kept apart from g_scrapped: an object we scrap now must not be taken for one of these.
+std::unordered_set<std::uint32_t>                   g_goneBefore;
 std::unordered_set<std::uint32_t>                   g_told;       // settlements (workbench ids) told in full
 std::unordered_set<std::uint32_t>                   g_scannedBench;  // guest: workbenches whose built objects we have looked at
 std::unordered_map<std::uint64_t, WorkshopChange>   g_pending;    // to place or move once it can be done here
@@ -102,7 +105,7 @@ std::uint64_t                         g_matActivity = 0;
 
 std::uint64_t g_sentPlaced = 0, g_sentMoved = 0, g_sentRemoved = 0, g_baselineTold = 0, g_baselineGone = 0;
 std::uint64_t g_gotPlaced = 0, g_gotMoved = 0, g_gotRemoved = 0, g_copies = 0, g_adopted = 0, g_hiddenCount = 0;
-std::uint64_t g_materialsTold = 0, g_fallbacks = 0;
+std::uint64_t g_materialsTold = 0, g_fallbacks = 0, g_lookedFirst = 0;
 int           g_logs = 0;
 
 std::uint64_t keyOf(PlayerId maker, std::uint32_t ref) { return (static_cast<std::uint64_t>(maker) << 32) | ref; }
@@ -317,6 +320,9 @@ void ownChange(const Event& e, const char* how) {
         case BuildChange::Removed: {
             if (e.id < kMade) {
                 if (!g_scrapped.insert(e.id).second) return;
+                // The look at what our game holds as deleted can come before the game's
+                // announcement is handled here: scrapped now, not before the session.
+                if (g_goneBefore.erase(e.id)) ++g_lookedFirst;
                 queue(changeOf(BuildChange::Removed, kNoPlayer, e.id, e));
             } else if (it != g_known.end()) {
                 queue(changeOf(BuildChange::Removed, it->second.maker, it->second.theirs, e));
@@ -575,7 +581,7 @@ void scanDeleted(RE::PlayerCharacter* player) {
     for (const auto& r : objects::nearbyDeleted(kRangeMeters)) {
         auto* ref = r.get();
         const auto id = ref->GetFormID();
-        if (g_scrapped.count(id)) continue;
+        if (g_scrapped.count(id) || g_goneBefore.count(id)) continue;
         if (g_canArea && !RE::Workshop::IsLocationWithinBuildableArea(*bench, ref->GetPosition())) continue;
         if (host || ours) {
             if (budget-- <= 0) break;
@@ -586,8 +592,10 @@ void scanDeleted(RE::PlayerCharacter* player) {
                 ++g_sentRemoved;
                 ++g_fallbacks;
             }
-        } else if (g_scrapped.size() < 40000) {
-            g_scrapped.insert(id);  // gone in our own save from before: nothing to tell
+        } else if (g_goneBefore.size() < 40000) {
+            // Gone in our own save from before, or scrapped a moment ago with the game's
+            // announcement still on its way (ownChange tells that one): nothing to tell here.
+            g_goneBefore.insert(id);
         }
     }
     ++g_deletedScans;
@@ -818,7 +826,7 @@ void apply(const WorkshopChange& c) {
         case BuildChange::Moved: {
             if (!c.ref || (c.maker == kNoPlayer) != (c.ref < kMade)) return;
             ++(c.what == BuildChange::Placed ? g_gotPlaced : g_gotMoved);
-            if (c.maker == kNoPlayer && g_scrapped.count(c.ref)) return;
+            if (c.maker == kNoPlayer && (g_scrapped.count(c.ref) || g_goneBefore.count(c.ref))) return;
             // What we have is moved at once; a copy to place waits its turn (pending()).
             if ((c.maker == kNoPlayer || g_localOf.count(key)) && standNow(key, c)) {
                 g_pending.erase(key);
@@ -893,10 +901,10 @@ void onFrame() {
             LOG_I(Sync, "workshop: so far ours told: {} built, {} moved, {} scrapped or stored ({} noticed by looking); host's "
                         "settlement told: {} standing, {} scrapped; heard: {} built, {} moved, {} gone; {} copies placed, {} taken "
                         "as our own, {} of our own hidden, {} waiting, {} shared objects known; game announcements {}/{}/{}; "
-                        "{} material changes told",
+                        "{} material changes told; {} scrapped ones seen gone before the game announced them",
                   g_sentPlaced, g_sentMoved, g_sentRemoved, g_fallbacks, g_baselineTold, g_baselineGone, g_gotPlaced, g_gotMoved,
                   g_gotRemoved, g_copies, g_adopted, g_hiddenCount, g_pending.size() + g_goneLater.size(), g_known.size(),
-                  g_placedEvents.load(), g_movedEvents.load(), g_destroyedEvents.load(), g_materialsTold);
+                  g_placedEvents.load(), g_movedEvents.load(), g_destroyedEvents.load(), g_materialsTold, g_lookedFirst);
     }
 }
 
@@ -913,6 +921,7 @@ void clear() {
     g_localOf.clear();
     g_own.clear();
     g_scrapped.clear();
+    g_goneBefore.clear();
     g_told.clear();
     g_scannedBench.clear();
     g_pending.clear();
