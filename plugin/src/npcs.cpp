@@ -1,6 +1,7 @@
 #include "npcs.h"
 #include "diag.h"
 #include "objects.h"
+#include "throwables.h"
 
 #include <algorithm>
 #include <atomic>
@@ -18,11 +19,15 @@
 #include "aggro.h"
 #include "anim_drive.h"
 #include "anim_spy.h"
+#include "containers.h"
+#include "crash_log.h"
+#include "furniture.h"
 #include "main_thread.h"
 #include "looks.h"
 #include "puppets.h"
 #include "shots.h"
 #include "triggers.h"
+#include "wp/anim_filter.h"
 #include "wp/interpolation.h"
 #include "quests.h"
 #include "rtti_peek.h"
@@ -43,6 +48,8 @@ std::atomic<std::size_t> g_max{24};
 std::atomic<bool> g_place{true};    // npc_place: 0 = only watch and log, touch nothing
 std::atomic<bool> g_hold{true};     // npc_hold = events: our own game's events are refused
 std::atomic<bool> g_events{true};   // npc_events: the host's events are replayed
+std::atomic<bool> g_furniture{true};  // npc_furniture: the host's NPCs' chairs, beds, posts are shared
+std::uint64_t g_seatsTold = 0, g_seatsIn = 0, g_seatsOut = 0, g_seatsFailed = 0;  // game thread
 std::atomic<bool> g_anim{true};     // anim_sync
 std::atomic<int>  g_stateEvery{5};  // seconds between state lines per actor
 std::atomic<bool> g_health{true};   // npc_health: guests show the host's health on their copies
@@ -161,6 +168,7 @@ struct Sent {
     clock::time_point deadSince{};   // first seen dead after its animation stopped
     bool              companion = false;
     clock::time_point companionAt{};  // when that was last looked at
+    std::uint32_t     seat = 0;       // the furniture it is in, as last told to the guests
     // What it wears and holds, as last told to the guests (NpcGear).
     std::vector<EquippedItem> gear;
     clock::time_point gearLookAt{}, gearToldAt{};
@@ -237,6 +245,7 @@ void configure(const Settings& s) {
     g_place = s.npcPlace;
     g_hold = s.npcHold != "none";
     g_events = s.npcEvents;
+    g_furniture = s.npcFurniture;
     g_anim = s.animSync;
     g_health = s.npcHealth;
     g_deaths = s.npcDeaths;
@@ -285,6 +294,61 @@ void configure(const Settings& s) {
 
 bool enabled() { return g_on.load(std::memory_order_relaxed); }
 int  every() { return g_every.load(std::memory_order_relaxed); }
+
+// Furniture (npc_furniture). Nick, Dec 22: "We need to sync NPC chairs and any other
+// things they may use animations on". The furniture's own animations (sit, lie down, lean,
+// work at a bench, stand guard at a post) can't be sent as animation events: they only
+// play on an actor the game has put into the furniture, and a bare 'sitStartFromStand'
+// crashed a guest's game (wp/anim_filter.h). So the host says which piece of furniture
+// each actor is in (ActorState::furniture, as for players), and a guest puts its own copy
+// into its own copy of that furniture through the game (Actor.SnapIntoInteraction), which
+// then plays the right animation. When the host's gets up, ours is taken out
+// (ObjectReference.MoveTo onto itself) and follows the host's movement again.
+int sitState(RE::Actor* actor) { return static_cast<int>(actor->DoGetSitSleepState()); }
+
+// The furniture the game has this actor in; null when none or not known.
+RE::TESObjectREFR* occupiedBy(RE::Actor* actor) {
+    static const bool known = [] {
+        const auto id = RE::ID::AIProcess::GetOccupiedFurniture;
+        const bool ok = crash_log::knowsId(id.id()) && rtti::inGameImage(id.address());
+        if (!ok)
+            LOG_W(Sync, "npcs: the Address Library has no 'occupied furniture' (id {}); NPCs at furniture are not shared",
+                  id.id());
+        return ok;
+    }();
+    if (!known || !actor || !actor->currentProcess) return nullptr;
+    const auto ref = actor->currentProcess->GetOccupiedFurniture().get();
+    return ref.get();  // still referenced by its cell
+}
+
+// Host: what this actor sits, lies, leans or works in right now. Only once it is at the
+// furniture (its animation starting, or in it): on its way there it still walks, and on
+// its way out the guests' copies should get up too.
+furniture::Seat seatOf(RE::Actor* actor) {
+    if (!g_furniture) return {};
+    const int state = sitState(actor);
+    if (state != 2 && state != 3 && state != 6 && state != 7) return {};
+    auto* ref = occupiedBy(actor);
+    if (!ref || !furniture::isSeat(ref)) return {};
+    const auto* base = ref->GetObjectReference();
+    return {ref->GetFormID(), base ? base->GetFormID() : 0u};
+}
+
+// Guest: our own copy of the furniture the host's actor is in. The same reference when
+// our game has it; one the host's game created (built in a settlement) is found by its
+// record near where the host's actor is.
+RE::TESObjectREFR* ourSeat(std::uint32_t id, std::uint32_t base, const Vec3& near) {
+    if (!id) return nullptr;
+    if (id < 0xFF000000u) {
+        auto* form = RE::TESForm::GetFormByID(id);
+        auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
+        if (!ref || ref->IsDeleted() || ref->IsDisabled() || !furniture::isSeat(ref)) return nullptr;
+        const auto* b = ref->GetObjectReference();
+        return b && (!base || b->GetFormID() == base) ? ref : nullptr;
+    }
+    auto* found = furniture::findOurs(id, base, near);
+    return found && furniture::isSeat(found) ? found : nullptr;
+}
 
 std::vector<Sample> sampleHost(Tick tick) {
     std::vector<Sample> out;
@@ -416,11 +480,30 @@ std::vector<Sample> sampleHost(Tick tick) {
         }
         if (sent.companion) s.flags |= ActorFlags::kCompanion;
         s.health = (s.flags & ActorFlags::kDead) ? 0.f : healthOf(actor);
+        if (!(s.flags & (ActorFlags::kDead | ActorFlags::kDowned))) {
+            const auto seat = seatOf(actor);
+            s.furniture = seat.ref;
+            s.furnitureBase = seat.base;
+            if (seat.ref != sent.seat) {
+                if (seat.ref) {
+                    ++g_seatsTold;
+                    LOG_I(Sync, "npcs: {:08X} ({}) is in furniture {:08X} (record {:08X}, sit state {}); guests put theirs "
+                                "into it",
+                          c.id, sent.name, seat.ref, seat.base, sitState(actor));
+                } else {
+                    LOG_I(Sync, "npcs: {:08X} ({}) left furniture {:08X} (sit state {}); guests take theirs out", c.id,
+                          sent.name, sent.seat, sitState(actor));
+                }
+                sent.seat = seat.ref;
+            }
+        }
         if (g_anim) sampleGraph(actor, vars, s);
         if (s.flags & ActorFlags::kDead) g_fallen.try_emplace(c.id).first->second.base = smp.baseForm;
         if ((s.flags & ActorFlags::kDead) && !sent.deadLogged) {
             sent.deadLogged = true;
             LOG_I(Sync, "npcs: {:08X} ({}) is dead in our game", c.id, sent.name);
+            objects::bodyFell(c.id);  // how it falls is told from this frame on
+            containers::noteDeath(c.id);  // and what it holds
         }
         LOG_T(Sync, "npc {:08X} tick {} pos ({:.0f}, {:.0f}, {:.0f}) yaw {:.2f} speed {:.0f} flags {:02X} hp {:.2f}",
               c.id, tick, s.pos.x, s.pos.y, s.pos.z, s.yaw, speed, s.flags, s.health);
@@ -455,6 +538,8 @@ std::vector<Sample> sampleHost(Tick tick) {
         if (!sent.deadLogged) {
             sent.deadLogged = true;
             LOG_I(Sync, "npcs: {:08X} ({}) is dead in our game", id, sent.name);
+            objects::bodyFell(id);
+            containers::noteDeath(id);
         }
         const auto p = actor->GetPosition();
         Sample smp;
@@ -573,6 +658,14 @@ struct Mirror {
     bool              hostDead = false, deadLogged = false, ownDeadLogged = false;
     bool              partyKill = false;  // the host says one of the party killed it (kill XP for us too)
     bool              ownDeathReported = false;
+    // The host's game sent it a death animation: dead there, whatever the smoothed state says
+    // for the next moment.
+    clock::time_point deathHeardAt{};
+    // The host's game sent it a ragdoll while ours lives: a death (the dead flag follows
+    // within a few frames) or a knock-down (played here if no death follows).
+    std::string       heldRagdoll;
+    clock::time_point heldRagdollAt{};
+    bool              ownFallPlayed = false;
     // Dead in our game while the host's lives: brought back to life (npc_raise).
     clock::time_point ownDeadAt{}, raiseAt{};
     int               raiseTries = 0;
@@ -601,7 +694,13 @@ struct Mirror {
     std::uint32_t     gearRev = 0;
     clock::time_point gearAt{}, gearTryAt{};
     bool              gearMatched = false;
-    int               events = 0, eventsTaken = 0, eventLogs = 0;
+    int               events = 0, eventsTaken = 0, eventLogs = 0, eventsHeld = 0;
+    // Furniture (npc_furniture). seatRef: our reference our copy is in or being put into.
+    // seatGaveUp / seatMissing: the host's reference we could not do it for (logged once).
+    std::uint32_t     seatRef = 0, seatGaveUp = 0, seatMissing = 0;
+    int               seatTries = 0;
+    bool              seatFresh = false;     // put in, not yet seen sitting
+    clock::time_point seatWaitUntil{}, seatCheckAt{};
     // Walk changes (npc_gait_fix). wantGait: the host's last one (MoveStart, ToTrotForward,
     // MoveStop ...); ourGait: the last one our copy took ("" = standing, after a reset).
     // While they differ, wantGait is sent again every frame until our graph takes it.
@@ -713,6 +812,110 @@ void letGo(Mirror& m) {
         if (actor && actor == m.driven) scriptRestrain(actor, false);
     }
     m.driven = nullptr;
+}
+
+constexpr int kSeatTries = 3;
+
+// Guest, furniture (see seatOf). True while our copy is in furniture or being put in:
+// then the game places and animates it, and nothing of ours may move it or send it events.
+bool seat(RE::Actor* actor, Mirror& m, const ActorState& s, clock::time_point now) {
+    if (!s.furniture) {
+        m.seatGaveUp = 0;
+        m.seatMissing = 0;
+    }
+    std::uint32_t want = 0;
+    if (g_furniture && s.furniture && m.seatGaveUp != s.furniture) {
+        if (auto* ours = ourSeat(s.furniture, s.furnitureBase, s.pos)) {
+            want = ours->GetFormID();
+        } else if (m.seatMissing != s.furniture) {
+            m.seatMissing = s.furniture;
+            LOG_D(Sync, "npc {:08X} ({}): the host's is in furniture {:08X} (record {:08X}), which our game doesn't have "
+                        "here; ours stands where the host's is",
+                  m.refForm, m.name, s.furniture, s.furnitureBase);
+        }
+    }
+    if (now < m.seatWaitUntil) return m.seatRef != 0;
+    if (want != m.seatRef && m.seatRef) {
+        // The host's got up (or went to another piece). Moving an actor onto itself is the
+        // one call known to get it out of furniture; then the host's movement is copied again.
+        const int state = sitState(actor);
+        const bool sent = state == 0 || scriptMoveTo(actor, actor);
+        ++g_seatsOut;
+        LOG_I(Sync, "npc {:08X} ({}): the host's left furniture; ours is taken out of {:08X} (sit state {}, {})", m.refForm,
+              m.name, m.seatRef, state, state == 0 ? "already up" : sent ? "call sent" : "call NOT sent");
+        m.seatRef = 0;
+        m.seatFresh = false;
+        m.seatTries = 0;
+        m.seatWaitUntil = now + std::chrono::milliseconds(250);
+        m.ourGait.clear();  // movement starts again from standing
+        m.wantGait.clear();
+        return false;
+    }
+    if (!want) {
+        m.seatTries = 0;
+        return false;
+    }
+    auto* form = RE::TESForm::GetFormByID(want);
+    auto* target = form ? form->As<RE::TESObjectREFR>() : nullptr;
+    if (!target) return false;
+    if (want != m.seatRef) {
+        if (!actor->Get3D()) return false;
+        if (furniture::own().ref == want) {
+            m.seatGaveUp = s.furniture;
+            LOG_I(Sync, "npc {:08X} ({}): the host's is in furniture {:08X}, which our own character is using here; ours "
+                        "stands where the host's is",
+                  m.refForm, m.name, want);
+            return false;
+        }
+        // Nothing of ours drives or holds it while it is in: the game's own furniture
+        // animation has to get through.
+        letGo(m);
+        const bool already = sitState(actor) != 0 && occupiedBy(actor) == target;
+        const bool sent = already || scriptSnapInto(actor, target);
+        ++m.seatTries;
+        LOG_I(Sync, "npc {:08X} ({}): the host's is in furniture {:08X} (ours {:08X}); {} (try {})", m.refForm, m.name,
+              s.furniture, want,
+              already ? "our own game has ours in it already" : sent ? "putting ours into it: call sent"
+                                                                     : "putting ours into it: call NOT sent",
+              m.seatTries);
+        m.seatRef = want;
+        m.seatFresh = true;
+        m.seatWaitUntil = now + std::chrono::seconds(2);
+        m.seatCheckAt = {};
+        return true;
+    }
+    // In, or should be: looked at when the call has had its time, and every two seconds after
+    // (our own game's AI may get it up again).
+    if (now >= m.seatCheckAt) {
+        m.seatCheckAt = now + std::chrono::seconds(2);
+        const int state = sitState(actor);
+        const auto at = actor->GetPosition();
+        const auto fp = target->GetPosition();
+        const float meters = std::hypot(at.x - fp.x, at.y - fp.y) / kUnitsPerMeter;
+        if (state != 0) {
+            if (m.seatFresh) {
+                m.seatFresh = false;
+                ++g_seatsIn;
+                LOG_I(Sync, "npc {:08X} ({}): ours is in furniture {:08X} (sit state {}, {:.1f} m from its centre)",
+                      m.refForm, m.name, want, state, meters);
+            }
+        } else if (m.seatTries < kSeatTries) {
+            LOG_W(Sync, "npc {:08X} ({}): ours is NOT in furniture {:08X} (sit state 0, {:.1f} m from it); trying again",
+                  m.refForm, m.name, want, meters);
+            m.seatRef = 0;  // the next update puts it in again
+            return true;
+        } else {
+            ++g_seatsFailed;
+            LOG_W(Sync, "npc {:08X} ({}): ours did NOT stay in furniture {:08X} after {} tries; it stands where the "
+                        "host's is until the host's gets up",
+                  m.refForm, m.name, want, m.seatTries);
+            m.seatGaveUp = s.furniture;
+            m.seatRef = 0;
+            m.seatTries = 0;
+            return false;
+        }
+    }
+    return true;
 }
 
 // Copies we placed for actors the host's game created while playing (reference ids), and
@@ -1116,10 +1319,12 @@ struct DeathChase {
     std::string       name;
     bool              party = false;
     int               tries = 0;
-    clock::time_point nextAt{};
+    clock::time_point nextAt{}, heardAt{};
     bool              gaveUp = false;
 };
 std::unordered_map<std::uint32_t, DeathChase> g_deathChase;
+std::uint64_t g_deathsFollowed = 0;
+double        g_deathLagSum = 0., g_deathLagWorst = 0.;
 constexpr int kKillTries = 6;
 
 // The game's own kill (Actor::KillImpl, slot 0x117 of its table in CommonLibF4's numbering,
@@ -1163,9 +1368,10 @@ void noteHostDead(std::uint32_t ourRef, std::uint32_t hostRef, const std::string
     }
     c.hostRef = hostRef;
     c.name = name;
-    // Who killed it may reach the host a moment after the death: unless the host already said
-    // it was one of us, a quarter second for that, so the kill is in our name when it should be.
-    c.nextAt = party ? now : now + std::chrono::milliseconds(250);
+    // At once. (The first builds waited a quarter second for the host to say who killed it,
+    // so the kill could be made in our name; kill XP is shared by the xp module either way.)
+    c.nextAt = now;
+    c.heardAt = now;
 }
 
 void chaseDeaths(clock::time_point now) {
@@ -1180,9 +1386,16 @@ void chaseDeaths(clock::time_point now) {
             continue;
         }
         if (isDead(actor)) {
-            if (c.tries > 1)
-                LOG_I(Sync, "npc {:08X} ({}): our copy is dead now, as on the host (after {} tries)", c.hostRef, c.name,
-                      c.tries);
+            const double lag = std::chrono::duration<double, std::milli>(now - c.heardAt).count();
+            if (c.tries > 0) {
+                ++g_deathsFollowed;
+                g_deathLagSum += lag;
+                g_deathLagWorst = (std::max)(g_deathLagWorst, lag);
+            }
+            static int logs = 0;
+            if (c.tries > 1 || (c.tries == 1 && logs++ < 200))
+                LOG_I(Sync, "npc {:08X} ({}): our copy is dead now, as on the host: {:.0f} ms after we heard of it, {} {}",
+                      c.hostRef, c.name, lag, c.tries, c.tries == 1 ? "try" : "tries");
             it = g_deathChase.erase(it);
             continue;
         }
@@ -1191,32 +1404,40 @@ void chaseDeaths(clock::time_point now) {
             continue;
         }
         ++c.tries;
-        c.nextAt = now + std::chrono::milliseconds(1500);
-        // Our character is named as the killer when the party killed it (kill XP here too);
-        // tries 2 and 4 name nobody, in case naming is what the game refuses.
+        // Dec 21 night test (guest's log): the script kill "in our name" did nothing on 5 of 7
+        // copies, and the copy stood for 1.5 s until the next try, a script kill naming nobody,
+        // killed it within one frame. So the first try does everything that has worked, at
+        // once: the copy's health goes below nothing (how a hit kills: the game lets it die
+        // and fall by itself), and both script kills are sent. The game's own kill follows a
+        // fifth of a second later if it still stands.
+        c.nextAt = now + std::chrono::milliseconds(c.tries == 1 ? 200 : 800);
         RE::Actor* credit = nullptr;
         if (c.party) credit = xp::creditFor(true, ref);  // none when our player was already paid for it
-        const char* how = "";
+        std::string how;
         bool sent = false;
-        switch (c.tries) {
-            case 1:
-                sent = scriptKill(actor, credit);
-                how = credit ? "script kill in our name (kill XP)" : "script kill";
-                break;
-            case 2:
-            case 4:
-                sent = scriptKill(actor, nullptr);
-                how = "script kill, nobody named";
-                break;
-            default:
-                sent = nativeKill(actor, credit);
-                how = sent ? "the game's own kill" : "the game's own kill (not available; npc_native_kill = 0?)";
-                if (!sent) sent = scriptKill(actor, nullptr);
-                break;
+        const auto emptyHealth = [&] {
+            auto* avs = RE::ActorValue::GetSingleton();
+            if (!avs || !avs->health) return false;
+            const float hp = actor->GetActorValue(*avs->health);
+            if (hp > -1.f) actor->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, *avs->health, -(hp + 5.f));
+            return true;
+        };
+        if (c.tries == 1 || c.tries == 3 || c.tries == 5) {
+            const bool emptied = emptyHealth();
+            const bool named = credit && scriptKill(actor, credit);
+            sent = scriptKill(actor, nullptr) || named || emptied;
+            how = std::format("health {}, script kill{}", emptied ? "emptied" : "NOT emptied",
+                              named ? " in our name (kill XP) and naming nobody" : " naming nobody");
+        } else {
+            sent = nativeKill(actor, credit);
+            how = sent ? "the game's own kill" : "the game's own kill (not available; npc_native_kill = 0?)";
+            if (!sent) sent = scriptKill(actor, nullptr);
         }
-        LOG_I(Sync, "npc {:08X} ({}): dead on the host{}, alive in our game; {} (try {} of {}): {}; ours: {}", c.hostRef,
-              c.name, c.party ? ", killed by the party" : "", how, c.tries, kKillTries, sent ? "done" : "REFUSED",
-              lifeInfo(actor));
+        static int tryLogs = 0;
+        if (c.tries > 1 || tryLogs++ < 200)
+            LOG_I(Sync, "npc {:08X} ({}): dead on the host{}, alive in our game; {} (try {} of {}): {}; ours: {}", c.hostRef,
+                  c.name, c.party ? ", killed by the party" : "", how, c.tries, kKillTries, sent ? "done" : "REFUSED",
+                  lifeInfo(actor));
         if (c.tries >= kKillTries) {
             c.gaveUp = true;
             const bool off = scriptEnable(actor, false);
@@ -1287,8 +1508,18 @@ void apply(const std::vector<View>& views) {
         m.baseForm = v.baseForm;
         m.seen = true;
         const auto& s = v.state;
-        m.hostDead = (s.flags & ActorFlags::kDead) != 0;
-        m.partyKill = m.hostDead && (s.flags & ActorFlags::kPartyKill) != 0;
+        // Dead or alive by the host's newest word, not by the smoothed state, which shows
+        // the host's game a moment in the past.
+        const std::uint8_t lifeFlags = v.haveNewest ? static_cast<std::uint8_t>(s.flags | (v.newestFlags & (ActorFlags::kDead | ActorFlags::kPartyKill)))
+                                                    : s.flags;
+        m.hostDead = (lifeFlags & ActorFlags::kDead) != 0;
+        m.partyKill = m.hostDead && (lifeFlags & ActorFlags::kPartyKill) != 0;
+        // The host's game sent it a death animation: it is dead there (the flag is on its way).
+        if (m.deathHeardAt != clock::time_point{}) {
+            if (m.hostDead || now - m.deathHeardAt > std::chrono::seconds(2)) m.deathHeardAt = {};
+            else m.hostDead = true;
+        }
+        if (m.hostDead) m.heldRagdoll.clear();
 
         if (!m.decided) decide(m, v);
         if (!m.localRef) {
@@ -1368,7 +1599,26 @@ void apply(const std::vector<View>& views) {
         m.haveTarget = true;
 
         const bool ownDead = isDead(actor);
-        if (!ownDead && !m.hostDead && g_health) syncHealth(actor, m, v.id, s.health, now);
+        // It died in our own game on a frame when it was still held to the host's animation,
+        // and its fall was refused (anim_drive): played now.
+        if (ownDead && !m.ownFallPlayed) {
+            m.ownFallPlayed = true;
+            if (const char* fall = m.driven == actor ? anim_drive::takeRefusedDeath(actor) : nullptr) {
+                letGo(m);
+                bool taken = false;
+                {
+                    anim_spy::Origin origin("our own game's death");
+                    taken = actor->NotifyAnimationGraphImpl(RE::BSFixedString(fall));
+                }
+                LOG_I(Sync, "npc {:08X} ({}): died in our game while the host ran it; its own '{}' was held back a frame, "
+                            "played now: {}",
+                      v.refForm, m.name, fall, taken ? "taken" : "NOT taken");
+            }
+        } else if (!ownDead) {
+            m.ownFallPlayed = false;
+        }
+        const float hostHealth = v.haveNewest ? v.newestHealth : s.health;
+        if (!ownDead && !m.hostDead && g_health) syncHealth(actor, m, v.id, hostHealth, now);
         if (m.hostDead && !ownDead) {
             // Dead on the host: it dies here too (chaseDeaths, below, also after the host
             // stops sending it).
@@ -1399,7 +1649,7 @@ void apply(const std::vector<View>& views) {
                           m.name);
                 }
             }
-            raiseIfHostLives(actor, m, v.refForm, s.health, now);
+            raiseIfHostLives(actor, m, v.refForm, hostHealth, now);
         } else if (!ownDead && m.ownDeadLogged) {
             // On its feet again here (brought back, below): a later death is a new one.
             if (m.raiseTries > 0)
@@ -1411,11 +1661,33 @@ void apply(const std::vector<View>& views) {
             m.ownPending = 0.f;
             m.raiseTries = 0;
         }
-        // A body on the ground is left where it fell on each PC.
+        // A body is not run from here: how the host's falls and where it lies comes with the
+        // host's body reports (objects).
         if (!g_place || m.hostDead || ownDead) {
             letGo(m);
+            m.seatRef = 0;
             continue;
         }
+        // In furniture, as the host's is: the game places and animates it.
+        const bool seated = seat(actor, m, s, now);
+        // A ragdoll the host's game sent it and no death followed: a knock-down. Played now,
+        // unless ours is in furniture: an event on top of what the game plays there could break
+        // it. The host's falls out of its furniture; ours is played once it is out too.
+        if (!m.heldRagdoll.empty() && now - m.heldRagdollAt > std::chrono::milliseconds(150)) {
+            if (!seated) {
+                const std::string name = std::exchange(m.heldRagdoll, {});
+                anim_spy::Origin origin("the host's npc event");
+                const bool taken = actor->NotifyAnimationGraphImpl(RE::BSFixedString(name.c_str()));
+                if (taken) ++m.eventsTaken;
+                LOG_D(Sync, "npc {:08X} ({}): the host's '{}' was no death (it lives there 150 ms later); played now: {}",
+                      v.refForm, m.name, name, taken ? "taken" : "NOT taken");
+            } else if (now - m.heldRagdollAt > std::chrono::seconds(2)) {
+                LOG_D(Sync, "npc {:08X} ({}): the host's '{}' not played: ours is still in furniture 2 s later",
+                      v.refForm, m.name, m.heldRagdoll);
+                m.heldRagdoll.clear();
+            }
+        }
+        if (seated) continue;
 
         if (g_anim) {
             anim_drive::drive(actor, s);
@@ -1515,6 +1787,21 @@ void apply(const std::vector<View>& views) {
                                         g_mirrors.size(), shown, missing, dead, g_placed.size(), g_hidden.size(),
                                         g_talkBlocked.size()));
             LOG_D(Sync, "{}", lines.back());
+            int seated = 0;
+            for (const auto& [id, m] : g_mirrors)
+                if (m.seatRef) ++seated;
+            lines.push_back(std::format("npcs (guest) furniture: {} of our copies in furniture now; put in {} times, "
+                                        "taken out {}, would not stay {}{}",
+                                        seated, g_seatsIn, g_seatsOut, g_seatsFailed,
+                                        g_furniture.load() ? "" : " (npc_furniture 0)"));
+            if (seated || g_seatsIn || g_seatsFailed) LOG_D(Sync, "{}", lines.back());
+        }
+        if (g_deathsFollowed > 0) {
+            lines.push_back(std::format("npcs (guest): {} of the host's deaths followed here, on average {:.0f} ms after we "
+                                        "heard of them, at worst {:.0f} ms",
+                                        g_deathsFollowed, g_deathLagSum / static_cast<double>(g_deathsFollowed),
+                                        g_deathLagWorst));
+            LOG_D(Sync, "{}", lines.back());
         }
         publishDebug(std::move(lines));
     }
@@ -1528,6 +1815,7 @@ void frame() {
     const auto now = clock::now();
     for (auto& [id, m] : g_mirrors) {
         if (!m.haveTarget || m.hostDead) continue;
+        if (m.seatRef || now < m.seatWaitUntil) continue;  // in furniture: the game places it
         auto* actor = m.localRef ? loadedActor(m.localRef) : nullptr;
         if (!actor || isDead(actor)) continue;
         const float dt = (std::min)(std::chrono::duration<float>(now - m.targetAt).count(), 0.15f);
@@ -1546,6 +1834,46 @@ void playEvent(NetId id, const std::string& name) {
     if (!g_events || !g_place || !m.haveTarget || m.hostDead) return;
     auto* actor = m.localRef ? loadedActor(m.localRef) : nullptr;
     if (!actor || isDead(actor)) return;
+    // How the host's actor falls dead is not replayed on a copy that still lives: in the Dec 21
+    // night test the copy played the host's 'DeathAnimHitLocation' alive, was killed 1.5 s
+    // later, played its own death animation on top, and its body would not move to where the
+    // host's lay afterwards (1.2 m off after every try). Our copy dies here instead, now, and
+    // falls the game's own way; where it comes to lie follows the host's body.
+    if (g_deaths && anim_drive::isDeathEvent(name.c_str())) {
+        const auto now = clock::now();
+        if (_strnicmp(name.c_str(), "DeathAnim", 9) == 0) {
+            m.deathHeardAt = now;
+            m.hostDead = true;
+            m.heldRagdoll.clear();
+            noteHostDead(m.localRef, m.refForm, m.name.empty() ? nameOf(actor) : m.name, m.partyKill, now);
+            letGo(m);
+            LOG_D(Sync, "npc {:08X} ({}): the host's '{}' means it died there; ours dies now", m.refForm, m.name, name);
+            chaseDeaths(now);
+        } else {
+            // A ragdoll is a death or a knock-down: the host's next word tells which.
+            m.heldRagdoll = name;
+            m.heldRagdollAt = now;
+        }
+        return;
+    }
+    // In furniture here: the game animates it, and an event on top could break that. (A death
+    // is handled above all the same: a copy in a chair dies with the host's.)
+    if (m.seatRef || clock::now() < m.seatWaitUntil) return;
+    // Sitting down, lying down, getting up, paired animations: the host's game prepared its
+    // actor for these (put it into the furniture, loaded the furniture's animations). Ours
+    // is not prepared, or is only just going in on its own. Dec 21 test: the host's
+    // 'sitStartFromStand' replayed on a raider half a second after our own game had sat it
+    // down crashed the game inside the animation system.
+    if (animEventNeedsGameSetup(name)) {
+        ++m.eventsHeld;
+        if (m.eventLogs < 40) {
+            ++m.eventLogs;
+            LOG_D(Sync, "npc {:08X} ({}): the host's '{}' not replayed: it only works on an actor the game has "
+                        "put into furniture or paired up itself ({} such so far)",
+                  m.refForm, m.name, name, m.eventsHeld);
+        }
+        return;
+    }
     bool taken = false;
     {
         anim_spy::Origin origin("the host's npc event");
@@ -1642,6 +1970,8 @@ void clear() {
     }
     g_mirrors.clear();
     g_deathChase.clear();
+    g_deathsFollowed = 0;
+    g_deathLagSum = g_deathLagWorst = 0.;
     g_ourIdOfHost.clear();
     g_hostIdOfOurs.clear();
     for (const auto& [id, base] : g_hidden) {
@@ -1700,6 +2030,7 @@ std::vector<std::string> debugLines() {
     for (auto& line : xp::debugLines()) lines.push_back(std::move(line));
     for (auto& line : quests::debugLines()) lines.push_back(std::move(line));
     for (auto& line : objects::debugLines()) lines.push_back(std::move(line));
+    for (auto& line : throwables::debugLines()) lines.push_back(std::move(line));
     for (auto& line : triggers::debugLines()) lines.push_back(std::move(line));
     return lines;
 }

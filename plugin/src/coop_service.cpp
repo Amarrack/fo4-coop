@@ -11,6 +11,7 @@
 #include "xp.h"
 #include "triggers.h"
 #include "destruction.h"
+#include "throwables.h"
 #include "radio.h"
 #include "furniture.h"
 #include "difficulty.h"
@@ -134,6 +135,7 @@ void CoopService::configure(const Settings& s) {
     doors::configure(s);
     xp::configure(s);
     destruction::configure(s);
+    throwables::configure(s);
     workshop::configure(s);
     radio::configure(s);
     furniture::configure(s);
@@ -167,6 +169,7 @@ void CoopService::start(const Settings& s) {
     doors::configure(s);
     xp::configure(s);
     destruction::configure(s);
+    throwables::configure(s);
     workshop::configure(s);
     radio::configure(s);
     furniture::configure(s);
@@ -741,6 +744,8 @@ void CoopService::Impl::run(std::stop_token stop) {
     };
     // Barrels, cars... another player's game saw burn or blow up (see destruction.h).
     cb.onDestruction = [](const Destruction& d) { main_thread::postKeep([d] { destruction::apply(d); }); };
+    // A grenade or mine another player threw: where it is, how it ended (see throwables.h).
+    cb.onThrown = [](const Thrown& t) { main_thread::postKeep([t] { throwables::apply(t); }); };
     // Something another player built, moved, scrapped or stored in a settlement (see workshop.h).
     cb.onWorkshop = [](const WorkshopChange& w) { main_thread::postKeep([w] { workshop::apply(w); }); };
     // Guest: a radio line started in the host's game; ours plays the same, in step (radio.h).
@@ -1117,6 +1122,13 @@ void CoopService::Impl::run(std::stop_token stop) {
         radio::setRole(!host && inSession, host && inSession);
         if (host && inSession)
             for (const auto& r : radio::take()) host->sendRadio(r);
+        // Grenades and mines our own character threw: where each is, how it ended. Taken
+        // every tick, in a session or not, so nothing from before a session is told in it.
+        for (const auto& t : throwables::take()) {
+            if (!inSession || ownPlayer == kNoPlayer) continue;
+            if (host) host->sendThrown(t);
+            else guest->sendThrown(t);
+        }
         // Breakable things around our own character that burnt or blew up in our game.
         if (inSession && ownPlayer != kNoPlayer) {
             for (const auto& d : destruction::take()) {
@@ -1247,7 +1259,13 @@ void CoopService::Impl::run(std::stop_token stop) {
                 auto s = guest->sampleRemoteNow(e.id, tick);
                 if (!s) continue;
                 s->id = e.id;
-                views.push_back({e.id, e.formId, e.baseForm, *s});
+                npcs::View view{e.id, e.formId, e.baseForm, *s};
+                if (const auto newest = guest->newestRemote(e.id)) {
+                    view.haveNewest = true;
+                    view.newestFlags = newest->flags;
+                    view.newestHealth = newest->health;
+                }
+                views.push_back(std::move(view));
             }
             const bool any = !views.empty();
             if (any || npcViewsPosted || tick % kTickRate == 0)
@@ -1415,6 +1433,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         xp::clear();
         triggers::clear();
         destruction::clear();
+        throwables::clear();
         workshop::clear();
         radio::clear();
         world_sync::sessionEnded();

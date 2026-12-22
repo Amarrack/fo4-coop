@@ -29,7 +29,7 @@
 //    steered after the carrier's every frame through its physics, so it doesn't stutter.
 //
 // Not covered here: bodies that only fall (npcs.h moves a guest's body to where the host's
-// came to lie), thrown grenades and mines (those are projectiles of the attack), and what the host took
+// came to lie), thrown grenades and mines (throwables.h), and what the host took
 // from the world before the session (the guest still has it until the host's save is
 // handed over on joining).
 //
@@ -65,6 +65,9 @@ void playerJoined(const char* why = "a player joined");
 // A body (our reference id) that someone carries, or carried in the last seconds: npcs.h
 // leaves it to them. Game thread.
 bool bodyInUse(std::uint32_t ours);
+// Host, game thread: one of its actors (our reference id) died just now; how its body falls
+// and where it comes to lie is told to the others from now until it lies still.
+void bodyFell(std::uint32_t id);
 // Every frame, game thread: a body another player carries is steered after it, so it moves
 // smoothly between two of their reports.
 void onFrame();

@@ -3,6 +3,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <format>
@@ -20,6 +21,36 @@ constexpr std::size_t kHandleHealthDamage = 0x110;  // Actor::HandleHealthDamage
 using health_t = void (*)(RE::Actor*, RE::Actor*, float);
 
 std::atomic<bool>                         g_on{false};
+std::atomic<bool>                         g_friendlyFire{false};
+// Explosions set off for show (noteBlast). Read in the hook on whatever thread the game
+// deals damage on.
+struct Blast {
+    float        x = 0, y = 0, z = 0;
+    std::int64_t untilMs = 0;
+};
+std::mutex                 g_blastMtx;
+std::array<Blast, 8>       g_blastList{};          // under g_blastMtx
+std::atomic<std::int64_t>  g_blastUntilMs{0};      // the latest end of any: no lock taken when none is live
+std::atomic<std::uint64_t> g_blastGiven{0};
+constexpr float            kBlastRange = 1750.f;   // 25 m
+constexpr std::int64_t     kBlastMs = 1500;
+
+std::int64_t nowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+bool inBlast(RE::Actor* a) {
+    const auto now = nowMs();
+    if (now >= g_blastUntilMs.load(std::memory_order_relaxed)) return false;
+    const auto p = a->GetPosition();
+    std::scoped_lock lock(g_blastMtx);
+    for (const auto& b : g_blastList) {
+        if (now >= b.untilMs) continue;
+        const float dx = p.x - b.x, dy = p.y - b.y, dz = p.z - b.z;
+        if (dx * dx + dy * dy + dz * dz < kBlastRange * kBlastRange) return true;
+    }
+    return false;
+}
 std::atomic<health_t>                     g_origActor{nullptr}, g_origPlayer{nullptr};
 std::array<std::atomic<std::uint32_t>, 8> g_standInIds{};
 std::atomic<std::uint64_t>                g_given{0};    // party-on-party hits given back
@@ -30,10 +61,11 @@ struct Seen {
     std::uint32_t victim = 0, attacker = 0;
     float         damage = 0, before = 0, after = 0;
     bool          party = false;  // attacker was one of the party: given back
+    bool          blast = false;  // lost to an explosion set off for show: given back
 };
 std::mutex        g_mtx;
 std::vector<Seen> g_seen;  // under g_mtx
-int               g_logged = 0;
+int               g_logged = 0, g_blastLogged = 0;
 
 bool isOwn(const RE::Actor* a) {
     return a && a == RE::PlayerCharacter::GetSingleton();
@@ -62,6 +94,24 @@ void keep(const Seen& s) {
 
 void handle(RE::Actor* self, RE::Actor* attacker, float damage, const std::atomic<health_t>& orig) {
     const auto call = orig.load();
+    // Another player's grenade going off in our game is for show (throwables.h): what it
+    // takes off anyone is given back, and the game's reaction to the loss is skipped.
+    // (Our own character's hits are never part of it: we may be shooting at the same enemy.)
+    if (self && (!attacker || isStandIn(attacker->GetFormID())) &&
+        !(g_friendlyFire.load(std::memory_order_relaxed) && isOwn(self)) && inBlast(self)) {
+        Seen s;
+        s.victim = self->GetFormID();
+        s.attacker = attacker ? attacker->GetFormID() : 0;
+        s.damage = damage;
+        s.before = health(self);
+        auto* avs = RE::ActorValue::GetSingleton();
+        if (avs && avs->health) self->RestoreActorValue(*avs->health, std::fabs(damage));
+        s.blast = true;
+        s.after = health(self);
+        g_blastGiven.fetch_add(1, std::memory_order_relaxed);
+        keep(s);
+        return;
+    }
     // Only a party member being hurt is looked at; every other actor goes straight through.
     if (!g_on.load(std::memory_order_relaxed) || !self || !isParty(self)) {
         if (call) call(self, attacker, damage);
@@ -138,17 +188,35 @@ void install(const Settings& s) {
     static bool done = false;
     if (done) return;
     done = true;
-    if (s.friendlyFire || !s.partyHitsGuard) {
-        LOG_I(Sync, "party hits: not guarded (friendly_fire {}, party_hits_guard {})", s.friendlyFire ? 1 : 0,
+    const bool guard = !s.friendlyFire && s.partyHitsGuard;
+    g_friendlyFire = s.friendlyFire;
+    // The hook is also what makes another player's grenade harmless in our game (sync_throws).
+    if (!guard && !s.syncThrows) {
+        LOG_I(Sync, "party hits: not guarded (friendly_fire {}, party_hits_guard {}, sync_throws 0)", s.friendlyFire ? 1 : 0,
               s.partyHitsGuard ? 1 : 0);
         return;
     }
     const bool a = hook(RE::VTABLE::Actor[0], ".?AVActor@@", g_origActor, &actorThunk);
     const bool p = hook(RE::VTABLE::PlayerCharacter[0], ".?AVPlayerCharacter@@", g_origPlayer, &playerThunk);
-    g_on = a || p;
-    LOG_I(Sync, "party hits: {}; a hit one player does to another is given back (stand-ins {}, our character {})",
-          g_on ? "on" : "OFF (nothing hooked)", a ? "guarded" : "NOT guarded", p ? "guarded" : "NOT guarded");
+    g_on = guard && (a || p);
+    LOG_I(Sync, "party hits: {}; a hit one player does to another is {} (stand-ins {}, our character {}); another player's "
+                "grenade going off here is {}",
+          a || p ? "on" : "OFF (nothing hooked)", guard ? "given back" : "let through (friendly_fire 1 or party_hits_guard 0)",
+          a ? "guarded" : "NOT guarded", p ? "guarded" : "NOT guarded",
+          s.syncThrows ? "for show: the health it takes is given back" : "not shown (sync_throws 0)");
 }
+
+void noteBlast(float x, float y, float z) {
+    const auto now = nowMs();
+    std::scoped_lock lock(g_blastMtx);
+    auto* slot = &g_blastList[0];
+    for (auto& b : g_blastList)
+        if (b.untilMs < slot->untilMs) slot = &b;  // the one that ended longest ago
+    *slot = {x, y, z, now + kBlastMs};
+    g_blastUntilMs.store(now + kBlastMs, std::memory_order_relaxed);
+}
+
+std::uint64_t blastGivenBack() { return g_blastGiven.load(std::memory_order_relaxed); }
 
 void setStandIns(const std::vector<RE::Actor*>& actors) {
     std::size_t i = 0;
@@ -170,6 +238,13 @@ void onFrame() {
     }
     for (const auto& s : seen) {
         // Party-on-party hits always (they are rare and are the point); others, the first 60.
+        if (s.blast) {
+            if (g_blastLogged++ < 80)
+                LOG_I(Sync, "party hits: {} lost {:.1f} health to another player's grenade going off here (from {}); given "
+                            "back, its thrower's game says what it did (health {:.0f} -> {:.0f}; {} such so far)",
+                      name(s.victim), std::fabs(s.damage), name(s.attacker), s.before, s.after, g_blastGiven.load());
+            continue;
+        }
         if (!s.party && g_logged >= 60) continue;
         if (g_logged < 400) ++g_logged;
         else if (s.party && g_given.load() % 20 != 0) continue;

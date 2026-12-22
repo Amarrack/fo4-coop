@@ -53,6 +53,9 @@ void catchUp(int player);
 // Game thread, every frame: changes waiting for their container to load here, and the
 // host's look at the containers around the players.
 void onFrame();
+// Host, game thread: one of its actors (our reference id) died just now; what its body holds
+// is told to the others within half a second.
+void noteDeath(std::uint32_t id);
 // For workshop.h (settlement building). Game thread.
 // What a container holds, summed per item record. False when it isn't loaded or has no list.
 bool sums(std::uint32_t container, std::map<std::uint32_t, std::int32_t>& out);

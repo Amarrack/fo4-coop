@@ -237,6 +237,11 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         if (!noteDestruction(*broke)) return;
         if (cb_.onDestruction) cb_.onDestruction(*broke);
         broadcast(*broke, peer.id);
+    } else if (auto* thrown = std::get_if<Thrown>(&*msg)) {
+        if (!thrown->number) return;
+        thrown->player = peer.id;         // a player speaks for itself only
+        if (cb_.onThrown) cb_.onThrown(*thrown);
+        broadcast(*thrown, peer.id);
     } else if (auto* built = std::get_if<WorkshopChange>(&*msg)) {
         built->player = peer.id;          // a player speaks for itself only
         // What a guest builds is its own game's; only our own game says what stood before.
@@ -544,6 +549,12 @@ bool HostSession::noteWorkshop(const WorkshopChange& c) {
             return built_.erase(key) > 0;
         default: return false;
     }
+}
+
+void HostSession::sendThrown(Thrown thrown) {
+    if (!thrown.number || !validThrowPhase(thrown.phase)) return;
+    thrown.player = kHostPlayer;
+    broadcast(thrown);
 }
 
 bool HostSession::sendWorkshop(WorkshopChange change) {

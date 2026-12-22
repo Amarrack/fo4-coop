@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "actions.h"
+#include "wp/anim_filter.h"
 #include "anim_drive.h"
 #include "anim_events.h"
 #include "anim_spy.h"
@@ -571,7 +572,13 @@ void Puppets::playEvent(NetId avatar, const std::string& name) {
         anim_drive::setWants(actor, p.weaponHold > 0 ? p.weaponEventWant == 1 : p.weaponWant == 1, p.sprintOn == 1,
                              p.sneakWant == 1);
     }
-    if (!taken) {
+    // Sitting down, lying down, getting up, paired animations are not sent as a bare
+    // event: they only work on an actor the game has prepared (wp/anim_filter.h), and
+    // crashed the game on an NPC in the Dec 21 test. A player's chair, bed or workbench
+    // is the furniture sync's job, which puts the stand-in into it through the game.
+    const bool held = !taken && animEventNeedsGameSetup(name);
+    if (held) how = "not played (needs the game's own furniture or pairing set-up)";
+    if (!taken && !held) {
         anim_spy::Origin origin("our replay of its player's event");
         taken = actor->NotifyAnimationGraphImpl(RE::BSFixedString(name.c_str()));
         if (taken) how = "played as a plain event";
@@ -2563,6 +2570,12 @@ bool placeObject(std::uint32_t baseForm, std::function<void(std::uint32_t)> done
     // PlaceAtMe(Form akFormToPlace, int aiCount, bool abForcePersist, bool abInitiallyDisabled,
     // bool abDeleteWhenAble).
     return callOn(player, "PlaceAtMe", cb, form, 1, false, false, true);
+}
+
+bool scriptPlaceAtMe(RE::TESObjectREFR* at, std::uint32_t baseForm) {
+    auto* form = RE::TESForm::GetFormByID(baseForm);
+    if (!at || !form) return false;
+    return fire(at, "PlaceAtMe", form, 1, false, false, true);
 }
 
 bool scriptTranslateTo(RE::TESObjectREFR* ref, float x, float y, float z, float ax, float ay, float az, float speed) {

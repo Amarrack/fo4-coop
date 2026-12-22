@@ -46,7 +46,7 @@
 //    inventory (and back on the way out) are the suit going on, not looting: containers
 //    don't share them (suitTransfer), and a stand-in's gear leaves power armor pieces to
 //    its frame.
-// Not covered: seats on an actor (the Vertibird), and the host's NPCs at furniture.
+// Not covered: seats on an actor (the Vertibird). The host's NPCs at furniture: npcs.h.
 // INI sync_furniture, furniture_lock, sync_power_armor, power_armor_animated.
 // Log lines start "furniture:" and "power armor:".
 #include <cstdint>
@@ -76,6 +76,10 @@ bool powerArmorAnimated();  // any thread: a stand-in climbs in the game's way f
 
 // A power armor frame (furniture with the FurnitureTypePowerArmor keyword).
 bool isPowerArmor(const RE::TESObjectREFR* ref);
+
+// Furniture an actor sits, lies, leans or works in: a furniture record's reference that is
+// neither a power armor frame nor a seat on an actor.
+bool isSeat(RE::TESObjectREFR* ref);
 
 // What our own character is using now: the reference's id and its record; 0 = none.
 // Game thread (it also notices a missed "got up").

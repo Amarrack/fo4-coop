@@ -11,6 +11,7 @@
 #include "xp.h"
 #include "triggers.h"
 #include "destruction.h"
+#include "throwables.h"
 #include "radio.h"
 #include "furniture.h"
 #include "load_watch.h"
@@ -145,6 +146,8 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::destruction::configure(settings);
             wp::plugin::destruction::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::destruction::onFrame(); });
+            wp::plugin::throwables::configure(settings);
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::throwables::onFrame(); });
             wp::plugin::workshop::configure(settings);
             wp::plugin::workshop::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::workshop::onFrame(); });

@@ -272,6 +272,20 @@ struct Encoder {
     }
     void operator()(const RespawnRequest&) { w.writeU8(static_cast<std::uint8_t>(MsgType::RespawnRequest)); }
     void operator()(const CatchUp&) { w.writeU8(static_cast<std::uint8_t>(MsgType::CatchUp)); }
+    void operator()(const Thrown& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::Thrown));
+        w.writeU8(m.player);
+        w.writeU16(m.number);
+        w.writeU8(static_cast<std::uint8_t>(m.phase));
+        w.writeU32(m.weapon);
+        w.writeU32(m.projectile);
+        w.writeU32(m.explosion);
+        for (const Vec3* v : {&m.pos, &m.angle, &m.vel}) {
+            w.writeFloat(v->x);
+            w.writeFloat(v->y);
+            w.writeFloat(v->z);
+        }
+    }
     void operator()(const WorkshopChange& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::WorkshopChange));
         w.writeU8(m.player);
@@ -684,6 +698,23 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             out = CatchUp{};
             break;
         }
+        case MsgType::Thrown: {
+            Thrown m;
+            m.player = r.readU8();
+            m.number = r.readU16();
+            m.phase = static_cast<ThrowPhase>(r.readU8());
+            m.weapon = r.readU32();
+            m.projectile = r.readU32();
+            m.explosion = r.readU32();
+            for (Vec3* v : {&m.pos, &m.angle, &m.vel}) {
+                v->x = r.readFloat();
+                v->y = r.readFloat();
+                v->z = r.readFloat();
+            }
+            if (!validThrowPhase(m.phase)) return std::nullopt;
+            out = m;
+            break;
+        }
         case MsgType::WorkshopChange: {
             WorkshopChange m;
             m.player = r.readU8();
@@ -949,7 +980,9 @@ bool isReliable(const Message& msg) {
            !std::holds_alternative<Ping>(msg) && !std::holds_alternative<Pong>(msg) &&
            !std::holds_alternative<SnapshotBatch>(msg) && !std::holds_alternative<ObjectMoves>(msg) &&
            !(std::holds_alternative<AnimEvent>(msg) && std::get<AnimEvent>(msg).fast) &&
-           !(std::holds_alternative<Shots>(msg) && std::get<Shots>(msg).fast);
+           !(std::holds_alternative<Shots>(msg) && std::get<Shots>(msg).fast) &&
+           // Where a grenade is in flight comes many times a second; how it ended must arrive.
+           !(std::holds_alternative<Thrown>(msg) && std::get<Thrown>(msg).phase == ThrowPhase::Flying);
 }
 
 }  // namespace wp

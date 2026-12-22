@@ -18,6 +18,7 @@
 #include "main_thread.h"
 #include "rtti_peek.h"
 #include "puppets.h"
+#include "throwables.h"
 #include "workshop.h"
 
 namespace wp::plugin::objects {
@@ -171,6 +172,8 @@ struct Body {
     Vec3              vel;
     clock::time_point readAt{}, stillSince{}, letGoAt{};
     bool              noIdLogged = false;
+    // Host: it died a moment ago and is falling; told like a body someone let go of (bodyFell).
+    clock::time_point fellAt{};
     // Another player's reports move it here.
     clock::time_point drivenAt{}, calledAt{};
     PlayerId          drivenBy = kNoPlayer;
@@ -179,6 +182,7 @@ struct Body {
     Vec3              aim, aimVel;
     clock::time_point aimAt{}, followSince{};
     int               followFrames = 0, followPuts = 0, followSlowPuts = 0;
+    bool              followsFall = false;  // what it follows is a body falling dead, not a carried one
     float             followGapSum = 0.f, followGapWorst = 0.f;
     bool              glided = false;
     clock::time_point checkAt{};
@@ -200,6 +204,9 @@ std::unordered_map<std::uint32_t, Body> g_bodies;  // by our reference id
 // carry): the host tells the bodies around the players every few seconds, so a body that
 // fell, was blown away or was moved while a guest was loading lies the same everywhere.
 constexpr std::uint16_t kBodyLies = 1;
+// ObjectState.count of the reports about a body that died a moment ago and is falling (the
+// host's bodyFell), up to and with the one that says where it came to rest.
+constexpr std::uint16_t kBodyFalls = 2;
 constexpr float         kLieSlack = 0.4f * kUnitsPerMeter;  // closer than this counts as the same place
 struct Lying {
     RE::NiPoint3      last, told;
@@ -211,7 +218,9 @@ clock::time_point g_lieScanAt{};
 std::uint64_t     g_liesSent = 0, g_liesGot = 0, g_liesMoved = 0;
 int               g_lieLogs = 0;
 std::uint64_t g_bodyMovesSent = 0, g_bodyRestsSent = 0, g_bodyMovesGot = 0, g_bodyRestsGot = 0, g_bodyCalls = 0;
-int           g_bodyLogs = 0;
+int           g_bodyLogs = 0, g_fallLogs = 0;
+std::uint64_t g_fallsTold = 0;
+std::atomic<bool> g_falling{false};  // host: a body that died a moment ago is still being told as it falls
 
 RE::Actor* deadActor(RE::TESObjectREFR* ref) {
     auto* actor = ref ? ref->As<RE::Actor>() : nullptr;
@@ -421,12 +430,13 @@ int steerBody(RE::Actor* actor, const Vec3& unitsPerSecond) {
 void followDone(Body& b, clock::time_point now, const char* why) {
     if (b.aimAt == clock::time_point{}) return;
     b.aimAt = {};
-    if (b.followFrames > 0 && g_bodyLogs < 60) {
-        ++g_bodyLogs;
-        LOG_I(Sync, "objects: {} followed its carrier for {:.1f} s ({}): {} frames, on average {:.0f} cm from the carrier's, "
+    if (b.followFrames > 0 && (b.followsFall ? g_fallLogs < 120 : g_bodyLogs < 60)) {
+        ++(b.followsFall ? g_fallLogs : g_bodyLogs);
+        LOG_I(Sync, "objects: {} followed {} for {:.1f} s ({}): {} frames, on average {:.0f} cm from the {}'s, "
                     "at worst {:.0f} cm, put there outright {} times",
-              bodyName(b.ref.get()), std::chrono::duration<float>(now - b.followSince).count(), why, b.followFrames,
-              b.followGapSum / static_cast<float>(b.followFrames) / kUnitsPerMeter * 100.f,
+              bodyName(b.ref.get()), b.followsFall ? "the host's as it fell" : "its carrier",
+              std::chrono::duration<float>(now - b.followSince).count(), why, b.followFrames,
+              b.followGapSum / static_cast<float>(b.followFrames) / kUnitsPerMeter * 100.f, b.followsFall ? "host" : "carrier",
               b.followGapWorst / kUnitsPerMeter * 100.f, b.followPuts);
     }
     b.followFrames = 0;
@@ -449,8 +459,9 @@ void followBody(RE::Actor* actor, Body& b, clock::time_point now, float dt) {
         putBody(actor, b, want, now);
         ++b.followPuts;
         ++g_followPuts;
-        // Far behind a carrier that only walks: steering isn't moving it.
-        if (speed < 4.f * kUnitsPerMeter && ++b.followSlowPuts > 8) {
+        // Far behind a carrier that only walks: steering isn't moving it. (Not judged by a
+        // body falling dead: ours may still be playing its own death and can't be steered yet.)
+        if (!b.followsFall && speed < 4.f * kUnitsPerMeter && ++b.followSlowPuts > 8) {
             g_followFails = true;
             LOG_W(Sync, "objects: steering {} ({:08X}) through its physics speed left it {:.1f} m behind a slow carrier 9 "
                         "times; bodies are put at each report again from now on",
@@ -598,6 +609,8 @@ void scan(clock::time_point now, RE::PlayerCharacter* player) {
             if (!ref || ref == player || ref->IsDeleted() || ref->IsDisabled() || ref->Is(RE::ENUM_FORM_ID::kACHR)) continue;
             auto* base = ref->GetObjectReference();
             if (!looseKind(base) || !ref->Get3D()) continue;
+            // Our copy of a grenade another player threw is that throw, not a loose item.
+            if (throwables::isCopy(ref->GetFormID())) continue;
             // Built in a settlement while playing: the workshop sync places and moves those.
             if (ref->GetFormID() >= 0xFF000000u && workshop::tied(ref)) continue;
             const auto p = ref->GetPosition();
@@ -892,7 +905,12 @@ void configure(const Settings& s) {
 bool enabled() { return g_on.load(std::memory_order_relaxed); }
 // What we hold in our hands is read every tick (60 times a second), so it moves on the
 // other screens as it moves on ours (fifth Steam test: "maybe 60 times per second").
-int  every() { return g_carrying.load(std::memory_order_relaxed) ? 1 : g_every.load(std::memory_order_relaxed); }
+// Every tick (60 a second) while we carry something or a body of ours is falling.
+int every() {
+    return g_carrying.load(std::memory_order_relaxed) || g_falling.load(std::memory_order_relaxed)
+               ? 1
+               : g_every.load(std::memory_order_relaxed);
+}
 
 Report sample(PlayerId we) {
     Report out;
@@ -1057,8 +1075,10 @@ Report sample(PlayerId we) {
             if (off > kUnitsPerMeter && b.restTries < 3 && g_place) {
                 ++b.restTries;
                 b.restAt = now + std::chrono::milliseconds(b.restTries >= 2 ? 2500 : 900);
-                // The last try loads it anew at the spot (the last two without the physics calls).
-                const bool reload = b.restTries >= (shiftKnown() ? 3 : 2);
+                // Without the physics calls the last two tries load it anew at the spot. With
+                // them never: Dec 21 night test, a reload put a fresh body back at its reference,
+                // 5.9 and 9.0 m from where it lay, and it flickered while the guest tried to loot it.
+                const bool reload = !shiftKnown() && b.restTries >= 2;
                 putBody(actor, b, want, now, reload);
                 if (g_bodyLogs < 60) {
                     ++g_bodyLogs;
@@ -1068,9 +1088,12 @@ Report sample(PlayerId we) {
             } else {
                 if (b.restTries > 0 && g_bodyLogs < 60) {
                     ++g_bodyLogs;
-                    LOG_I(Sync, "objects: {} ({:08X}) lies {:.1f} m from where its mover put it down after {} tries{}",
+                    const auto loc = actor->GetPosition();
+                    LOG_I(Sync, "objects: {} ({:08X}) lies {:.1f} m from where its mover put it down after {} tries{}; life "
+                                "state {}, its reference is {:.1f} m from its centre bone",
                           bodyName(actor), id, off / kUnitsPerMeter, b.restTries,
-                          off > kUnitsPerMeter ? "; left there" : "; close enough");
+                          off > kUnitsPerMeter ? "; left there" : "; close enough", static_cast<unsigned>(actor->lifeState),
+                          gapOf(loc, p) / kUnitsPerMeter);
                 }
                 b.restCheck = false;
             }
@@ -1111,7 +1134,12 @@ Report sample(PlayerId we) {
         o.pos = {p.x, p.y, p.z};
         o.angle = {actor->data.angle.x, actor->data.angle.y, actor->data.angle.z};
         o.vel = b.vel;
-        const bool settled = now - b.stillSince > std::chrono::milliseconds(600) || now - b.letGoAt > std::chrono::seconds(8);
+        if (b.fellAt != clock::time_point{}) o.count = kBodyFalls;
+        // A fall starts slowly (the knees give way, a death animation): not "settled" in its
+        // first 1.2 s.
+        const bool falling = b.fellAt != clock::time_point{} && now - b.fellAt < std::chrono::milliseconds(1200);
+        const bool settled = !falling &&
+                             (now - b.stillSince > std::chrono::milliseconds(600) || now - b.letGoAt > std::chrono::seconds(8));
         if (carrying || !settled) {
             out.moves.push_back(o);
             ++g_bodyMovesSent;
@@ -1121,13 +1149,20 @@ Report sample(PlayerId we) {
             ++g_bodyRestsSent;
             b.ours = false;
             b.drivenAt = now;  // watched a little longer, then forgotten
-            if (g_bodyLogs < 60) {
-                ++g_bodyLogs;
-                LOG_I(Sync, "objects: {} ({:08X}, the host's {:08X}) came to rest at ({:.0f}, {:.0f}, {:.0f}); told the others",
-                      bodyName(actor), id, hostId, p.x, p.y, p.z);
+            const bool fell = b.fellAt != clock::time_point{};
+            if (fell ? g_fallLogs < 120 : g_bodyLogs < 60) {
+                ++(fell ? g_fallLogs : g_bodyLogs);
+                LOG_I(Sync, "objects: {} ({:08X}, the host's {:08X}) came to rest at ({:.0f}, {:.0f}, {:.0f}){}; told the others",
+                      bodyName(actor), id, hostId, p.x, p.y, p.z,
+                      fell ? std::format(" {:.1f} s after it died", std::chrono::duration<float>(now - b.fellAt).count())
+                           : std::string());
             }
+            b.fellAt = {};
         }
     }
+    g_falling = std::any_of(g_bodies.begin(), g_bodies.end(), [](const auto& e) {
+        return e.second.ours && e.second.fellAt != clock::time_point{};
+    });
     // Host: where the bodies around the players lie, told once each has settled somewhere
     // new and every 6 s again (a guest that was loading, or came near later, hears it then).
     // Nick, Dec 21: "The raider body across the bridge still didn't sync up"; a body falls
@@ -1468,7 +1503,11 @@ void applyBody(const ObjectState& o, bool rest, PlayerId we, clock::time_point n
         return;
     }
     if (!actor || actor->IsDisabled() || !actor->Get3D()) {
-        if (g_bodyLogs < 60 && (rest || !g_bodies.count(id))) {
+        // A body that is still falling on its mover's PC is told many times a second; ours may
+        // be a frame or two behind in dying. One line per body, not one per report.
+        static std::unordered_set<std::uint32_t> said;
+        if (said.size() > 5000) said.clear();
+        if (g_bodyLogs < 60 && (rest || !g_bodies.count(id)) && said.insert(o.ref).second) {
             ++g_bodyLogs;
             LOG_I(Sync, "objects: player {} {} the body of the host's {:08X}; {}", static_cast<int>(o.owner),
                   rest ? "put down" : "carries", o.ref,
@@ -1487,10 +1526,12 @@ void applyBody(const ObjectState& o, bool rest, PlayerId we, clock::time_point n
     const bool first = now - b.drivenAt > std::chrono::seconds(2);
     b.drivenAt = now;
     b.drivenBy = o.owner;
-    if (first && g_bodyLogs < 60) {
-        ++g_bodyLogs;
+    if (first && (o.count == kBodyFalls ? g_fallLogs < 120 : g_bodyLogs < 60)) {
+        ++(o.count == kBodyFalls ? g_fallLogs : g_bodyLogs);
         LOG_I(Sync, "objects: player {} {} {} ({:08X}, the host's {:08X}); ours follows", static_cast<int>(o.owner),
-              rest ? "put down" : "carries", bodyName(actor), id, o.ref);
+              o.count == kBodyFalls ? (rest ? "says where it came to lie:" : "says how it falls dead:")
+                                    : rest ? "put down" : "carries",
+              bodyName(actor), id, o.ref);
     }
     if (!g_place) return;
     RE::NiPoint3 own;
@@ -1500,7 +1541,7 @@ void applyBody(const ObjectState& o, bool rest, PlayerId we, clock::time_point n
     const float gap = gapOf(want, own);
     b.restWaiting = false;
     if (rest) {
-        followDone(b, now, "put down");
+        followDone(b, now, o.count == kBodyFalls ? "it lies still on the host" : "put down");
         if (b.glided) scriptStopTranslation(actor);
         b.glided = false;
         b.checkAt = {};
@@ -1519,6 +1560,7 @@ void applyBody(const ObjectState& o, bool rest, PlayerId we, clock::time_point n
             b.followFrames = b.followPuts = b.followSlowPuts = 0;
             b.followGapSum = b.followGapWorst = 0.f;
         }
+        b.followsFall = o.count == kBodyFalls;
         b.aim = o.pos;
         b.aimVel = o.vel;
         b.aimAt = now;
@@ -1569,6 +1611,39 @@ void applyBody(const ObjectState& o, bool rest, PlayerId we, clock::time_point n
 }
 
 }  // namespace
+
+// Host: one of its actors died just now. Where its body falls and comes to lie is told from
+// this moment on, like a body someone threw: many times a second until it lies still, then
+// once where it rests. Nick, Dec 21 night: "Where the enemies landed when they died was also
+// not synced up". Until now the host only said where a body lay once it had been still for
+// 1.5 s, which reached the guest 5 to 6 s after the death (both logs), and the guest's own
+// body, fallen its own way, jumped there.
+void bodyFell(std::uint32_t id) {
+    if (!g_bodyOn || !g_weHost || !enabled()) return;
+    auto* form = RE::TESForm::GetFormByID(id);
+    auto* actor = deadActor(form ? form->As<RE::TESObjectREFR>() : nullptr);
+    if (!actor || id == g_carried) return;
+    const auto now = clock::now();
+    auto& b = g_bodies[id];
+    if (b.ours) return;
+    b.ref = RE::NiPointer<RE::TESObjectREFR>(actor);
+    b.ours = true;
+    b.readAt = {};
+    b.vel = {};
+    b.letGoAt = now;
+    b.stillSince = now;
+    b.fellAt = now;
+    g_falling = true;
+    b.restCheck = false;
+    b.aimAt = {};
+    if (!bodyPoint(actor, b.last)) b.last = actor->GetPosition();
+    ++g_fallsTold;
+    if (g_fallLogs < 120) {
+        ++g_fallLogs;
+        LOG_I(Sync, "objects: {} ({:08X}) died at ({:.0f}, {:.0f}, {:.0f}); the others are told how it falls until it lies still",
+              bodyName(actor), id, b.last.x, b.last.y, b.last.z);
+    }
+}
 
 bool bodyInUse(std::uint32_t ours) {
     const auto it = g_bodies.find(ours);
@@ -1861,6 +1936,7 @@ void clear() {
     g_scanAt = {};
     g_carried = 0;
     g_carrying = false;
+    g_falling = false;
     std::scoped_lock lock(g_debugMtx);
     g_debug.clear();
 }
