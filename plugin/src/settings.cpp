@@ -173,6 +173,7 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "npc_place") s.npcPlace = toBool(val);
         else if (key == "npc_hold") s.npcHold = val;
         else if (key == "npc_events") s.npcEvents = toBool(val);
+        else if (key == "npc_furniture") s.npcFurniture = toBool(val);
         else if (key == "npc_health") s.npcHealth = toBool(val);
         else if (key == "npc_deaths") s.npcDeaths = toBool(val);
         else if (key == "xp_share") s.xpShare = toBool(val);

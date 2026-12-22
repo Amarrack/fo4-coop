@@ -215,6 +215,7 @@ bool powerArmorOn() { return g_suits.load(std::memory_order_relaxed) && inPowerA
 bool powerArmorAnimated() { return g_suitAnim.load(std::memory_order_relaxed); }
 
 bool isPowerArmor(const RE::TESObjectREFR* ref) { return isFrame(ref); }
+bool isSeat(RE::TESObjectREFR* ref) { return counts(ref); }
 
 bool inPowerArmorKnown() {
     static const bool known = [] {

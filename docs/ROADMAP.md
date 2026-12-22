@@ -179,6 +179,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [x] ✅ Physics objects (moved up into Phase 1, see above)
 - [ ] 🧪 Destructibles: burning and exploding barrels and cars (PR 9)
 - [ ] 🧪 Crafting stations, chairs and beds: one player at a time, stand-ins use them too (PR 10)
+- [ ] 🧪 The host's NPCs at chairs, beds, guard posts and stations: guests put their copies into the same furniture (PR 59)
 - [ ] ⬜ Activators: switches, buttons, elevators, lights, alarms
 - [ ] ⬜ Terminals, locks and removed objects
 - [ ] ⬜ Busy indicator for pickpocketing, hacking and lockpicking
