@@ -63,7 +63,7 @@ std::atomic<bool> g_playerDamage{true};  // player_damage
 std::atomic<bool> g_gearOn{true};        // npc_gear: guests' copies wear and hold what the host's do
 std::atomic<bool> g_spawned{true};       // npc_spawned: actors created while playing are sent / placed too
 std::atomic<bool> g_suppress{true};      // npc_suppress_local: a guest hides the actors only its own game created
-std::atomic<bool> g_flingGuard{true};   // npc_fling_guard: the host holds an actor its physics threw skywards on the ground
+std::atomic<bool> g_flingGuard{false};   // npc_fling_guard: the host holds an actor its physics threw skywards on the ground
 std::atomic<bool> g_restrain{false};     // npc_restrain: a guest's copies are also restrained by script
 std::atomic<bool> g_cleanup{true};       // npc_cleanup: undo after a load what a save kept from a session
 std::atomic<bool> g_bodies{true};        // npc_bodies: a guest's bodies are moved to where the host's lie
