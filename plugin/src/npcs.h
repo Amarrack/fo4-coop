@@ -45,6 +45,11 @@ struct View {
     std::uint32_t refForm = 0;
     std::uint32_t baseForm = 0;
     ActorState    state;
+    // The newest word the host sent about it, not the smoothed one shown a moment in the
+    // past: dead or alive and its health are acted on at once.
+    bool          haveNewest = false;
+    std::uint8_t  newestFlags = 0;
+    float         newestHealth = 1.f;
 };
 
 void configure(const Settings& s);

@@ -82,6 +82,12 @@ std::vector<std::pair<std::uint32_t, std::string>> takeTapped();
 // event its own game sends it is refused (walk, attack, draw: its own AI must not act
 // the body), and only events replayed from the host get through. Needs `drive` first.
 void setMirror(RE::Actor* actor, bool on);
+// An event that makes an actor fall dead: Ragdoll, RagdollInstant, DeathAnim...
+bool isDeathEvent(const char* event);
+// A mirror's own game sent it a ragdoll while it still counted as alive, and it was refused:
+// which one ("Ragdoll" / "RagdollInstant"), once; nullptr when none. For the copy that turns
+// out to have died on that frame.
+const char* takeRefusedDeath(RE::Actor* actor);
 
 struct Stats {
     bool          hooked = false;

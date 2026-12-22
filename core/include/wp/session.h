@@ -467,6 +467,9 @@ public:
     // Smoothed state of a remote actor, sampled `delayTicks` behind the newest data.
     std::optional<ActorState> sampleRemote(NetId id, double renderTick) const;
     std::optional<ActorState> sampleRemoteNow(NetId id, double nowTick) const;
+    // The newest state received for that actor, as sent: not smoothed and not delayed. For
+    // what must be acted on at once (an NPC died on the host).
+    std::optional<ActorState> newestRemote(NetId id) const;
     // The moment of that actor's own clock that sampleRemoteNow shows at `nowTick`: an event
     // stamped with a tick up to this one is due. Nothing known about the actor = nullopt.
     std::optional<double> playbackTick(NetId id, double nowTick) const;

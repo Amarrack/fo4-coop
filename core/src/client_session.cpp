@@ -416,6 +416,14 @@ std::optional<ActorState> ClientSession::sampleRemoteNow(NetId id, double nowTic
     return it->second.sampleNow(nowTick);
 }
 
+std::optional<ActorState> ClientSession::newestRemote(NetId id) const {
+    auto it = remote_.find(id);
+    if (it == remote_.end()) return std::nullopt;
+    const auto newest = it->second.newestTick();
+    if (!newest) return std::nullopt;
+    return it->second.sample(static_cast<double>(*newest), 0.0);
+}
+
 std::vector<NetId> ClientSession::remoteAvatars() const {
     std::vector<NetId> out;
     for (const auto& e : registry_.list(EntityKind::PlayerAvatar))

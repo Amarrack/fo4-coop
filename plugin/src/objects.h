@@ -65,6 +65,9 @@ void playerJoined(const char* why = "a player joined");
 // A body (our reference id) that someone carries, or carried in the last seconds: npcs.h
 // leaves it to them. Game thread.
 bool bodyInUse(std::uint32_t ours);
+// Host, game thread: one of its actors (our reference id) died just now; how its body falls
+// and where it comes to lie is told to the others from now until it lies still.
+void bodyFell(std::uint32_t id);
 // Every frame, game thread: a body another player carries is steered after it, so it moves
 // smoothly between two of their reports.
 void onFrame();
