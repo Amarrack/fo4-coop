@@ -105,6 +105,18 @@ void readInto(Settings& s, const std::string& path) {
             s.introSkipHud = toBool(val);
             continue;
         }
+        if (key == "intro_skip_movie") {
+            s.introSkipMovie = toBool(val);
+            continue;
+        }
+        if (key == "intro_skip_mirror_talk") {
+            s.introSkipMirrorTalk = toBool(val);
+            continue;
+        }
+        if (key == "intro_skip_starter_kit") {
+            s.introSkipStarterKit = toBool(val);
+            continue;
+        }
         // Kept out of the chain below: MSVC refuses an else-if chain nested deeper than this.
         if (companionKey(s, key, val)) continue;
         if (key == "mode") s.mode = val;
@@ -132,6 +144,7 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "gait_jog_events") s.gaitJogEvents = splitList(val);
         else if (key == "standin_guard") s.standinGuard = toBool(val);
         else if (key == "fix_slow_run") s.fixSlowRun = toBool(val);
+        else if (key == "fix_stuck_sneak") s.fixStuckSneak = toBool(val);
         else if (key == "pitch_when") s.pitchWhen = val;
         else if (key == "fix_blur") s.fixBlur = toBool(val);
         else if (key == "gait_values") {
@@ -182,6 +195,7 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "npc_gear") s.npcGear = toBool(val);
         else if (key == "npc_suppress_local") s.npcSuppressLocal = toBool(val);
         else if (key == "npc_restrain") s.npcRestrain = toBool(val);
+        else if (key == "npc_fling_guard") s.npcFlingGuard = toBool(val);
         else if (key == "npc_cleanup") s.npcCleanup = toBool(val);
         else if (key == "npc_bodies") s.npcBodies = toBool(val);
         else if (key == "sync_objects") s.syncObjects = toBool(val);

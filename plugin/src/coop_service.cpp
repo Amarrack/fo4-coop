@@ -40,6 +40,7 @@
 #include "npcs.h"
 #include "objects.h"
 #include "party_life.h"
+#include "party_hits.h"
 #include "puppets.h"
 #include "steam_net.h"
 #include "world_sync.h"
@@ -432,6 +433,7 @@ void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
         ownDifficulty = static_cast<std::uint8_t>(player->GetDifficultyLevel());
         if (const auto area = areaOf(player)) ownArea = area;
         if (settings.animSync && settings.animEvents) anim_events::ensureHooked(player);
+        anim_events::watchSneak(player, party_life::isDown(), settings.fixStuckSneak);
         const auto p = player->GetPosition();
 
         ActorState s;
@@ -1120,6 +1122,7 @@ void CoopService::Impl::run(std::stop_token stop) {
             }
             // Kill XP our own game paid: every player gets the same (xp.h).
             xp::setHost(host.has_value());
+            party_hits::setHost(host.has_value());
             for (const auto& k : xp::take()) {
                 if (host) host->sendKillXp(k.actor, k.xp);
                 else guest->sendKillXp(k.actor, k.xp);

@@ -14,5 +14,11 @@ void configure(bool enabled, const std::vector<std::string>& skip);
 void ensureHooked(RE::PlayerCharacter* player);
 // Any thread: the events accepted since the last call, oldest first.
 std::vector<std::string> take();
+// Game thread, every sample of our own character. A character that goes down in a
+// crouch gets up with its animation still crouched while the game counts it as standing:
+// the crouch key then asks for "crouch" again, the animation refuses, and the player is
+// stuck (Dec 22 test). Ends that crouch after getting up, and whenever a crouch is
+// refused while the game has us standing. INI fix_stuck_sneak.
+void watchSneak(RE::PlayerCharacter* player, bool down, bool enabled);
 
 }  // namespace wp::plugin::anim_events

@@ -26,6 +26,7 @@ std::atomic<notify_t>      g_orig{nullptr};
 std::atomic<const Holder*> g_player{nullptr};
 std::atomic<bool>          g_enabled{true};
 bool                       g_tried = false;  // game thread
+std::atomic<int>           g_sneakRefused{0};  // our graph said no to 'sneakStart'
 
 std::mutex                      g_mtx;
 std::vector<std::string>        g_queue;
@@ -49,6 +50,7 @@ bool thunk(Holder* self, const RE::BSFixedString& event) {
     std::string name(text);
     if (name.size() > 64) return taken;
     const auto key = lower(name);
+    if (!taken && key == "sneakstart") g_sneakRefused.fetch_add(1, std::memory_order_relaxed);
     bool first = false;
     bool queued = false;
     {
@@ -119,6 +121,60 @@ void ensureHooked(RE::PlayerCharacter* player) {
     g_player = holder;
     LOG_I(Anim, "animation events of our player hooked (notify was +{:X})",
           reinterpret_cast<std::uintptr_t>(g_orig.load()) - base);
+}
+
+void watchSneak(RE::PlayerCharacter* player, bool down, bool enabled) {
+    using clock = std::chrono::steady_clock;
+    static bool              wasSneaking = false;
+    static bool              wasDown = false;
+    static bool              crouchedDown = false;  // went down in a crouch
+    static clock::time_point sneakLostAt{};
+    static int               tries = 0;
+    static clock::time_point nextAt{};
+    static const char*       why = "";
+
+    const int refused = g_sneakRefused.exchange(0, std::memory_order_relaxed);
+    if (!player || !enabled) {
+        tries = 0;
+        return;
+    }
+    const auto now = clock::now();
+    const bool sneaking = player->IsSneaking();
+    if (wasSneaking && !sneaking) sneakLostAt = now;
+    // The game takes the crouch off a moment before it reports the character down.
+    if (down && !wasDown)
+        crouchedDown = sneaking || (sneakLostAt != clock::time_point{} && now - sneakLostAt < std::chrono::milliseconds(1500));
+    if (!down && wasDown && crouchedDown) {
+        crouchedDown = false;
+        tries = 8;
+        nextAt = now + std::chrono::milliseconds(300);
+        why = "we went down in a crouch";
+    }
+    if (refused > 0 && !down && !sneaking && tries == 0) {
+        tries = 1;
+        nextAt = now;
+        why = "the game has us standing and our animation refused a crouch";
+    }
+    wasSneaking = sneaking;
+    wasDown = down;
+    if (down) tries = 0;
+    if (tries == 0 || now < nextAt) return;
+    if (sneaking) {  // crouched for real since: the key works
+        tries = 0;
+        return;
+    }
+    const bool ok = player->NotifyAnimationGraphImpl(RE::BSFixedString("sneakStop"));
+    if (ok) {
+        LOG_I(Anim, "stuck crouch: our animation was still crouched while the game has us standing ({}); 'sneakStop' "
+                    "given to our own animation: taken",
+              why);
+        tries = 0;
+    } else {
+        --tries;
+        LOG_D(Anim, "stuck crouch check ({}): 'sneakStop' not taken by our animation ({})", why,
+              tries > 0 ? "trying again" : "it isn't crouched, or can't stand up now");
+        nextAt = now + std::chrono::milliseconds(500);
+    }
 }
 
 std::vector<std::string> take() {

@@ -47,7 +47,19 @@ bool isPartyId(std::uint32_t formId);
 // within 25 m loses to no attacker or to a stand-in is given straight back: the
 // thrower's own game says what the grenade really did. Our own character is left out with
 // friendly_fire = 1.
+// On the host (setHost) only the party is given its health back: what the blast takes off
+// anyone else counts, because the host's game decides every enemy's health and works the
+// blast out itself. A kill by it is the party's kill (xp.h).
 void noteBlast(float x, float y, float z);
+// Whether we host the session. Any thread.
+void setHost(bool weHost);
+// Does another player's grenade going off in our game hurt enemies for real (we host)?
+bool blastCounts();
+// Host, any thread: is this actor inside such a blast right now? The thrower's own word
+// for what the grenade took off it is then left out (npcs::applyHit), or it would count twice.
+bool inCountingBlast(RE::Actor* actor);
+// How many health losses to such a blast were kept. Any thread.
+std::uint64_t blastKept();
 // How many such losses were given back so far. Any thread.
 std::uint64_t blastGivenBack();
 // While one of these lives on a thread, health the mod itself takes off an actor on that
