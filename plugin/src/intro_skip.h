@@ -1,7 +1,8 @@
 #pragma once
 // Intro skip: on a new game, the player creates their character at the mirror, picks
 // S.P.E.C.I.A.L., and goes straight to post-war Sanctuary, skipping the rest of the
-// pre-war morning, Vault 111 and the cryo sequence.
+// pre-war morning, Vault 111 and the cryo sequence. The film before the mirror and the talk
+// at the mirror are skipped too, and the new character gets a 10mm pistol and 60 rounds.
 //
 // The skip itself is a list of console commands in WastelandParty.ini
 // (intro_skip_commands), run in order with optional "wait <seconds>" steps, so the

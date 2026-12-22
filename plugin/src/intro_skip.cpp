@@ -31,6 +31,9 @@ bool g_enabled = true;
 bool g_showSpecial = true;
 bool g_fixRadio = true;
 bool g_fixHud = true;
+bool g_skipMovie = true;     // close the "War never changes" film as soon as it starts
+bool g_skipTalk = true;      // cut the talk at the mirror: straight to the face editor
+bool g_starterKit = true;    // a 10mm pistol and 60 rounds for the new character
 std::vector<std::string> g_commands;
 
 // Commands still to run, and when the next may run (after a "wait").
@@ -41,6 +44,38 @@ std::chrono::steady_clock::time_point g_arrivedAt{};  // when our character was 
 const RE::TESObjectCELL* g_startCell = nullptr;       // the pre-war bathroom the skip starts in
 RE::NiPoint3 g_arrivedPos;                             // where our character stood on arriving
 std::chrono::steady_clock::time_point g_radioCheckAt{};  // after a load: when to check the radio (0 = no check due)
+
+// ---- Straight to the face editor (Dec 22, Nick's ask) ----
+// What a new game does before the face editor opens (read from the game's own scripts,
+// QF_MQ101_0001ED86 stage 0 and SF_MQ101_001_MirrorScene_000A7D3C):
+//  1. Game.PlayBink("Intro.bk2", interruptible): the film, shown by the menu "PlayBinkMenu".
+//     Any key ends it; we ask the menu to close 0.3 s after it opened.
+//  2. The player is put at the bathroom sink and the scene MQ101_001_MirrorScene starts:
+//     phase 0 waits for the sink, phase 1 is a 3 s timer under the fade-in, phases 2 to 7
+//     are the lines of the player and the spouse (their ends set MQ101 stages 10, 12 and
+//     15: house sounds and radio, the spouse's package, the spouse's remarks while you
+//     edit), and phase 8 calls Game.ShowRaceMenu(None, 0, female spouse, male spouse, None).
+//     We stop the scene when it reaches phase 2 and make that call ourselves. Stages 10 to
+//     15 are then never set; nothing after the mirror needs them, since the skip jumps to
+//     Sanctuary when the editor closes.
+// If the editor has not opened four seconds after our call, the scene is started again
+// and the game's own talk plays: slower, but never stuck.
+constexpr std::uint32_t kMirrorScene = 0x000A7D3C;
+constexpr std::uint32_t kSpouseMaleBase = 0x000A7D34;    // MQ101 alias SpouseMale (unique actor)
+constexpr std::uint32_t kSpouseFemaleBase = 0x000A7D35;  // MQ101 alias SpouseFemale
+constexpr std::uint32_t kSceneActive = 0x1;              // BGSScene::BOOL_BITS::kActive
+constexpr std::uint32_t kPhaseFirstLine = 2, kPhaseEditor = 8;
+
+enum class Talk { Watching, Stopping, Asked, Done };
+Talk g_talk = Talk::Done;
+std::chrono::steady_clock::time_point g_talkAt{};
+std::atomic<std::int64_t> g_movieOpenedMs{0};  // steady clock, ms; 0 = no film on screen
+bool g_movieAsked = false;
+
+std::int64_t nowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
 
 std::string trim(std::string s) {
     const auto a = s.find_first_not_of(" \t");
@@ -124,6 +159,138 @@ void restoreHud(const char* why) {
           v ? "call sent" : "NO script engine");
 }
 
+class NoopCall final : public RE::BSScript::IStackCallbackFunctor {
+public:
+    void operator()(RE::BSScript::Variable) override {}
+    void CallQueued() override {}
+    void CallCanceled() override {}
+    void StartMultiDispatch() override {}
+    void EndMultiDispatch() override {}
+};
+
+// Papyrus Scene.Stop / Scene.Start on the mirror scene (it carries a script, so the game
+// has bound a script object to it; one is bound by us if the call is refused all the same).
+bool callMirrorScene(const char* fn) {
+    auto v = vm();
+    auto* form = RE::TESForm::GetFormByID(kMirrorScene);
+    if (!v || !form || form->GetFormType() != RE::ENUM_FORM_ID::kSCEN) return false;
+    const auto type = static_cast<std::uint32_t>(RE::BSScript::kScene);
+    const auto& handles = v->GetObjectHandlePolicy();
+    const auto h = handles.GetHandleForObject(type, form);
+    if (h == handles.EmptyHandle()) return false;
+    using Callback = RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>;
+    if (v->DispatchMethodCall(h, "Scene", fn, Callback{new NoopCall})) return true;
+    return ensureScriptObject(form, type) && v->DispatchMethodCall(h, "Scene", fn, Callback{new NoopCall});
+}
+
+// The two spouses standing at the mirror (the face editor swaps the player with one of
+// them when the sex is changed, so it needs both).
+RE::TESObjectREFR* spouse(std::uint32_t baseId) {
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    auto* cell = player ? player->parentCell : nullptr;
+    if (!cell) return nullptr;
+    RE::TESObjectREFR* found = nullptr;
+    cell->spinLock.lock();
+    if (cell->references.size() < 200000) {
+        for (const auto& r : cell->references) {
+            auto* ref = r.get();
+            auto* base = ref ? ref->GetObjectReference() : nullptr;
+            if (base && base->GetFormID() == baseId && !ref->IsDeleted()) {
+                found = ref;
+                break;
+            }
+        }
+    }
+    cell->spinLock.unlock();
+    return found;
+}
+
+// Per frame while a new game waits for the face editor.
+void mirrorTalk() {
+    if (g_talk == Talk::Done) return;
+    auto* scene = RE::TESForm::GetFormByID<RE::BGSScene>(kMirrorScene);
+    auto* ui = RE::UI::GetSingleton();
+    if (!scene || !ui) return;
+    const auto now = std::chrono::steady_clock::now();
+    const bool active = (scene->niFlags.flags & kSceneActive) != 0;
+    if (ui->GetMenuOpen("LooksMenu")) {
+        if (g_talk != Talk::Watching)
+            LOG_I(Core, "intro skip: mirror: the face editor is open {} ms after it was asked for; the talk was skipped",
+                  std::chrono::duration_cast<std::chrono::milliseconds>(now - g_talkAt).count());
+        g_talk = Talk::Done;
+        return;
+    }
+    if (g_talk == Talk::Watching) {
+        if (!active || scene->currentActivePhase < kPhaseFirstLine || scene->currentActivePhase >= kPhaseEditor) return;
+        if (!spouse(kSpouseFemaleBase) || !spouse(kSpouseMaleBase)) {
+            LOG_W(Core, "intro skip: mirror: the spouses were not found in the bathroom (female {}, male {}); the "
+                        "game's own talk plays",
+                  spouse(kSpouseFemaleBase) ? "found" : "MISSING", spouse(kSpouseMaleBase) ? "found" : "MISSING");
+            g_talk = Talk::Done;
+            return;
+        }
+        const bool ok = callMirrorScene("Stop");
+        LOG_I(Core, "intro skip: mirror: the scene reached phase {} (the first line); Scene.Stop {}", scene->currentActivePhase,
+              ok ? "sent" : "REFUSED: the game's own talk plays");
+        g_talk = ok ? Talk::Stopping : Talk::Done;
+        g_talkAt = now;
+        return;
+    }
+    if (g_talk == Talk::Stopping) {
+        if (active && now - g_talkAt < std::chrono::milliseconds(1500)) return;
+        auto* female = spouse(kSpouseFemaleBase);
+        auto* male = spouse(kSpouseMaleBase);
+        auto v = vm();
+        // Game.ShowRaceMenu(akMenuTarget, uiMode, akMenuSpouseFemale, akMenuSpouseMale, akVendor),
+        // with what the scene's phase 8 passes.
+        const bool ok = v && female && male &&
+                        v->DispatchStaticCall("Game", "ShowRaceMenu",
+                                              RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>{new NoopCall},
+                                              static_cast<RE::TESObjectREFR*>(nullptr), 0, female, male,
+                                              static_cast<RE::TESObjectREFR*>(nullptr));
+        LOG_I(Core, "intro skip: mirror: the scene is {} {} ms after the stop; face editor asked for (spouses {:08X}, {:08X}): {}",
+              active ? "STILL RUNNING" : "over",
+              std::chrono::duration_cast<std::chrono::milliseconds>(now - g_talkAt).count(),
+              female ? female->GetFormID() : 0u, male ? male->GetFormID() : 0u, ok ? "call sent" : "REFUSED");
+        g_talk = Talk::Asked;
+        g_talkAt = now;
+        return;
+    }
+    if (g_talk == Talk::Asked && now - g_talkAt > std::chrono::seconds(4)) {
+        const bool ok = callMirrorScene("Start");
+        LOG_W(Core, "intro skip: mirror: no face editor 4 s after it was asked for; the game's own scene is started "
+                    "again (Scene.Start {}). Set intro_skip_mirror_talk = 0 if this repeats",
+              ok ? "sent" : "REFUSED");
+        g_talk = Talk::Done;
+    }
+}
+
+// The film: asked to close 0.3 s after its menu opened (it is "interruptible": any key
+// does the same).
+void movie() {
+    const auto opened = g_movieOpenedMs.load();
+    if (!opened) return;
+    auto* ui = RE::UI::GetSingleton();
+    if (!ui || !ui->GetMenuOpen("PlayBinkMenu")) {
+        if (g_movieAsked) LOG_I(Core, "intro skip: film: closed {} ms after it opened", nowMs() - opened);
+        g_movieOpenedMs = 0;
+        g_movieAsked = false;
+        return;
+    }
+    const auto age = nowMs() - opened;
+    if (!g_movieAsked && age >= 300) {
+        g_movieAsked = true;
+        if (auto* queue = RE::UIMessageQueue::GetSingleton())
+            queue->AddMessage(RE::BSFixedString("PlayBinkMenu"), RE::UI_MESSAGE_TYPE::kHide);
+        LOG_I(Core, "intro skip: film: asked to close (any key does the same)");
+    } else if (g_movieAsked && age > 5000) {
+        LOG_W(Core, "intro skip: film: still on screen 5 s after it was asked to close; press any key. Set "
+                    "intro_skip_movie = 0 if this repeats");
+        g_movieOpenedMs = 0;
+        g_movieAsked = false;
+    }
+}
+
 void fade(bool out) {
     // Game.FadeOutGame(abFadingOut, abBlackFade, afSecsBeforeFade, afFadeDuration, abStayFaded)
     if (auto v = vm())
@@ -147,6 +314,16 @@ void startSkip() {
     fade(true);
     std::scoped_lock lock(g_queueMtx);
     g_queue.assign(g_commands.begin(), g_commands.end());
+    if (g_starterKit) {
+        // Something to start with (Dec 22, Nick's ask): a 10mm pistol (00004822) and 60 rounds
+        // of 10mm (0001F276). Every player's own game runs this for its own new character.
+        // Added last, just before the jump, so no stage set earlier in the list can take them away.
+        auto at = g_queue.begin();
+        while (at != g_queue.end() && at->rfind("wait", 0) != 0 && at->rfind("coc ", 0) != 0 && at->rfind("cow ", 0) != 0)
+            ++at;
+        at = g_queue.insert(at, "player.additem 0001F276 60");
+        g_queue.insert(at, "player.additem 00004822 1");
+    }
     g_nextAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(1200);  // let the fade finish
 }
 
@@ -261,6 +438,10 @@ void pump() {
             restoreHud("game loaded");
         }
     }
+    if (g_step == Step::WaitLooks) {
+        movie();
+        mirrorTalk();
+    }
     if (g_step == Step::WaitLoad || g_step == Step::WaitMove || g_step == Step::WaitBlur) {
         afterArrival();
         return;
@@ -327,6 +508,7 @@ public:
         const auto step = g_step.load();
         if (step == Step::Off || step == Step::Done) return RE::BSEventNotifyControl::kContinue;
         LOG_D(Core, "intro skip: menu {} {}", name, e.opening ? "opened" : "closed");
+        if (step == Step::WaitLooks && g_skipMovie && name == "PlayBinkMenu" && e.opening) g_movieOpenedMs = nowMs();
         if (step == Step::WaitLooks && name == "LooksMenu" && !e.opening) {
             if (g_showSpecial) {
                 g_step = Step::WaitSpecial;
@@ -350,6 +532,9 @@ void configure(const Settings& s) {
     g_showSpecial = s.introSkipSpecial;
     g_fixRadio = s.introSkipRadio;
     g_fixHud = s.introSkipHud;
+    g_skipMovie = s.introSkipMovie;
+    g_skipTalk = s.introSkipMirrorTalk;
+    g_starterKit = s.introSkipStarterKit;
     g_commands.clear();
     std::string cur;
     std::istringstream in(s.introSkipCommands);
@@ -357,8 +542,9 @@ void configure(const Settings& s) {
         cur = trim(cur);
         if (!cur.empty()) g_commands.push_back(cur);
     }
-    LOG_I(Core, "intro skip {}: {} commands{}", g_enabled ? "on" : "off", g_commands.size(),
-          g_showSpecial ? ", S.P.E.C.I.A.L. menu first" : "");
+    LOG_I(Core, "intro skip {}: {} commands{}; film {}, talk at the mirror {}, 10mm pistol and 60 rounds {}",
+          g_enabled ? "on" : "off", g_commands.size(), g_showSpecial ? ", S.P.E.C.I.A.L. menu first" : "",
+          g_skipMovie ? "skipped" : "shown", g_skipTalk ? "skipped" : "played", g_starterKit ? "given" : "not given");
 }
 
 void install() {
@@ -384,6 +570,9 @@ void onNewGame() {
         LOG_I(Core, "intro skip: MQ101 is already at stage {}; leaving the intro alone", q->currentStage);
         return;
     }
+    g_talk = g_skipTalk ? Talk::Watching : Talk::Done;
+    g_movieOpenedMs = 0;
+    g_movieAsked = false;
     g_step = Step::WaitLooks;
     LOG_I(Core, "intro skip: armed; create your character at the mirror and the rest is skipped");
 }
