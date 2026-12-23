@@ -1,4 +1,5 @@
 #include "settlements.h"
+#include "session_role.h"
 #include "diag.h"
 
 #include <algorithm>
@@ -154,7 +155,7 @@ std::string nameOfRef(RE::TESObjectREFR* ref) {
 
 std::string who(const SettlementFact& f) {
     return f.player == kNoPlayer ? std::string("earlier someone")
-                                 : f.player == kHostPlayer ? std::string("the host") : std::format("player {}", static_cast<int>(f.player));
+                                 : f.player == sessionHost() ? std::string("the host") : std::format("player {}", static_cast<int>(f.player));
 }
 
 void queue(const SettlementFact& f) {

@@ -320,6 +320,9 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "sync_weather") s.syncWeather = toBool(val);
         else if (key == "sync_time") s.syncTime = toBool(val);
         else if (key == "party_sleep") s.partySleep = std::stoi(val);
+        else if (key == "rejoin_seconds") s.rejoinSeconds = std::stoi(val);
+        else if (key == "host_handover") s.hostHandover = toBool(val);
+        else if (key == "handover_wait_seconds") s.handoverWaitSeconds = std::stoi(val);
         else if (key == "sync_map_markers") s.syncMapMarkers = toBool(val);
         else if (key == "player_damage") s.playerDamage = toBool(val);
         else if (key == "sync_weapons") s.syncWeapons = toBool(val);

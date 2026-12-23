@@ -36,7 +36,9 @@
 #include <chrono>
 #include <cmath>
 #include <deque>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <thread>
@@ -53,6 +55,7 @@
 #include "party_life.h"
 #include "party_hits.h"
 #include "puppets.h"
+#include "session_role.h"
 #include "steam_net.h"
 #include "world_sync.h"
 #include "wp/session.h"
@@ -64,6 +67,49 @@ const char* difficultyName(std::uint8_t d) {
                                             "Very Hard", "Survival (legacy)", "Survival"};
     return d < std::size(names) ? names[d] : "Unknown";
 }
+
+namespace {
+
+// Our place in the session we were in last (SessionTicket), kept next to the INI so that
+// it survives a crash: joining the same session again makes us the same player. Random
+// numbers only; nothing in it names anyone.
+std::string ticketPath() {
+    const std::filesystem::path ini = userIniPath().empty() ? "Data/F4SE/Plugins/WastelandParty.ini" : userIniPath();
+    return (ini.parent_path() / "WastelandParty.session").string();
+}
+
+void saveTicket(const SessionTicket& t) {
+    std::ofstream out(ticketPath(), std::ios::trunc);
+    if (!out) {
+        LOG_W(Net, "could not write {}: after a crash we would join as a new player", ticketPath());
+        return;
+    }
+    const auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    out << std::format("{:016X} {:016X} {} {}\n", t.session, t.key, static_cast<int>(t.id), now);
+    LOG_I(Net, "our place in session {:016X} (player {}) noted in {}", t.session, static_cast<int>(t.id), ticketPath());
+}
+
+// The ticket of a session we were in during the last day; anything else is no use.
+SessionTicket loadTicket() {
+    SessionTicket t;
+    std::ifstream in(ticketPath());
+    std::string session, key;
+    int id = -1;
+    long long when = 0;
+    if (!(in >> session >> key >> id >> when)) return {};
+    try {
+        t.session = std::stoull(session, nullptr, 16);
+        t.key = std::stoull(key, nullptr, 16);
+    } catch (...) {
+        return {};
+    }
+    const auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    if (id < 0 || id >= kMaxPlayers || now - when > 24 * 3600 || now < when) return {};
+    t.id = static_cast<PlayerId>(id);
+    return t;
+}
+
+}  // namespace
 
 struct CoopService::Impl {
     CoopService&      owner;
@@ -628,16 +674,31 @@ void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
 void CoopService::Impl::run(std::stop_token stop) {
     // Steam's relay and direct IP side by side: a host takes guests from both, and a
     // guest's address picks one ("steam:<id>" from an invite, else host:port).
-    std::unique_ptr<ITransport> net;
-    if (auto steamNet = steam::netAvailable() ? steam::makeSteamTransport() : nullptr) {
-        std::vector<TransportRoute> routes;
-        routes.push_back({steam::kAddressPrefix, std::move(steamNet)});
-        routes.push_back({"", makeEnetTransport()});
-        net = makeMultiTransport(std::move(routes));
-    } else {
-        net = makeEnetTransport();
-    }
+    const auto makeNet = []() -> std::unique_ptr<ITransport> {
+        if (auto steamNet = steam::netAvailable() ? steam::makeSteamTransport() : nullptr) {
+            std::vector<TransportRoute> routes;
+            routes.push_back({steam::kAddressPrefix, std::move(steamNet)});
+            routes.push_back({"", makeEnetTransport()});
+            return makeMultiTransport(std::move(routes));
+        }
+        return makeEnetTransport();
+    };
+    std::unique_ptr<ITransport> net = makeNet();
     SessionConfig cfg;
+    // Dropping out and coming back; a session that goes on without its first host.
+    cfg.rejoinFor = static_cast<Tick>(std::clamp(settings.rejoinSeconds, 0, 3600)) * kTickRate;
+    cfg.handover = settings.hostHandover;
+    cfg.takeoverAfter = static_cast<Tick>(std::clamp(settings.handoverWaitSeconds, 5, 600)) * kTickRate;
+    cfg.listenPort = settings.port;
+    SessionTicket savedTicket = loadTicket();
+    if (settings.mode == "join" && savedTicket.valid()) {
+        cfg.rejoinSession = savedTicket.session;
+        cfg.rejoinKey = savedTicket.key;
+        cfg.rejoinWas = savedTicket.id;
+        LOG_I(Net, "we were player {} in session {:016X} within the last day: if this host runs that session, we are "
+                   "the same player again",
+              static_cast<int>(savedTicket.id), savedTicket.session);
+    }
     cfg.playerName = settings.name;
     cfg.snapshotRepeat = std::clamp(settings.snapshotRepeat, 0, 3);
     cfg.eventRepeat = std::clamp(settings.eventRepeat, 0, 3);
@@ -689,11 +750,13 @@ void CoopService::Impl::run(std::stop_token stop) {
             objects::playerJoined("a guest is past a loading screen");
         });
     };
-    cb.onPlayerLeft = [this, &areas](PlayerId id) {
+    cb.onPlayerLeft = [this, &areas, &names](PlayerId id) {
         areas.erase(id);
         main_thread::postKeep([id] { fx::playerLeft(id); });
         LOG_I(Net, "player {} left", static_cast<int>(id));
-        owner.addChatLine(std::format("* player {} left", static_cast<int>(id)));
+        const auto it = names.find(id);
+        owner.addChatLine(it != names.end() ? std::format("* {} left", it->second)
+                                            : std::format("* player {} left", static_cast<int>(id)));
     };
     // Why we could not join, shown in the Co-op window, the chat and as a message on screen:
     // a failed join must never look like "connecting" (fourth Steam test).
@@ -701,6 +764,12 @@ void CoopService::Impl::run(std::stop_token stop) {
     const auto sayOnScreen = [this](const std::string& text) {
         owner.addChatLine("* " + text);
         main_thread::post([text] { RE::SendHUDMessage::ShowHUDMessage(text.c_str(), nullptr, false, true); });
+    };
+    // Guest: the connection to the host broke and we are trying to get back in; or we are back.
+    cb.onLink = [sayOnScreen](bool lost, bool moved) {
+        sayOnScreen(lost    ? "Connection to the host lost. Trying to get back in..."
+                    : moved ? "Back in the session. It has a new host."
+                            : "Back in the session.");
     };
     cb.onRejected = [&rejectText, sayOnScreen](const Reject& r) {
         switch (r.reason) {
@@ -967,13 +1036,17 @@ void CoopService::Impl::run(std::stop_token stop) {
     bool worldSessionTold = false;
     bool ownCollectionAsked = false;
     bool npcSending = false, npcViewsPosted = false;
+    Tick lastTick = 0;
+    bool takeoverFailed = false;
     std::uint64_t npcEventsSent = 0, npcSnapshotsSent = 0, npcPacketsSent = 0;
     while (!stop.stop_requested()) {
         const Tick tick = static_cast<Tick>((clock::now() - t0) / period) + 1;
         const NetId avatar = host ? host->avatar() : guest->avatar();
         ownAvatar = avatar;
         eventClock = tick;
-        ownPlayer = host ? kHostPlayer : guest->playerId();
+        ownPlayer = host ? host->self() : guest->playerId();
+        g_sessionHost = host ? host->self() : guest->hostId();
+        lastTick = tick;
         const auto ownD = ownDifficulty.load();
 
         if (host) {
@@ -981,6 +1054,61 @@ void CoopService::Impl::run(std::stop_token stop) {
             host->update(tick);
         } else {
             guest->update(tick);
+        }
+
+        // The session is ours to host: the host handed it to us when it left, or it has been
+        // gone too long. Our game goes from guest to host in place: the session keeps its
+        // number, everyone keeps their player id, and the others find us by themselves.
+        if (guest && guest->state() == ClientSession::State::TakingOver) {
+            const Takeover t = guest->takeover();
+            LOG_I(Net, "taking the session over as host ({}): we stay player {}, the old host's last copy of its records is "
+                       "{} bytes",
+                  t.goodbye ? "the host left" : "the host is gone", static_cast<int>(t.self), t.state.size());
+            guest.reset();
+            net.reset();  // only one Steam transport may exist at a time
+            net = makeNet();
+            host.emplace(*net, cfg, cb);
+            host->adopt(t);
+            if (!host->start(settings.port)) {
+                LOG_E(Net, "could not listen on UDP {} to take the session over", settings.port);
+                st = {};
+                st.mode = CoopStatus::Mode::Disconnected;
+                st.detail = std::format("The host left, and this game could not take the session over: UDP port {} is in use.",
+                                        settings.port);
+                owner.publishStatus(st);
+                sayOnScreen(st.detail);
+                takeoverFailed = true;
+                break;
+            }
+            g_sessionHost = host->self();
+            main_thread::postKeep([] {
+                npcs::takeOver();
+                if (steam::netAvailable()) {
+                    // The old lobby may belong to anyone now; invites need one that is ours.
+                    steam::leaveLobby();
+                    steam::hostLobby(4);
+                }
+            });
+            Puppets::get().measureDamage(true);
+            hostNpcs.clear();
+            npcIds.clear();
+            npcRefs.clear();
+            npcSending = false;
+            worldSessionTold = false;
+            ownCollectionAsked = false;
+            lookSent = gearSent = false;
+            areaSent = 0;
+            sayOnScreen(t.goodbye ? "The host left. You are hosting the session now."
+                                  : "The host can't be reached. You are hosting the session now.");
+            continue;
+        }
+        // Our place in the session, noted on disk when it is new.
+        if (tick % kTickRate == 0) {
+            const SessionTicket ours = host ? host->ticket() : guest->ticket();
+            if (ours.valid() && ours != savedTicket) {
+                savedTicket = ours;
+                saveTicket(ours);
+            }
         }
 
         // Names for chat lines and party frames.
@@ -1413,7 +1541,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         if (guest && npcs::enabled() && guest->state() == ClientSession::State::InSession) {
             std::vector<npcs::View> views;
             for (const auto& e : guest->registry().list(EntityKind::Npc)) {
-                if (!e.formId || e.owner != kHostPlayer) continue;
+                if (!e.formId || e.owner != guest->hostId()) continue;
                 auto s = guest->sampleRemoteNow(e.id, tick);
                 if (!s) continue;
                 s->id = e.id;
@@ -1509,6 +1637,7 @@ void CoopService::Impl::run(std::stop_token stop) {
                     case ClientSession::State::Connecting: v.state = "connecting"; break;
                     case ClientSession::State::Rejected: v.state = "rejected: " + rejectText; break;
                     case ClientSession::State::Disconnected: v.state = "disconnected"; break;
+                    case ClientSession::State::Reconnecting: v.state = "connection lost; getting back in"; break;
                     default: v.state = "idle"; break;
                 }
                 if (guest->state() == ClientSession::State::InSession) v.links.push_back(guest->linkStats());
@@ -1538,6 +1667,7 @@ void CoopService::Impl::run(std::stop_token stop) {
                 case ClientSession::State::InSession: st.mode = CoopStatus::Mode::InSession; break;
                 case ClientSession::State::Rejected: st.mode = CoopStatus::Mode::Rejected; break;
                 case ClientSession::State::Disconnected: st.mode = CoopStatus::Mode::Disconnected; break;
+                case ClientSession::State::Reconnecting: st.mode = CoopStatus::Mode::Reconnecting; break;
                 default: st.mode = CoopStatus::Mode::Connecting; break;
             }
             if (st.mode == CoopStatus::Mode::InSession) st.hostDifficulty = guest->hostDifficulty();
@@ -1551,13 +1681,14 @@ void CoopService::Impl::run(std::stop_token stop) {
             sayOnScreen(rejectText);
         }
         st.detail = rejectText;
-        const PlayerId me = host ? kHostPlayer : guest->playerId();
+        const PlayerId me = host ? host->self() : guest->playerId();
+        const PlayerId hostIs = sessionHost();
         if (st.mode == CoopStatus::Mode::Hosting || st.mode == CoopStatus::Mode::InSession) {
-            st.party.push_back({me, settings.name, localHealth, me == kHostPlayer, true, localSneak});
+            st.party.push_back({me, settings.name, localHealth, me == hostIs, true, localSneak});
             st.party.back().down = party_life::isDown();
             for (const auto& [id, n] : names) {
                 if (id == me) continue;
-                PartyMember m{id, n, 1.0f, id == kHostPlayer, false, false};
+                PartyMember m{id, n, 1.0f, id == hostIs, false, false};
                 m.down = party_life::isDown(id);
                 if (const auto a = areas.find(id); a != areas.end())
                     m.elsewhere = a->second != 0 && areaSent != 0 && a->second != areaSent;
@@ -1576,6 +1707,18 @@ void CoopService::Impl::run(std::stop_token stop) {
         std::this_thread::sleep_until(next);
     }
     if (guest) guest->leave();
+    // We are the host and we are leaving: the guest who has been in the session longest
+    // hosts it from here on. A moment for the goodbye and our records to get out.
+    if (host && !takeoverFailed && settings.hostHandover && host->connectionCount() > 0) {
+        const PlayerId heir = host->handOver();
+        if (heir == kNoPlayer) LOG_I(Net, "leaving: nobody can take the session over, it ends");
+        else LOG_I(Net, "leaving: the session was handed to player {}", static_cast<int>(heir));
+        for (int i = 0; i < 40; ++i) {
+            host->update(++lastTick);
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+    }
+    g_sessionHost = kHostPlayer;
     diag::publishNet({});
     Puppets::get().measureDamage(false);
     main_thread::post([] {

@@ -2190,6 +2190,39 @@ void clear() {
     publishDebug({});
 }
 
+void takeOver() {
+    g_wantGear.clear();
+    {
+        std::scoped_lock lock(g_hitMtx);
+        g_hits.clear();
+    }
+    int placed = 0;
+    for (auto& [id, m] : g_mirrors) {
+        letGo(m);
+        if (m.placed) ++placed;
+    }
+    LOG_I(Sync, "npcs: the session is ours to host: {} actors that showed the old host's are run by our own game from "
+                "now on; {} of them are copies we placed, which stay",
+          g_mirrors.size(), placed);
+    g_mirrors.clear();
+    g_deathChase.clear();
+    g_ourIdOfHost.clear();
+    g_hostIdOfOurs.clear();
+    g_paired.clear();
+    // The old host's companions were not ours to talk to; nobody holds them now.
+    for (const auto& [id, base] : g_talkBlocked) {
+        auto* form = RE::TESForm::GetFormByID(id);
+        if (auto* actor = form ? form->As<RE::Actor>() : nullptr) scriptBlockActivation(actor, false, false);
+    }
+    const bool changed = !g_talkBlocked.empty();
+    g_talkBlocked.clear();
+    g_localSeen.clear();
+    // What we hid because the old host's world did not have it stays hidden, and the copies
+    // stay listed: a save made now is tidied the same way after a load (afterLoad).
+    if (changed) saveLeftOvers();
+    publishDebug({});
+}
+
 void applyGear(NetId id, const std::vector<EquippedItem>& items) {
     auto sorted = items;
     for (auto& it : sorted) std::sort(it.mods.begin(), it.mods.end());

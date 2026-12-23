@@ -25,7 +25,6 @@ bool ClientSession::join(const std::string& address) {
         // the same player again.
         session_ = cfg_.rejoinSession;
         key_ = cfg_.rejoinKey;
-        id_ = cfg_.rejoinWas;
     }
     log(LogLevel::Info, std::format("guest: connecting to '{}' (connection {}) as '{}', protocol {}, game {}, mod {}, "
                                     "load order {:016X}",
@@ -54,7 +53,7 @@ void ClientSession::sendHello() {
     h.name = cfg_.playerName;
     h.session = session_;
     h.key = key_;
-    h.was = session_ ? id_ : kNoPlayer;
+    h.was = !session_ ? kNoPlayer : id_ != kNoPlayer ? id_ : cfg_.rejoinWas;
     // Our game went on running since the host last heard us: only tell us what we missed.
     h.resume = state_ == State::Reconnecting;
     h.listenPort = cfg_.listenPort;

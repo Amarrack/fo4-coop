@@ -134,7 +134,7 @@ desync, and the desync detector logs nothing it could not correct.
 ### Session and players
 
 - [ ] ⬜ Four players
-- [ ] ⬜ Reconnect after a disconnect
+- [ ] 🧪 Reconnect after a disconnect: a guest that loses the host gets back in by itself as the same player and is told only what it missed; a guest whose game crashed gets its old place back when it joins again; INI `rejoin_seconds` (protocol 33)
 - [ ] ⬜ Join-in-progress catch-up for late joiners
 - [ ] ⬜ Drop-in, drop-out guest saves
 - [ ] ⬜ Kick, ban and invite-only lobby
@@ -229,7 +229,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] ⬜ Shared Vertibird and vehicle rides (one on the minigun)
 - [ ] ⬜ Co-op perk tab
 - [ ] ⬜ Party achievements and session summary
-- [ ] ⬜ Host migration and party leader transfer
+- [ ] 🧪 Host migration: when the host leaves or vanishes, the guest who has been in the session longest hosts it from there, everyone keeps their player id, the others move over by themselves; INI `host_handover`, `handover_wait_seconds` (protocol 33; moved up from Phase 4). Party leader transfer is not built
 - [ ] ⬜ API for other mods to sync their data
 - [ ] ⬜ Campaign handoff to another player
 - [ ] ⬜ Direct-IP mode for GOG and LAN
