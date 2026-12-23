@@ -26,6 +26,7 @@ struct Override {
 bool                  g_enabled = true;
 bool                  g_timeGuard = true;
 bool                  g_probe = true;
+bool                  g_noCinematic = true;
 std::vector<Override> g_overrides;
 bool                  g_lastRunning = false;
 bool                  g_wasOpen = false;
@@ -33,6 +34,11 @@ clock::time_point     g_openedAt{};
 clock::time_point     g_nextProbe{};
 std::uint32_t         g_guardFixes = 0;     // times the time guard put the clock back to 1 this opening
 float                 g_lowestMult = 1.f;   // lowest time multiplier seen this opening
+// The view we were in before VATS (first or third person), and how often this playback the
+// game's cinematic camera was taken off again.
+RE::CameraState       g_viewBefore = RE::CameraState::kFirstPerson;
+std::uint32_t         g_cameraFixes = 0;
+constexpr std::uint32_t kMaxCameraFixes = 40;
 
 bool inSession() { return g_enabled && CoopService::get().running(); }
 
@@ -119,6 +125,50 @@ RE::VATS* vatsSingleton() {
     return ok ? RE::VATS::GetSingleton() : nullptr;
 }
 
+RE::PlayerCamera* playerCamera() {
+    static const bool ok = [] {
+        const bool k = crash_log::knowsId(RE::ID::PlayerCamera::Singleton.id()) &&
+                       crash_log::knowsId(RE::ID::PlayerCamera::SetState.id());
+        if (!k) LOG_W(Core, "vats: the Address Library has no player camera ids, the cinematic camera stays");
+        return k;
+    }();
+    return ok ? RE::PlayerCamera::GetSingleton() : nullptr;
+}
+
+std::uint32_t cameraStateId() {
+    auto* cam = playerCamera();
+    auto* cur = cam ? cam->currentState.get() : nullptr;
+    return cur ? static_cast<std::uint32_t>(cur->id.get()) : 99u;
+}
+
+// While VATS plays our shots the game cuts to its cinematic camera (and the kill cam). In a
+// session the view stays our own: whenever the camera is in its VATS state during
+// playback, it is put back to the view we had before VATS. The shots themselves still play
+// (VATS aims and fires them); only the camera is ours.
+void keepOwnView(bool playing, bool open) {
+    auto* cam = playerCamera();
+    auto* cur = cam ? cam->currentState.get() : nullptr;
+    if (!cur) return;
+    const auto id = cur->id.get();
+    if (!open) {
+        if (id == RE::CameraState::kFirstPerson || id == RE::CameraState::k3rdPerson) g_viewBefore = id;
+        return;
+    }
+    if (!playing || id != RE::CameraState::kVATS) return;
+    if (g_cameraFixes >= kMaxCameraFixes) return;
+    auto* back = cam->cameraStates[g_viewBefore].get();
+    if (!back || back == cur) return;
+    cam->SetState(back);
+    ++g_cameraFixes;
+    if (g_cameraFixes == 1)
+        LOG_I(Core, "vats: shots are playing; the cinematic camera was taken off, the view is our own again ({})",
+              g_viewBefore == RE::CameraState::kFirstPerson ? "first person" : "third person");
+    else if (g_cameraFixes == kMaxCameraFixes)
+        LOG_W(Core, "vats: the game put its cinematic camera back {} times in one playback; left alone until VATS closes "
+                    "(vats_no_cinematic = 0 turns this off)",
+              kMaxCameraFixes);
+}
+
 float actionPoints(RE::PlayerCharacter* player) {
     auto* avs = RE::ActorValue::GetSingleton();
     return avs && avs->actionPoints && player ? player->GetActorValue(*avs->actionPoints) : -1.f;
@@ -142,10 +192,10 @@ void probe(const char* what, RE::VATS* v) {
     LOG_I(Core,
           "vats: {}: time x{:.2f} (target x{:.2f}), mode {}, {} queued, kills {}, slowdown {:.2f}/{:.2f}, "
           "playback timer {:.2f}, target {:08X}, AP {:.0f}, critical meter {:.2f} ({} ready), clock put back {} times "
-          "(lowest x{:.2f})",
+          "(lowest x{:.2f}), camera state {} (own view put back {} times)",
           what, mult, target, mode, commands, kills, slow, playerSlow, playback, targetId, actionPoints(player),
           player ? player->vatsCriticalCharge : -1.f, player ? player->vatsCriticalCount : 0u, g_guardFixes,
-          g_lowestMult);
+          g_lowestMult, cameraStateId(), g_cameraFixes);
 }
 
 }  // namespace
@@ -154,6 +204,7 @@ void configure(const Settings& s) {
     g_enabled = s.vatsRealtime;
     g_timeGuard = s.vatsTimeGuard;
     g_probe = s.vatsProbe;
+    g_noCinematic = s.vatsNoCinematic;
     g_overrides.clear();
     for (const auto& item : s.vatsSettings) {
         const auto eq = item.find('=');
@@ -172,8 +223,9 @@ void configure(const Settings& s) {
         }
         g_overrides.push_back(std::move(o));
     }
-    LOG_I(Core, "vats: real-time VATS in sessions {} ({} game settings, time guard {}, probe {})",
-          g_enabled ? "on" : "off (vats_realtime = 0)", g_overrides.size(), g_timeGuard ? 1 : 0, g_probe ? 1 : 0);
+    LOG_I(Core, "vats: real-time VATS in sessions {} ({} game settings, time guard {}, probe {}, own view while shots play {})",
+          g_enabled ? "on" : "off (vats_realtime = 0)", g_overrides.size(), g_timeGuard ? 1 : 0, g_probe ? 1 : 0,
+          g_noCinematic ? 1 : 0);
 }
 
 void onFrame() {
@@ -198,6 +250,7 @@ void onFrame() {
         g_openedAt = now;
         g_nextProbe = now + std::chrono::seconds(1);
         g_guardFixes = 0;
+        g_cameraFixes = 0;
         g_lowestMult = 1.f;
         if (g_probe) probe("opened", v);
     } else if (!open && g_wasOpen) {
@@ -207,6 +260,7 @@ void onFrame() {
         }
     }
     g_wasOpen = open;
+    if (g_noCinematic) keepOwnView(playing, open);
     if (!open) return;
 
     if (timerKnown()) {

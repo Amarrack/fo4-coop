@@ -19,6 +19,8 @@
 #include "puppets.h"
 #include "main_thread.h"
 #include "nameplates.h"
+#include "pings.h"
+#include "trade.h"
 #include "screen_fx.h"
 #include "steam_net.h"
 #include "steam_probe.h"
@@ -276,6 +278,12 @@ void drawCoopWindow(const CoopStatus& st, float scale) {
             const auto label = std::format("{}{}{}", m.name.empty() ? "(unnamed)" : m.name, m.isHost ? "  [host]" : "",
                                            m.isLocal ? "  (you)" : "");
             ImGui::TextUnformatted(label.c_str());
+            if (!m.isLocal && trade::enabled()) {
+                ImGui::SameLine(ImGui::GetContentRegionAvail().x * 0.38f);
+                ImGui::PushID(static_cast<int>(m.id));
+                if (theme::button("TRADE")) trade::ask(m.id);
+                ImGui::PopID();
+            }
             ImGui::SameLine(ImGui::GetContentRegionAvail().x * 0.55f);
             healthBar(m.health, -1.f, 0.f);
         }
@@ -389,11 +397,14 @@ void draw(bool menuOpen, float scale) {
     ImGui::GetIO().FontGlobalScale = theme::fontScale(scale);
     const auto st = CoopService::get().status();
     nameplates::draw(st, scale);
+    pings::draw(st, scale);
     if (CoopService::get().settings().partyFrames &&
         (st.mode == CoopStatus::Mode::Hosting || st.mode == CoopStatus::Mode::InSession))
         drawPartyFrames(st, scale);
     drawLifeBanner(scale);
-    if (menuOpen) drawCoopWindow(st, scale);
+    // The trade window takes the place of the Co-op window while a trade is open.
+    const bool trading = trade::draw(st, scale, menuOpen);
+    if (menuOpen && !trading) drawCoopWindow(st, scale);
 }
 
 void onMenuToggled(bool open) {

@@ -24,6 +24,12 @@
 //   They tell the next step (fire on the trigger without the cinematic playback) what the
 //   game does in real time.
 //
+// Step 2: shots without the cinematic camera (INI vats_no_cinematic). When VATS plays the
+// queued shots the game cuts to a cinematic camera and, on a kill, a kill cam. In a
+// session the view is put back to the player's own (first or third person, whichever it
+// was before VATS) as soon as the playback starts; VATS still aims and fires the shots.
+// The probe lines carry the camera state and how often it was put back.
+//
 // Outside a session nothing changes.
 #include "settings.h"
 

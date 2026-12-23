@@ -154,7 +154,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] ⬜ NPC ownership handoff for split-up players
 - [ ] ⬜ Party fast travel with a ready check (not on Survival)
 - [ ] ⬜ Shared map discovery and fast travel points
-- [ ] ⬜ Shared map markers and pings, ping wheel
+- [ ] 🔨 Shared map markers and pings, ping wheel: pings built, untested (`pings`, key G, protocol 33): a marker on the spot or the enemy under the crosshair, shown on every player's screen for `ping_seconds` with who set it and the distance, at the screen's edge when off screen; an enemy's marker follows it. Not yet: a ping wheel, pings on the compass and the Pip-Boy map, one colour per player
 - [ ] ⬜ Teleport to party (cooldown; not in combat or Survival)
 - [ ] ⬜ Exact time and weather for everyone (one clock, one sky)
 - [ ] ⬜ Party sleep and wait: lying in a bed is the yes
@@ -185,7 +185,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] 🧪 Locks: one opened in any game (terminal, lockpick, key, quest) is open in every game (PR 66)
 - [ ] ⬜ Terminals and removed objects
 - [ ] ⬜ Busy indicator for pickpocketing, hacking and lockpicking
-- [ ] ⬜ Player-to-player trading
+- [ ] 🔨 Player-to-player trading: built, untested (`trade`, key J near a player or TRADE in the F6 window, protocol 33): a window where both put items and caps on the table; the host keeps the table, a changed offer clears both "ready", and nothing moves until both are ready. Weapons and armour keep their parts and legendary effect. Not yet: opening it by activating the teammate, keys and holotapes, a renamed item's name
 - [ ] 🧪 Power armor basics: getting in and out, suit shown on the stand-in, one player per suit (PR 44)
 
 ---
@@ -216,7 +216,7 @@ desync, and the desync detector logs nothing it could not correct.
 **Delivers:** the big Fallout systems, and a public release.
 **Gate:** public beta on Nexus Mods.
 
-- [ ] 🔨 Co-op VATS without slow motion (Fallout 76 style): step 1 built, untested (PR 27): no slowdown while picking targets, full damage taken in VATS, game clock held at x1 during shot playback, `vats:` log probe. Still to do: fire on the trigger without the cinematic playback camera; AP drain while locked on
+- [ ] 🔨 Co-op VATS without slow motion (Fallout 76 style): step 1 built, untested (PR 27): no slowdown while picking targets, full damage taken in VATS, game clock held at x1 during shot playback, `vats:` log probe. Step 2 built, untested: while the shots play the view stays the player's own instead of the cinematic camera and kill cam (`vats_no_cinematic`). Still to do: firing on the trigger yourself while locked on (the game still plays the queued shots); AP drain while locked on
 - [ ] 🔨 Shared settlements and Workshop mode: building, moving, scrapping and storing shared, host's settlement as the truth, guest building pays from the host's workbench; built, untested. Still to do: wires and power, built turrets, settlement ratings for objects another player built, shared build limit
 - [ ] ⬜ Settlement simulation: settlers, happiness, supply lines, production, power
 - [ ] ⬜ Workshop attack and defense alerts for everyone

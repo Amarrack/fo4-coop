@@ -74,6 +74,7 @@ struct Settings {
     std::vector<std::string> vatsSettings = {"fVATSTimeMultTargetSelect=1.0", "fVATSPlayerDamageMult=1.0"};
     bool                     vatsTimeGuard = true;  // put the game clock back to x1 while VATS is open
     bool                     vatsProbe = true;      // "vats:" log lines while VATS is open
+    bool                     vatsNoCinematic = true;  // shots play from our own view, not the cinematic camera
     // One-off animations: the events our player's graph accepts are replayed on the
     // stand-ins elsewhere. animEventSkip: names never sent.
     bool                     animEvents = true;
@@ -259,6 +260,16 @@ struct Settings {
     bool          overlay = true;       // Co-op window and party frames
     int           menuKey = 0x75;       // virtual-key code; 0x75 = F6
     bool          partyFrames = true;
+    // Trading between players (trade.h).
+    bool          trade = true;
+    int           tradeKey = 0x4A;      // virtual-key code; 0x4A = J
+    float         tradeRange = 5.f;     // m to the other player to ask; 0 = anywhere
+    // Pings (pings.h): mark a spot or an enemy for the party.
+    bool          pings = true;
+    int           pingKey = 0x47;       // virtual-key code; 0x47 = G
+    float         pingSeconds = 30.f;   // how long a marker stays
+    float         pingRange = 200.f;    // m: how far away something can be marked
+    bool          pingRay = true;       // use the game's ray pick to find where the line of sight ends
     // Nameplates over the other players' heads (nameplates.h): name and health bar, fully
     // shown up to nameplateFadeStart meters away, fading out by nameplateFadeEnd.
     bool          nameplates = true;

@@ -18,6 +18,7 @@
 #include "wp/entity_registry.h"
 #include "wp/interpolation.h"
 #include "wp/messages.h"
+#include "wp/trade.h"
 #include "wp/transport.h"
 
 namespace wp {
@@ -110,6 +111,10 @@ struct SessionCallbacks {
     // Another player built, moved, scrapped or stored something in a settlement, or it
     // stood so before we joined (see WorkshopChange).
     std::function<void(const WorkshopChange&)>           onWorkshop;
+    // A step of a trade with us (see Trade): asked, agreed, the other's offer, ready, cancelled, done.
+    std::function<void(const Trade&)>                    onTrade;
+    // Another player marked a spot, an enemy or a thing for the party (see PartyPing).
+    std::function<void(const PartyPing&)>                onPartyPing;
     // A grenade or mine another player threw: where it is, where it lies, how it ended.
     std::function<void(const Thrown&)>                   onThrown;
     // Shots other players' games (and, on a guest, the host's NPCs) fired and where they
@@ -247,6 +252,10 @@ public:
     bool sendWorkshop(WorkshopChange change);
     // A grenade or mine our own character threw (see Thrown).
     void sendThrown(Thrown thrown);
+    // Our own step of a trade with player `trade.to` (see Trade).
+    void sendTrade(Trade trade);
+    // Our own mark for the party (see PartyPing).
+    void sendPartyPing(PartyPing ping);
     std::size_t workshopKept() const { return built_.size() + scrapped_.size(); }
     void sendOpenState(std::uint32_t ref, bool open);
     // A lock our own game saw opened (or locked again): see LockState.
@@ -370,6 +379,10 @@ private:
     void noteOpenState(const OpenState& o);
     // Which locks were opened or locked again this session, per reference: told to whoever joins later.
     std::unordered_map<std::uint32_t, bool> lockStates_;
+    // The open trades between players (wp/trade.h), and passing on what the table decides.
+    TradeDesk trades_;
+    void deliverTrades(const std::vector<TradeDesk::Out>& out);
+    void stepTrade(Trade t);
     void noteLockState(const LockState& l);
     // How far each breakable thing is broken (highest stage heard): told to whoever joins later.
     std::unordered_map<std::uint32_t, std::uint8_t> destruction_;
@@ -456,6 +469,10 @@ public:
     void sendWorkshop(WorkshopChange change);
     // A grenade or mine our own character threw (see Thrown).
     void sendThrown(Thrown thrown);
+    // Our own step of a trade with player `trade.to` (see Trade).
+    void sendTrade(Trade trade);
+    // Our own mark for the party (see PartyPing).
+    void sendPartyPing(PartyPing ping);
     void sendOpenState(std::uint32_t ref, bool open);
     // A lock our own game saw opened (or locked again): see LockState.
     void sendLockState(std::uint32_t ref, bool locked);

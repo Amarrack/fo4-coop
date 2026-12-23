@@ -15,6 +15,8 @@
 #include "encounters.h"
 #include "destruction.h"
 #include "throwables.h"
+#include "trade.h"
+#include "pings.h"
 #include "radio.h"
 #include "furniture.h"
 #include "load_watch.h"
@@ -160,6 +162,10 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::main_thread::everyFrame([] { wp::plugin::destruction::onFrame(); });
             wp::plugin::throwables::configure(settings);
             wp::plugin::main_thread::everyFrame([] { wp::plugin::throwables::onFrame(); });
+            wp::plugin::trade::configure(settings);
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::trade::onFrame(); });
+            wp::plugin::pings::configure(settings);
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::pings::onFrame(); });
             wp::plugin::workshop::configure(settings);
             wp::plugin::workshop::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::workshop::onFrame(); });

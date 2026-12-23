@@ -180,6 +180,10 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (door->player != id_ && cb_.onOpenState) cb_.onOpenState(*door);
     } else if (auto* lock = std::get_if<LockState>(&*msg)) {
         if (lock->player != id_ && lock->ref && cb_.onLockState) cb_.onLockState(*lock);
+    } else if (auto* trade = std::get_if<Trade>(&*msg)) {
+        if (trade->to == id_ && trade->from != id_ && cb_.onTrade) cb_.onTrade(*trade);
+    } else if (auto* ping = std::get_if<PartyPing>(&*msg)) {
+        if (ping->player != id_ && cb_.onPartyPing) cb_.onPartyPing(*ping);
     } else if (auto* thrown = std::get_if<Thrown>(&*msg)) {
         if (thrown->player != id_ && cb_.onThrown) cb_.onThrown(*thrown);
     } else if (auto* built = std::get_if<WorkshopChange>(&*msg)) {
@@ -351,6 +355,18 @@ void ClientSession::sendQuestReward(std::uint32_t item, std::uint32_t count, std
 void ClientSession::sendQuest(std::uint32_t quest, QuestChange what, std::uint16_t value) {
     if (state_ == State::InSession && quest && validQuestChange(what)) send(QuestProgress{id_, quest, what, value, false});
 }
+void ClientSession::sendTrade(Trade trade) {
+    if (state_ != State::InSession || !validTradeStep(trade.step) || trade.step == TradeStep::Done) return;
+    trade.from = id_;
+    send(trade);
+}
+
+void ClientSession::sendPartyPing(PartyPing ping) {
+    if (state_ != State::InSession || !validPingKind(ping.kind)) return;
+    ping.player = id_;
+    send(ping);
+}
+
 void ClientSession::sendThrown(Thrown thrown) {
     if (state_ != State::InSession || !thrown.number || !validThrowPhase(thrown.phase)) return;
     thrown.player = id_;

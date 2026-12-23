@@ -95,6 +95,7 @@ void readInto(Settings& s, const std::string& path) {
             else if (key == "vats_settings") s.vatsSettings = splitList(val);
             else if (key == "vats_time_guard") s.vatsTimeGuard = toBool(val);
             else if (key == "vats_probe") s.vatsProbe = toBool(val);
+            else if (key == "vats_no_cinematic") s.vatsNoCinematic = toBool(val);
             continue;
         }
         if (key == "intro_skip_radio") {
@@ -283,6 +284,14 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "overlay") s.overlay = toBool(val);
         else if (key == "menu_key") s.menuKey = static_cast<int>(std::stoul(val, nullptr, 16));
         else if (key == "party_frames") s.partyFrames = toBool(val);
+        else if (key == "trade") s.trade = toBool(val);
+        else if (key == "trade_key") s.tradeKey = static_cast<int>(std::stoul(val, nullptr, 16));
+        else if (key == "trade_range") s.tradeRange = std::stof(val);
+        else if (key == "pings") s.pings = toBool(val);
+        else if (key == "ping_key") s.pingKey = static_cast<int>(std::stoul(val, nullptr, 16));
+        else if (key == "ping_seconds") s.pingSeconds = std::stof(val);
+        else if (key == "ping_range") s.pingRange = std::stof(val);
+        else if (key == "ping_ray") s.pingRay = toBool(val);
         else if (key == "nameplates") s.nameplates = toBool(val);
         else if (key == "nameplate_fade_start") s.nameplateFadeStart = std::stof(val);
         else if (key == "nameplate_fade_end") s.nameplateFadeEnd = std::stof(val);

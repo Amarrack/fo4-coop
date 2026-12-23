@@ -251,6 +251,13 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         if (!noteDestruction(*broke)) return;
         if (cb_.onDestruction) cb_.onDestruction(*broke);
         broadcast(*broke, peer.id);
+    } else if (auto* trade = std::get_if<Trade>(&*msg)) {
+        trade->from = peer.id;            // a player speaks for itself only
+        stepTrade(std::move(*trade));
+    } else if (auto* ping = std::get_if<PartyPing>(&*msg)) {
+        ping->player = peer.id;           // a player speaks for itself only
+        if (cb_.onPartyPing) cb_.onPartyPing(*ping);
+        broadcast(*ping, peer.id);
     } else if (auto* thrown = std::get_if<Thrown>(&*msg)) {
         if (!thrown->number) return;
         thrown->player = peer.id;         // a player speaks for itself only
@@ -570,6 +577,47 @@ bool HostSession::noteWorkshop(const WorkshopChange& c) {
     }
 }
 
+void HostSession::deliverTrades(const std::vector<TradeDesk::Out>& out) {
+    for (const auto& o : out) {
+        if (o.to == kHostPlayer) {
+            if (cb_.onTrade) cb_.onTrade(o.msg);
+        } else if (Peer* p = peerByPlayer(o.to)) {
+            sendTo(*p, o.msg);
+        }
+    }
+}
+
+void HostSession::stepTrade(Trade t) {
+    // Asking someone who isn't in the session: the asker's window closes.
+    if (t.step == TradeStep::Ask && t.to != kHostPlayer && !peerByPlayer(t.to)) {
+        Trade no;
+        no.from = t.to;
+        no.to = t.from;
+        no.step = TradeStep::Cancel;
+        deliverTrades({{t.from, no}});
+        return;
+    }
+    const auto step = t.step;
+    const auto from = t.from;
+    const auto out = trades_.step(std::move(t));
+    if (step == TradeStep::Ready && out.size() == 3)
+        log(LogLevel::Info, std::format("host: trade between player {} and player {} done ({} and {} kinds of items)",
+                                        static_cast<int>(from), static_cast<int>(out[0].to), out[1].msg.gives.size(),
+                                        out[1].msg.items.size()));
+    deliverTrades(out);
+}
+
+void HostSession::sendTrade(Trade trade) {
+    trade.from = kHostPlayer;
+    stepTrade(std::move(trade));
+}
+
+void HostSession::sendPartyPing(PartyPing ping) {
+    if (!validPingKind(ping.kind)) return;
+    ping.player = kHostPlayer;
+    broadcast(ping);
+}
+
 void HostSession::sendThrown(Thrown thrown) {
     if (!thrown.number || !validThrowPhase(thrown.phase)) return;
     thrown.player = kHostPlayer;
@@ -620,6 +668,7 @@ void HostSession::onLeave(ConnId conn) {
     }
     broadcast(PlayerLeft{id});
     if (cb_.onPlayerLeft) cb_.onPlayerLeft(id);
+    deliverTrades(trades_.playerLeft(id));
     area_.erase(id);
     // The one who left may have been the last one standing.
     down_.erase(id);

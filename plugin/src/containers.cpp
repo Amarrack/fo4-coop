@@ -794,4 +794,11 @@ void clear() {  // game thread (posted by the session when it ends)
     g_touched.clear();
 }
 
+std::vector<std::uint32_t> partsOf(RE::TESBoundObject* obj, RE::BGSInventoryItem::Stack* st) { return modsOf(obj, st); }
+
+int addWithParts(RE::TESObjectREFR* ref, RE::TESBoundObject* obj, const std::vector<std::uint32_t>& mods) {
+    if (!ref || !obj || !partsKnown()) return -1;
+    return addBuilt(ref, obj, mods);
+}
+
 }  // namespace wp::plugin::containers

@@ -11,7 +11,9 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 31;  // 31: LockState (a lock opened by a terminal, a pick or a key is open for everyone);
+inline constexpr std::uint16_t kProtocolVersion = 33;  // 33: Trade (a trade window between two players); PartyPing (a spot or an enemy
+                                                       //     marked for the party)
+                                                       // 31: LockState (a lock opened by a terminal, a pick or a key is open for everyone);
                                                        //     Encounter (the host's random encounter runs in every guest's game too);
                                                        //     QuestReward (what a talk or a quest hands one player, every player gets)
                                                        // 30: Thrown (grenades and mines fly, lie and blow up the same for everyone)
@@ -80,6 +82,8 @@ enum class MsgType : std::uint8_t {
     QuestReward = 74,    // fixed number, for the same reason
     LockState = 80,      // fixed number, for the same reason
     Encounter = 81,      // fixed number, for the same reason
+    Trade = 130,         // fixed number, for the same reason (130-139 kept for trading and pings)
+    PartyPing = 131,     // fixed number, for the same reason
 };
 
 enum class RejectReason : std::uint8_t {
@@ -707,13 +711,57 @@ struct Thrown {
 };
 inline bool validThrowPhase(ThrowPhase p) { return p >= ThrowPhase::Flying && p <= ThrowPhase::Gone; }
 
+// A trade between two players, step by step. Every message goes through the host, which
+// keeps the one table of open trades (wp/trade.h) and is the only one to say Done.
+//  Ask       `from` wants to trade with `to`.
+//  Agree     `from` (the one asked) says yes: the window opens on both PCs.
+//  Offer     everything `from` now puts on the table (`items`), numbered by `revision`
+//            (counting up). A changed offer takes back both players' "ready".
+//  Ready     `from` accepts: its own offer is `revision`, the other's offer it looked at
+//            is `seen`. Only counts when both numbers are the newest.
+//  NotReady  `from` takes its "ready" back.
+//  Cancel    `from` closes the trade (also sent by the host: the other player is busy,
+//            left, or the trade is unknown).
+//  Done      from the host only, one to each of the two: `items` is what `to` receives,
+//            `gives` is what `to` hands over. Each game then moves the items in its own
+//            player's inventory.
+enum class TradeStep : std::uint8_t { Ask = 1, Agree, Offer, Ready, NotReady, Cancel, Done };
+inline bool validTradeStep(TradeStep s) { return s >= TradeStep::Ask && s <= TradeStep::Done; }
+inline constexpr std::size_t kMaxTradeItems = 200;  // kinds of items in one offer
+struct Trade {
+    PlayerId      from = kNoPlayer;   // the host fills it in for guests
+    PlayerId      to = kNoPlayer;
+    TradeStep     step = TradeStep::Ask;
+    std::uint16_t revision = 0;
+    std::uint16_t seen = 0;
+    std::vector<ContainerItem> items;
+    std::vector<ContainerItem> gives;
+    bool          operator==(const Trade&) const = default;
+};
+
+// A mark one player sets for the party: a spot in the world, an enemy or another actor,
+// or a thing (a container, a door, an item on the ground). Shown on every other player's
+// screen for a while. `ref` is the HOST's id of the actor or thing (0 for a spot); `pos`
+// is where it was when marked, `area` the interior cell or worldspace (as in PlayerArea).
+// Clear takes the player's own marks away.
+enum class PingKind : std::uint8_t { Clear = 0, Spot, Enemy, Friend, Thing };
+inline bool validPingKind(PingKind k) { return k <= PingKind::Thing; }
+struct PartyPing {
+    PlayerId      player = kNoPlayer;  // who marked it (the host fills it in for guests)
+    PingKind      kind = PingKind::Spot;
+    std::uint32_t ref = 0;
+    std::uint32_t area = 0;
+    Vec3          pos;
+    bool          operator==(const PartyPing&) const = default;
+};
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat, ActorSnapshot,
                              OwnershipChange, InteractRequest, InteractResult, HitEvent, Chat, Appearance,
                              Equipment, Ping, Pong, AnimEvent, NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves,
                              ObjectRest, ObjectGone, Shots, WorldState, PlayerLife, StimpakRequest,
                              StimpakUsed, RespawnRequest, PartyRespawn, PlayerArea, ContainerChange,
                              ContainerContents, Collected, OpenState, TriggerEnter, Destruction, QuestProgress,
-                             RadioLine, KillXp, CatchUp, NpcGear, WorkshopChange, Thrown, QuestReward, LockState, Encounter>;
+                             RadioLine, KillXp, CatchUp, NpcGear, WorkshopChange, Thrown, QuestReward, LockState, Encounter, Trade, PartyPing>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

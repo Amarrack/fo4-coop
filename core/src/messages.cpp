@@ -400,6 +400,36 @@ struct Encoder {
         w.writeU32(m.ref);
         w.writeU8(m.open ? 1 : 0);
     }
+    void operator()(const Trade& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::Trade));
+        w.writeU8(m.from);
+        w.writeU8(m.to);
+        w.writeU8(static_cast<std::uint8_t>(m.step));
+        w.writeU16(m.revision);
+        w.writeU16(m.seen);
+        for (const auto* list : {&m.items, &m.gives}) {
+            const auto n = (std::min)(list->size(), kMaxTradeItems);
+            w.writeU16(static_cast<std::uint16_t>(n));
+            for (std::size_t i = 0; i < n; ++i) {
+                const auto& it = (*list)[i];
+                w.writeU32(it.item);
+                w.writeU32(static_cast<std::uint32_t>(it.count));
+                const auto mods = (std::min)(it.mods.size(), kMaxModsPerItem);
+                w.writeU8(static_cast<std::uint8_t>(mods));
+                for (std::size_t j = 0; j < mods; ++j) w.writeU32(it.mods[j]);
+            }
+        }
+    }
+    void operator()(const PartyPing& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::PartyPing));
+        w.writeU8(m.player);
+        w.writeU8(static_cast<std::uint8_t>(m.kind));
+        w.writeU32(m.ref);
+        w.writeU32(m.area);
+        w.writeFloat(m.pos.x);
+        w.writeFloat(m.pos.y);
+        w.writeFloat(m.pos.z);
+    }
     void operator()(const LockState& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::LockState));
         w.writeU8(m.player);
@@ -888,6 +918,43 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.player = r.readU8();
             m.ref = r.readU32();
             m.open = r.readU8() != 0;
+            out = m;
+            break;
+        }
+        case MsgType::Trade: {
+            Trade m;
+            m.from = r.readU8();
+            m.to = r.readU8();
+            m.step = static_cast<TradeStep>(r.readU8());
+            m.revision = r.readU16();
+            m.seen = r.readU16();
+            for (auto* list : {&m.items, &m.gives}) {
+                const auto n = r.readU16();
+                if (n > kMaxTradeItems) return std::nullopt;
+                for (std::uint16_t i = 0; i < n && !r.overflowed(); ++i) {
+                    ContainerItem it;
+                    it.item = r.readU32();
+                    it.count = static_cast<std::int32_t>(r.readU32());
+                    const auto mods = r.readU8();
+                    if (mods > kMaxModsPerItem) return std::nullopt;
+                    for (std::uint8_t j = 0; j < mods && !r.overflowed(); ++j) it.mods.push_back(r.readU32());
+                    list->push_back(std::move(it));
+                }
+            }
+            if (!validTradeStep(m.step)) return std::nullopt;
+            out = m;
+            break;
+        }
+        case MsgType::PartyPing: {
+            PartyPing m;
+            m.player = r.readU8();
+            m.kind = static_cast<PingKind>(r.readU8());
+            m.ref = r.readU32();
+            m.area = r.readU32();
+            m.pos.x = r.readFloat();
+            m.pos.y = r.readFloat();
+            m.pos.z = r.readFloat();
+            if (!validPingKind(m.kind)) return std::nullopt;
             out = m;
             break;
         }
