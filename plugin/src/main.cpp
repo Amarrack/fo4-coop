@@ -14,6 +14,7 @@
 #include "crafting.h"
 #include "scenes.h"
 #include "talks.h"
+#include "switches.h"
 #include "workshop.h"
 #include "xp.h"
 #include "triggers.h"
@@ -172,6 +173,9 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::crafting::configure(settings);
             wp::plugin::crafting::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::crafting::onFrame(); });
+            wp::plugin::switches::configure(settings);
+            wp::plugin::switches::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::switches::onFrame(); });
             wp::plugin::xp::configure(settings);
             wp::plugin::xp::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::xp::onFrame(); });

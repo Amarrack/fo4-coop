@@ -424,6 +424,14 @@ struct Encoder {
         w.writeU32(m.b);
         w.writeFloat(m.value);
     }
+    void operator()(const WorldSwitch& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::WorldSwitch));
+        w.writeU8(m.player);
+        w.writeU32(m.ref);
+        w.writeU32(m.base);
+        w.writeU8(static_cast<std::uint8_t>(m.kind));
+        w.writeU8(m.value);
+    }
     void operator()(const TriggerEnter& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::TriggerEnter));
         w.writeU8(m.player);
@@ -937,6 +945,17 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.b = r.readU32();
             m.value = r.readFloat();
             if (!validStoryEvent(m)) return std::nullopt;
+            out = m;
+            break;
+        }
+        case MsgType::WorldSwitch: {
+            WorldSwitch m;
+            m.player = r.readU8();
+            m.ref = r.readU32();
+            m.base = r.readU32();
+            m.kind = static_cast<SwitchKind>(r.readU8());
+            m.value = r.readU8();
+            if (!validWorldSwitch(m)) return std::nullopt;
             out = m;
             break;
         }

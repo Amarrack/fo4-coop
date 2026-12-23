@@ -184,6 +184,8 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (fac->player != id_ && fac->faction && fac->reaction <= 3 && cb_.onFactionState) cb_.onFactionState(*fac);
     } else if (auto* story = std::get_if<StoryEvent>(&*msg)) {
         if (story->player != id_ && cb_.onStory) cb_.onStory(*story);
+    } else if (auto* sw = std::get_if<WorldSwitch>(&*msg)) {
+        if (sw->player != id_ && validWorldSwitch(*sw) && cb_.onWorldSwitch) cb_.onWorldSwitch(*sw);
     } else if (auto* thrown = std::get_if<Thrown>(&*msg)) {
         if (thrown->player != id_ && cb_.onThrown) cb_.onThrown(*thrown);
     } else if (auto* built = std::get_if<WorkshopChange>(&*msg)) {
@@ -369,6 +371,11 @@ void ClientSession::sendFactionState(FactionState f) {
     if (state_ != State::InSession || !f.faction || f.reaction > 3) return;
     f.player = id_;
     send(f);
+}
+void ClientSession::sendWorldSwitch(WorldSwitch change) {
+    if (state_ != State::InSession || !validWorldSwitch(change)) return;
+    change.player = id_;
+    send(change);
 }
 void ClientSession::sendLockState(std::uint32_t ref, bool locked) {
     if (state_ == State::InSession && ref) send(LockState{id_, ref, locked});

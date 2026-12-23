@@ -2792,5 +2792,9 @@ bool scriptSwitchToPowerArmor(RE::Actor* actor, RE::TESObjectREFR* frame) {
 bool scriptActivateBy(RE::TESObjectREFR* ref, RE::TESObjectREFR* by) {
     return ref && by && fire(ref, "Activate", by, true);
 }
+bool scriptUseBy(RE::TESObjectREFR* ref, RE::TESObjectREFR* by) {
+    return ref && by && fire(ref, "Activate", by, false);
+}
+bool scriptSetUnconscious(RE::Actor* actor, bool on) { return actor && fire(actor, "SetUnconscious", on); }
 
 }  // namespace wp::plugin

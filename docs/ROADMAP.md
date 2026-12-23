@@ -169,7 +169,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] 🔨 Friendly fire toggle (host). Players can't hurt each other or stand-ins with friendly_fire = 0: party bullets land on nothing, other hits are given back (this branch); the toggle is still an INI key, not a host setting
 - [ ] ⬜ Legendary drops rolled for each player
 - [ ] ⬜ Synced weapon effects, limb damage and ragdolls
-- [ ] ⬜ Placed mines, tripwires, traps and turrets
+- [ ] 🧪 Placed mines, tripwires, traps and turrets (protocol 32, `switches:` log lines): a mine of the world picked up in one game is gone in every game, one that goes off goes off everywhere (`sync_mines`); a tripwire, pressure plate or other trap piece a player disarms is disarmed in every game by that player's stand-in (`sync_uses`); a turret or robot switched off, set to attack everyone or self-destructed at a terminal is so in every game (`sync_actor_switches`). Built, untested. Not yet: a trap going off in one game only when the games disagree about who stepped on it; faction changes of a hacked robot
 - [ ] ⬜ Active effects: chems, poison, fire, radiation on every actor
 - [ ] ⬜ Chems, food and water used on a teammate
 - [ ] 🧪 Crime, bounties and hostility: a bounty any player earns, a faction that turns on the players and factions a quest sets at war are the same in every game; the host's game decides how things stand at the start (`sync_crimes`, protocol 32). Built, untested. Not yet: which factions each player's character is a member of
@@ -181,9 +181,9 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] 🧪 Destructibles: burning and exploding barrels and cars (PR 9)
 - [ ] 🧪 Crafting stations, chairs and beds: one player at a time, stand-ins use them too (PR 10)
 - [ ] 🧪 The host's NPCs at chairs, beds, guard posts and stations: guests put their copies into the same furniture (PR 59)
-- [ ] ⬜ Activators: switches, buttons, elevators, lights, alarms
+- [ ] 🧪 Activators: switches, buttons, levers and valves a player uses are used in every game by that player's stand-in (`sync_uses`, protocol 32). Built, untested
 - [ ] 🧪 Locks: one opened in any game (terminal, lockpick, key, quest) is open in every game (PR 66)
-- [ ] ⬜ Terminals and removed objects
+- [ ] 🧪 Terminals: what a terminal (or a script) switches on or off in one game (laser grid, force field, light) is on or off in every game (`sync_fixtures`), its turrets and robots too (`sync_actor_switches`); locks and doors it opens were already shared. Built, untested. Not yet: removed objects
 - [ ] ⬜ Busy indicator for pickpocketing, hacking and lockpicking
 - [ ] ⬜ Player-to-player trading
 - [ ] 🧪 Power armor basics: getting in and out, suit shown on the stand-in, one player per suit (PR 44)

@@ -257,6 +257,12 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         if (!noteStory(*story)) return;
         if (cb_.onStory) cb_.onStory(*story);
         broadcast(*story, peer.id);
+    } else if (auto* sw = std::get_if<WorldSwitch>(&*msg)) {
+        if (!validWorldSwitch(*sw)) return;
+        sw->player = peer.id;             // a player speaks for itself only
+        noteWorldSwitch(*sw);
+        if (cb_.onWorldSwitch) cb_.onWorldSwitch(*sw);
+        broadcast(*sw, peer.id);
     } else if (auto* broke = std::get_if<Destruction>(&*msg)) {
         if (!broke->ref || !broke->stage) return;
         broke->player = peer.id;          // a player speaks for itself only
@@ -492,6 +498,8 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
     for (const auto& [form, value] : worldValues_) sendTo(peer, StoryEvent{kNoPlayer, StoryKind::WorldValue, form, 0, value});
     for (const auto& [ref, locked] : lockStates_) sendTo(peer, LockState{kNoPlayer, ref, locked});
     for (const auto& [ref, open] : openStates_) sendTo(peer, OpenState{kNoPlayer, ref, open});
+    // Mines that are gone, fixtures switched on or off, turrets switched off or turned.
+    for (const auto& [key, sw] : switches_) sendTo(peer, sw);
     // Barrels, cars... that burnt or blew up before this player came.
     for (const auto& [ref, stage] : destruction_) sendTo(peer, Destruction{kNoPlayer, ref, stage});
     // Items of the world players took before this player came.
@@ -512,6 +520,8 @@ void HostSession::sendCatchUp(Peer& peer) {
     for (const auto& [form, value] : worldValues_) sendTo(peer, StoryEvent{kNoPlayer, StoryKind::WorldValue, form, 0, value});
     for (const auto& [ref, locked] : lockStates_) sendTo(peer, LockState{kNoPlayer, ref, locked});
     for (const auto& [ref, open] : openStates_) sendTo(peer, OpenState{kNoPlayer, ref, open});
+    // Mines that are gone, fixtures switched on or off, turrets switched off or turned.
+    for (const auto& [key, sw] : switches_) sendTo(peer, sw);
     for (const auto& [ref, stage] : destruction_) sendTo(peer, Destruction{kNoPlayer, ref, stage});
     std::size_t gone = 0;
     for (const auto& [ref, owner] : worldGone_)
@@ -953,6 +963,22 @@ void HostSession::sendStory(StoryKind kind, std::uint32_t a, std::uint32_t b, fl
     const StoryEvent e{kHostPlayer, kind, a, b, value};
     if (!validStoryEvent(e) || !noteStory(e)) return;
     broadcast(e);
+}
+void HostSession::noteWorldSwitch(const WorldSwitch& s) {
+    const auto slot = switchSlot(s.kind);
+    if (!slot) return;  // a use is an event, not how something stands
+    const auto key = std::make_pair(s.ref, slot);
+    if (switches_.size() >= 40000 && !switches_.count(key)) return;
+    auto kept = s;
+    kept.player = kNoPlayer;
+    switches_[key] = kept;
+}
+
+void HostSession::sendWorldSwitch(WorldSwitch change) {
+    if (!validWorldSwitch(change)) return;
+    change.player = kHostPlayer;
+    noteWorldSwitch(change);
+    broadcast(change);
 }
 
 void HostSession::sendLockState(std::uint32_t ref, bool locked) {

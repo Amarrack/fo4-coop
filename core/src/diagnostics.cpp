@@ -71,6 +71,7 @@ std::string msgTypeName(std::uint8_t type) {
         case MsgType::LockState: return "LockState";
         case MsgType::FactionState: return "FactionState";
         case MsgType::StoryEvent: return "StoryEvent";
+        case MsgType::WorldSwitch: return "WorldSwitch";
         case MsgType::TriggerEnter: return "TriggerEnter";
         case MsgType::Destruction: return "Destruction";
         case MsgType::QuestProgress: return "QuestProgress";

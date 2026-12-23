@@ -2042,6 +2042,61 @@ std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyBreakables(float meters) {
     });
 }
 
+std::vector<Watched> nearbyWatched(float meters, unsigned what) {
+    std::vector<Watched> out;
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    if (g_cellProblem || !player || !player->parentCell || !what) return out;
+    const float range = meters * kUnitsPerMeter;
+    const auto here = player->GetPosition();
+    std::vector<RE::TESObjectCELL*> cells{player->parentCell};
+    const auto addCell = [&](RE::TESObjectCELL* c) {
+        if (c && std::find(cells.begin(), cells.end(), c) == cells.end() && cells.size() < 12) cells.push_back(c);
+    };
+    std::vector<RE::Actor*> standIns;
+    for (const auto& s : Puppets::get().standIns()) {
+        standIns.push_back(s.actor);
+        addCell(s.actor->parentCell);
+    }
+    for (const auto id : anim_drive::liveActors(3000)) {
+        auto* form = RE::TESForm::GetFormByID(id);
+        if (auto* actor = form ? form->As<RE::Actor>() : nullptr) addCell(actor->parentCell);
+    }
+    using F = RE::ENUM_FORM_ID;
+    for (auto* cell : cells) {
+        if (!tryLock(cell->spinLock)) continue;
+        if (cell->references.size() > 200000) {  // not a list: see scan()
+            cell->spinLock.unlock();
+            break;
+        }
+        for (const auto& r : cell->references) {
+            auto* ref = r.get();
+            if (!ref || ref->IsDeleted()) continue;
+            const bool made = ref->GetFormID() >= 0xFF000000u;
+            const bool disabled = ref->IsDisabled();
+            unsigned   is = 0;
+            if (auto* actor = ref->As<RE::Actor>()) {
+                if ((what & kWatchActors) && !disabled && actor != player && actor->Get3D() &&
+                    std::find(standIns.begin(), standIns.end(), actor) == standIns.end())
+                    is = kWatchActors;
+            } else if (!made && (ref->Is(F::kPGRE) || ref->Is(F::kPMIS))) {
+                if ((what & kWatchMines) && !disabled && ref->Get3D()) is = kWatchMines;
+            } else if (!made && (what & kWatchFixtures)) {
+                auto* base = ref->GetObjectReference();
+                if (base && (base->Is(F::kACTI) || base->Is(F::kSTAT) || base->Is(F::kMSTT) || base->Is(F::kLIGH) ||
+                             base->Is(F::kDOOR) || base->Is(F::kTERM)))
+                    is = kWatchFixtures;
+            }
+            if (!is) continue;
+            const auto p = ref->GetPosition();
+            const float d = std::sqrt((p.x - here.x) * (p.x - here.x) + (p.y - here.y) * (p.y - here.y) +
+                                      (p.z - here.z) * (p.z - here.z));
+            if (d <= range && out.size() < 30000) out.push_back({r, is, disabled});
+        }
+        cell->spinLock.unlock();
+    }
+    return out;
+}
+
 std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyMade(float meters) {
     return nearbyRefs(
         meters, true, 6000,

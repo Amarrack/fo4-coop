@@ -14,6 +14,9 @@ namespace wp {
 inline constexpr std::uint16_t kProtocolVersion = 32;  // 32: FactionState (bounties and factions turned hostile are the same for the whole party)
                                                        //     StoryEvent (who talks to whom, what a talk changed in the world, the host's
                                                        //     scripted scenes, what was made at a crafting station)
+                                                       //     WorldSwitch (traps and mines disarmed or set off, switches and buttons used,
+                                                       //     turrets and robots switched off or turned at a terminal, things a
+                                                       //     terminal switches on or off)
                                                        // 31: LockState (a lock opened by a terminal, a pick or a key is open for everyone);
                                                        //     Encounter (the host's random encounter runs in every guest's game too);
                                                        //     QuestReward (what a talk or a quest hands one player, every player gets)
@@ -85,6 +88,7 @@ enum class MsgType : std::uint8_t {
     Encounter = 81,      // fixed number, for the same reason
     FactionState = 96,   // fixed number, for the same reason
     StoryEvent = 90,     // fixed number, for the same reason
+    WorldSwitch = 92,    // fixed number, for the same reason (90 is taken by another branch of this round)
 };
 
 enum class RejectReason : std::uint8_t {
@@ -549,6 +553,53 @@ inline bool validStoryEvent(const StoryEvent& e) {
         default: return true;
     }
 }
+// Something of the world was switched in one player's game, and every other game does the
+// same to its own (switches.h). One message for the small things that only have a few
+// states:
+//  - Used: a player's character used a switch, a button, a lever, a valve or a piece of a
+//    trap (disarming a tripwire or a pressure plate). The others' games have that player's
+//    stand-in use theirs. An event: not told again to who joins later.
+//  - MineDisarmed / MineExploded: a mine lying in the world is gone, picked up or blown up.
+//  - Enabled: a fixture of the world (a laser grid, a force field, a light, a wall) was
+//    switched on (value 1) or off (0) by a terminal or a script.
+//  - ActorOff: a turret, a robot or anyone else was switched off (value 1, "unconscious")
+//    or on again (0). ActorAggression: how it treats others (value 0-3; 3 = attacks
+//    everyone, what "change targeting" at a turret terminal does). ActorKilled: it died by
+//    a terminal's self-destruct in that player's game.
+// `ref` is the reference in the host's game (an actor the host's game created has another
+// id on a guest; the plugin translates). `player` is whose game saw it (the host fills it
+// in for guests); kNoPlayer marks how things stand from before, told to someone who joins
+// later or comes out of a loading screen.
+enum class SwitchKind : std::uint8_t {
+    Used = 1,
+    MineDisarmed = 2,
+    MineExploded = 3,
+    Enabled = 4,
+    ActorOff = 5,
+    ActorAggression = 6,
+    ActorKilled = 7,
+};
+struct WorldSwitch {
+    PlayerId      player = kNoPlayer;
+    std::uint32_t ref = 0;
+    std::uint32_t base = 0;        // its record, so a different thing with the same id is left alone (0 = not checked)
+    SwitchKind    kind = SwitchKind::Used;
+    std::uint8_t  value = 0;
+    bool          operator==(const WorldSwitch&) const = default;
+};
+inline bool validWorldSwitch(const WorldSwitch& s) {
+    return s.ref && s.kind >= SwitchKind::Used && s.kind <= SwitchKind::ActorKilled;
+}
+// What the host remembers a switch under: the two ways a mine goes are one fact, a use is
+// none (0).
+inline std::uint8_t switchSlot(SwitchKind k) {
+    switch (k) {
+        case SwitchKind::Used: return 0;
+        case SwitchKind::MineDisarmed:
+        case SwitchKind::MineExploded: return 2;
+        default: return static_cast<std::uint8_t>(k);
+    }
+}
 // A guest's character walked into a trigger box of the world (the invisible boxes that
 // start an ambush, wake creatures that burrow out of the ground, spawn an encounter or
 // move a quest on). The guest's own game does NOT run it: it is sent to the host, whose
@@ -767,7 +818,7 @@ using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, H
                              StimpakUsed, RespawnRequest, PartyRespawn, PlayerArea, ContainerChange,
                              ContainerContents, Collected, OpenState, TriggerEnter, Destruction, QuestProgress,
                              RadioLine, KillXp, CatchUp, NpcGear, WorkshopChange, Thrown, QuestReward, LockState, Encounter, FactionState,
-                             StoryEvent>;
+                             StoryEvent, WorldSwitch>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

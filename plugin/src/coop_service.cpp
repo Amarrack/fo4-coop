@@ -14,6 +14,7 @@
 #include "crafting.h"
 #include "scenes.h"
 #include "talks.h"
+#include "switches.h"
 #include "workshop.h"
 #include "xp.h"
 #include "triggers.h"
@@ -149,6 +150,7 @@ void CoopService::configure(const Settings& s) {
     talks::configure(s);
     scenes::configure(s);
     crafting::configure(s);
+    switches::configure(s);
     xp::configure(s);
     destruction::configure(s);
     throwables::configure(s);
@@ -190,6 +192,7 @@ void CoopService::start(const Settings& s) {
     talks::configure(s);
     scenes::configure(s);
     crafting::configure(s);
+    switches::configure(s);
     xp::configure(s);
     destruction::configure(s);
     throwables::configure(s);
@@ -763,6 +766,8 @@ void CoopService::Impl::run(std::stop_token stop) {
             else talks::apply(e, who);
         });
     };
+    // A trap, a mine, a switch, a turret or a fixture switched in another player's game (switches.h).
+    cb.onWorldSwitch = [](const WorldSwitch& w) { main_thread::postKeep([w] { switches::apply(w); }); };
     // A quest moved on in another player's game: ours does the same (see quests.h).
     cb.onQuest = [&names](const QuestProgress& q) {
         std::string who;
@@ -1181,6 +1186,12 @@ void CoopService::Impl::run(std::stop_token stop) {
                 if (host) host->sendOpenState(d.ref, d.open);
                 else guest->sendOpenState(d.ref, d.open);
             }
+            // Traps and mines, switches, turrets and what terminals switch (switches.h).
+            switches::setHost(host.has_value());
+            for (const auto& w : switches::take()) {
+                if (host) host->sendWorldSwitch(w);
+                else guest->sendWorldSwitch(w);
+            }
         }
         // Trigger boxes our character walked into: the host's game runs them (triggers.h).
         // And every box the host's game runs, the guests' games run too.
@@ -1515,6 +1526,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         talks::clear();
         scenes::clear();
         crafting::clear();
+        switches::clear();
         xp::clear();
         triggers::clear();
         encounters::clear();

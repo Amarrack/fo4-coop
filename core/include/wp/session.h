@@ -90,6 +90,9 @@ struct SessionCallbacks {
     // the host's game plays a scripted scene, something was made at a crafting station
     // (see StoryEvent).
     std::function<void(const StoryEvent&)>               onStory;
+    // Something was switched in another player's game: a trap, a mine, a switch, a turret,
+    // a fixture (see WorldSwitch).
+    std::function<void(const WorldSwitch&)>              onWorldSwitch;
     // A quest moved on in another player's game (or, on joining, earlier this session:
     // `late`): our game does the same to its own copy (see QuestProgress).
     std::function<void(const QuestProgress&)>            onQuest;
@@ -261,6 +264,8 @@ public:
     void sendFactionState(FactionState f);
     // News of our own game for every other game: see StoryEvent.
     void sendStory(StoryKind kind, std::uint32_t a, std::uint32_t b, float value);
+    // Something our own game saw switched: see WorldSwitch.
+    void sendWorldSwitch(WorldSwitch change);
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
     // names a shooter we don't simulate is left out.
@@ -389,6 +394,10 @@ private:
     std::unordered_map<std::uint32_t, float> worldValues_;
     // False when a StoryEvent is not to be passed on.
     bool noteStory(const StoryEvent& e);
+    // How the switched things of the world stand (mines gone, fixtures on or off, turrets
+    // off or turned), per reference and kind: told to whoever joins later.
+    std::map<std::pair<std::uint32_t, std::uint8_t>, WorldSwitch> switches_;
+    void noteWorldSwitch(const WorldSwitch& s);
     // How far each breakable thing is broken (highest stage heard): told to whoever joins later.
     std::unordered_map<std::uint32_t, std::uint8_t> destruction_;
     // False when the stage is no news (we already had it or a higher one).
@@ -481,6 +490,8 @@ public:
     void sendFactionState(FactionState f);
     // News of our own game for every other game: see StoryEvent.
     void sendStory(StoryKind kind, std::uint32_t a, std::uint32_t b, float value);
+    // Something our own game saw switched: see WorldSwitch.
+    void sendWorldSwitch(WorldSwitch change);
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
     // names a shooter we don't simulate is left out.

@@ -206,6 +206,10 @@ struct Settings {
     std::vector<std::string> sceneSkip = {"MQ101*"}; // quests (editor IDs) whose scenes are left alone; * = starts with
     bool                     syncCrafting = true;    // what is made or modified at a station is told to the others (crafting.h)
     bool                     craftNotice = true;     // ... with a line on screen
+    bool                     syncUses = true;        // a switch, button or trap piece one player uses is used in every game (switches.h)
+    bool                     syncMines = true;       // a mine of the world picked up or set off in one game is gone (or goes off) in every game
+    bool                     syncFixtures = true;    // what a terminal or script switches on or off (laser grid, force field, light) is so in every game
+    bool                     syncActorSwitches = true; // turrets and robots switched off, turned on everyone or self-destructed at a terminal
     bool                     syncThrows = true;           // a thrown grenade or laid mine flies, lies and blows up the same in every game
     bool                     standinGrenadeDefuse = true; // the grenade our game launches for a stand-in loses its explosion and is removed
     bool                     syncDestruction = true; // barrels, cars... that burn or blow up in one game do so in every game
