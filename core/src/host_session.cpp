@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <format>
 
 #include "wp/session.h"
@@ -37,6 +38,7 @@ bool HostSession::start(std::uint16_t port) {
 void HostSession::update(Tick now) {
     now_ = now;
     for (const auto& copy : events_.due()) broadcast(copy);
+    checkTimeSkip();
     TransportEvent ev;
     while (transport_.poll(ev)) {
         switch (ev.type) {
@@ -244,6 +246,65 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         noteLockState(*lock);
         if (cb_.onLockState) cb_.onLockState(*lock);
         broadcast(*lock, peer.id);
+    } else if (auto* fac = std::get_if<FactionState>(&*msg)) {
+        if (!fac->faction || fac->reaction > 3) return;
+        fac->player = peer.id;            // a player speaks for itself only
+        noteFactionState(*fac);
+        if (cb_.onFactionState) cb_.onFactionState(*fac);
+        broadcast(*fac, peer.id);
+    } else if (auto* story = std::get_if<StoryEvent>(&*msg)) {
+        // Which scenes play is the host's word alone.
+        if (!validStoryEvent(*story) || story->kind == StoryKind::Scene) return;
+        story->player = peer.id;          // a player speaks for itself only
+        if (!noteStory(*story)) return;
+        if (cb_.onStory) cb_.onStory(*story);
+        broadcast(*story, peer.id);
+    } else if (auto* sw = std::get_if<WorldSwitch>(&*msg)) {
+        if (!validWorldSwitch(*sw)) return;
+        sw->player = peer.id;             // a player speaks for itself only
+        noteWorldSwitch(*sw);
+        if (cb_.onWorldSwitch) cb_.onWorldSwitch(*sw);
+        broadcast(*sw, peer.id);
+    } else if (auto* fact = std::get_if<SettlementFact>(&*msg)) {
+        if (!fact->subject.ref) return;
+        fact->player = peer.id;           // a player speaks for itself only
+        switch (fact->kind) {
+            case FactKind::Wire:
+                // A guest names the wires of its own game only.
+                if (fact->subject.maker != peer.id || !fact->x.ref || !fact->y.ref) return;
+                [[fallthrough]];
+            case FactKind::Open:
+                noteFact(*fact);
+                if (cb_.onFact) cb_.onFact(*fact);
+                broadcast(*fact, peer.id);
+                break;
+            case FactKind::Assign:
+                // A wish: our game gives the settler the job, and then says how it stands.
+                if (cb_.onFact) cb_.onFact(*fact);
+                break;
+            default: return;  // ratings, ownership and links are the host's to say
+        }
+    } else if (auto* fx = std::get_if<PlayerFx>(&*msg)) {
+        fx->player = peer.id;             // a player speaks for itself only
+        fx->slow = std::isfinite(fx->slow) ? std::clamp(fx->slow, kMinSlow, 1.0f) : 1.0f;
+        fx_[peer.id] = *fx;
+        if (cb_.onPlayerFx) cb_.onPlayerFx(*fx);
+        broadcast(*fx, peer.id);
+    } else if (auto* limbs = std::get_if<LimbsOff>(&*msg)) {
+        limbs->player = peer.id;          // a player speaks for itself only
+        // Limbs another game already reported off are no news.
+        limbs->limbs = noteLimbsOff(*limbs);
+        if (!limbs->limbs) return;
+        if (cb_.onLimbsOff) cb_.onLimbsOff(*limbs);
+        broadcast(*limbs, peer.id);
+    } else if (auto* skip = std::get_if<TimeSkip>(&*msg)) {
+        // A guest only ever asks; what passes is the host's to say.
+        if (skip->phase == TimeSkipPhase::Asked && skip->hours > 0.f) noteTimeSkip(peer.id, skip->hours);
+    } else if (auto* places = std::get_if<MapMarkers>(&*msg)) {
+        MapMarkers news{peer.id, noteMarkers(places->markers)};  // a player speaks for itself only
+        if (news.markers.empty()) return;
+        if (cb_.onMapMarkers) cb_.onMapMarkers(news);
+        broadcast(news, peer.id);
     } else if (auto* broke = std::get_if<Destruction>(&*msg)) {
         if (!broke->ref || !broke->stage) return;
         broke->player = peer.id;          // a player speaks for itself only
@@ -469,16 +530,37 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
         q.late = true;
         sendTo(peer, q);
     }
+    // Bounties and how the factions stand, as the host's game and the party left them.
+    for (auto [key, f] : factionStates_) {
+        f.player = kNoPlayer;
+        sendTo(peer, f);
+    }
     // Doors, fridges and lids players opened (or closed again) before this player came.
+    // Who has a light on, which chems are at work in whom, whose time is slowed.
+    for (const auto& [id, fx] : fx_)
+        if (id != peer.id) sendTo(peer, fx);
+    // Limbs that came off and legendary enemies that mutated before this player came.
+    for (const auto& [actor, limbs] : limbsOff_) sendTo(peer, LimbsOff{kNoPlayer, actor, limbs});
+    for (const auto& [actor, spell] : mutated_) sendTo(peer, Mutation{actor, spell});
     // Locks first: a gate is unlocked before it swings open.
+    for (const auto& [form, value] : worldValues_) sendTo(peer, StoryEvent{kNoPlayer, StoryKind::WorldValue, form, 0, value});
     for (const auto& [ref, locked] : lockStates_) sendTo(peer, LockState{kNoPlayer, ref, locked});
     for (const auto& [ref, open] : openStates_) sendTo(peer, OpenState{kNoPlayer, ref, open});
+    // Mines that are gone, fixtures switched on or off, turrets switched off or turned.
+    for (const auto& [key, sw] : switches_) sendTo(peer, sw);
     // Barrels, cars... that burnt or blew up before this player came.
     for (const auto& [ref, stage] : destruction_) sendTo(peer, Destruction{kNoPlayer, ref, stage});
     // Items of the world players took before this player came.
     for (const auto& [ref, owner] : worldGone_) sendTo(peer, ObjectGone{owner, ref});
     // What was built, moved and scrapped in the settlements.
     sendWorkshops(peer);
+    // ... and how they stand: ratings, wires, switches, who works where.
+    for (auto [key, f] : facts_) {
+        f.player = kNoPlayer;
+        sendTo(peer, f);
+    }
+    // The places the party has on its map.
+    sendMarkersTo(peer);
 }
 
 void HostSession::sendCatchUp(Peer& peer) {
@@ -489,9 +571,15 @@ void HostSession::sendCatchUp(Peer& peer) {
     if (world_) sendTo(peer, *world_);
     // Doors and lids as they were left, broken things as far as they are broken, items
     // taken from the world. Each is how it stands now: hearing it twice does no harm.
+    // Limbs that came off and legendary enemies that mutated while it was loading.
+    for (const auto& [actor, limbs] : limbsOff_) sendTo(peer, LimbsOff{kNoPlayer, actor, limbs});
+    for (const auto& [actor, spell] : mutated_) sendTo(peer, Mutation{actor, spell});
     // Locks first: a gate is unlocked before it swings open.
+    for (const auto& [form, value] : worldValues_) sendTo(peer, StoryEvent{kNoPlayer, StoryKind::WorldValue, form, 0, value});
     for (const auto& [ref, locked] : lockStates_) sendTo(peer, LockState{kNoPlayer, ref, locked});
     for (const auto& [ref, open] : openStates_) sendTo(peer, OpenState{kNoPlayer, ref, open});
+    // Mines that are gone, fixtures switched on or off, turrets switched off or turned.
+    for (const auto& [key, sw] : switches_) sendTo(peer, sw);
     for (const auto& [ref, stage] : destruction_) sendTo(peer, Destruction{kNoPlayer, ref, stage});
     std::size_t gone = 0;
     for (const auto& [ref, owner] : worldGone_)
@@ -500,6 +588,12 @@ void HostSession::sendCatchUp(Peer& peer) {
             ++gone;
         }
     sendWorkshops(peer);
+    for (auto [key, f] : facts_) {
+        f.player = kNoPlayer;
+        sendTo(peer, f);
+    }
+    // The map: a save loaded behind that loading screen may know fewer places.
+    sendMarkersTo(peer);
     log(LogLevel::Debug, std::format("host: told player {} again: {} locks, {} doors/lids, {} broken things, {} items taken from the world, "
                                      "{} built or moved and {} scrapped settlement objects",
                                      static_cast<int>(peer.id), lockStates_.size(), openStates_.size(), destruction_.size(), gone,
@@ -565,7 +659,9 @@ bool HostSession::noteWorkshop(const WorkshopChange& c) {
                 if (scrapped_.size() >= 20000) return true;
                 return scrapped_.insert(c.ref).second;  // scrapped twice is scrapped once
             }
-            return built_.erase(key) > 0;
+            if (built_.erase(key) == 0) return false;
+            dropFactsOf(c.maker, c.ref);
+            return true;
         default: return false;
     }
 }
@@ -621,6 +717,7 @@ void HostSession::onLeave(ConnId conn) {
     broadcast(PlayerLeft{id});
     if (cb_.onPlayerLeft) cb_.onPlayerLeft(id);
     area_.erase(id);
+    fx_.erase(id);
     // The one who left may have been the last one standing.
     down_.erase(id);
     checkWipe();
@@ -807,6 +904,95 @@ void HostSession::sendWorld(const WorldState& world) {
     broadcast(world);
 }
 
+std::vector<MarkerState> HostSession::noteMarkers(const std::vector<MarkerState>& markers) {
+    std::vector<MarkerState> news;
+    for (const auto& m : markers) {
+        const std::uint8_t flags = m.flags & (kMarkerVisible | kMarkerCanTravel);
+        if (!m.ref || !flags) continue;
+        if (markers_.size() >= 5000 && !markers_.count(m.ref)) continue;
+        auto& known = markers_[m.ref];
+        if ((known | flags) == known) continue;  // the party has it already
+        known |= flags;
+        news.push_back({m.ref, known});
+        if (news.size() >= kMaxMarkersPerMessage) break;
+    }
+    return news;
+}
+
+void HostSession::sendMapMarkers(const std::vector<MarkerState>& markers) {
+    for (std::size_t at = 0; at < markers.size(); at += kMaxMarkersPerMessage) {
+        const auto end = std::min(markers.size(), at + kMaxMarkersPerMessage);
+        MapMarkers news{kHostPlayer, noteMarkers({markers.begin() + at, markers.begin() + end})};
+        if (!news.markers.empty()) broadcast(news);
+    }
+}
+
+void HostSession::sendMarkersTo(Peer& peer) {
+    MapMarkers all{kNoPlayer, {}};
+    for (const auto& [ref, flags] : markers_) {
+        all.markers.push_back({ref, flags});
+        if (all.markers.size() == kMaxMarkersPerMessage) {
+            sendTo(peer, all);
+            all.markers.clear();
+        }
+    }
+    if (!all.markers.empty()) sendTo(peer, all);
+}
+
+void HostSession::askTimeSkip(float hours) {
+    if (hours > 0.f && validTimeSkip(TimeSkip{kHostPlayer, TimeSkipPhase::Asked, hours, 0, 0})) noteTimeSkip(kHostPlayer, hours);
+}
+
+void HostSession::tellTimeSkip(const TimeSkip& t) {
+    broadcast(t);
+    if (cb_.onTimeSkip) cb_.onTimeSkip(t);
+}
+
+void HostSession::noteTimeSkip(PlayerId by, float hours) {
+    if (!cfg_.timeSkipNeedsAll) {
+        log(LogLevel::Info, std::format("host: player {} slept or waited {:.1f} hours; the time passes for everyone", static_cast<int>(by), hours));
+        skipAsk_.reset();
+        tellTimeSkip(TimeSkip{by, TimeSkipPhase::Passed, hours, 0, 0});
+        return;
+    }
+    if (!skipAsk_) {
+        skipAsk_ = SkipAsk{by, hours, {}, nowMs()};
+        log(LogLevel::Info, std::format("host: player {} slept or waited {:.1f} hours; the time passes once everyone has", static_cast<int>(by), hours));
+    }
+    const bool added = skipAsk_->yes.insert(by).second;
+    checkTimeSkip();
+    // Still open: everyone hears how far it is (the first ask, and each new yes).
+    if (skipAsk_ && added) {
+        std::size_t players = 1;
+        for (const auto& [conn, peer] : peers_)
+            if (peer.id != kNoPlayer) ++players;
+        tellTimeSkip(TimeSkip{skipAsk_->first, TimeSkipPhase::Asked, skipAsk_->hours, static_cast<std::uint8_t>(skipAsk_->yes.size()),
+                              static_cast<std::uint8_t>(players)});
+    }
+}
+
+// Passes the time once every player now in the session has said yes (someone who had not
+// may have left), drops the ask when its time limit is over.
+void HostSession::checkTimeSkip() {
+    if (!skipAsk_) return;
+    bool all = skipAsk_->yes.count(kHostPlayer) != 0;
+    for (const auto& [conn, peer] : peers_)
+        if (peer.id != kNoPlayer && !skipAsk_->yes.count(peer.id)) all = false;
+    if (all) {
+        const TimeSkip passed{skipAsk_->first, TimeSkipPhase::Passed, skipAsk_->hours, 0, 0};
+        log(LogLevel::Info, std::format("host: every player has slept or waited; {:.1f} hours pass (player {} asked first)",
+                                        passed.hours, static_cast<int>(passed.player)));
+        skipAsk_.reset();
+        tellTimeSkip(passed);
+    } else if (nowMs() - skipAsk_->atMs > cfg_.timeSkipWindowMs) {
+        const TimeSkip lapsed{skipAsk_->first, TimeSkipPhase::Lapsed, skipAsk_->hours, 0, 0};
+        log(LogLevel::Info, std::format("host: not every player slept or waited in time; no time passes (player {} had asked)",
+                                        static_cast<int>(lapsed.player)));
+        skipAsk_.reset();
+        tellTimeSkip(lapsed);
+    }
+}
+
 void HostSession::sendObjectGone(std::uint32_t ref, PlayerId owner) {
     const ObjectGone g{owner == kNoPlayer ? kHostPlayer : owner, ref};
     if (owner == kNoPlayer) noteGone(g);  // the host's own: of the world, or its own drop
@@ -903,6 +1089,112 @@ void HostSession::noteOpenState(const OpenState& o) {
 
 void HostSession::noteLockState(const LockState& l) {
     if (lockStates_.size() < 20000 || lockStates_.count(l.ref)) lockStates_[l.ref] = l.locked;
+}
+
+void HostSession::noteFactionState(const FactionState& f) {
+    const auto key = std::make_pair(f.faction, f.other);
+    if (factionStates_.size() < 20000 || factionStates_.count(key)) factionStates_[key] = f;
+}
+
+void HostSession::sendFactionState(FactionState f) {
+    if (!f.faction || f.reaction > 3) return;
+    f.player = kHostPlayer;
+    noteFactionState(f);
+    broadcast(f);
+}
+bool HostSession::noteStory(const StoryEvent& e) {
+    if (e.kind != StoryKind::WorldValue) return true;
+    const auto it = worldValues_.find(e.a);
+    if (it != worldValues_.end()) {
+        if (it->second == e.value) return false;  // two games saw the same talk set it: no news
+        it->second = e.value;
+        return true;
+    }
+    if (worldValues_.size() >= 4000) return false;
+    worldValues_.emplace(e.a, e.value);
+    return true;
+}
+
+void HostSession::sendStory(StoryKind kind, std::uint32_t a, std::uint32_t b, float value) {
+    const StoryEvent e{kHostPlayer, kind, a, b, value};
+    if (!validStoryEvent(e) || !noteStory(e)) return;
+    broadcast(e);
+}
+void HostSession::noteWorldSwitch(const WorldSwitch& s) {
+    const auto slot = switchSlot(s.kind);
+    if (!slot) return;  // a use is an event, not how something stands
+    const auto key = std::make_pair(s.ref, slot);
+    if (switches_.size() >= 40000 && !switches_.count(key)) return;
+    auto kept = s;
+    kept.player = kNoPlayer;
+    switches_[key] = kept;
+}
+
+void HostSession::sendWorldSwitch(WorldSwitch change) {
+    if (!validWorldSwitch(change)) return;
+    change.player = kHostPlayer;
+    noteWorldSwitch(change);
+    broadcast(change);
+}
+void HostSession::noteFact(const SettlementFact& f) {
+    const std::tuple<std::uint8_t, PlayerId, std::uint32_t, std::uint32_t> key{
+        static_cast<std::uint8_t>(f.kind), f.subject.maker, f.subject.ref, f.kind == FactKind::Value ? f.a : 0u};
+    // Nobody's bed needs no telling to whoever joins later.
+    if (f.kind == FactKind::Assign && !f.x.ref) {
+        facts_.erase(key);
+        return;
+    }
+    if (facts_.size() < 40000 || facts_.count(key)) facts_[key] = f;
+}
+
+// Something built is gone: so is its wire, its switch state, its owner; and a wire that hung on it.
+void HostSession::dropFactsOf(PlayerId maker, std::uint32_t ref) {
+    const FactRef gone{maker, ref};
+    for (auto it = facts_.begin(); it != facts_.end();) {
+        const auto& f = it->second;
+        if (f.subject == gone || (f.kind == FactKind::Wire && (f.x == gone || f.y == gone))) it = facts_.erase(it);
+        else ++it;
+    }
+}
+
+void HostSession::sendFact(SettlementFact fact) {
+    if (!fact.subject.ref) return;
+    fact.player = kHostPlayer;
+    noteFact(fact);
+    broadcast(fact);
+}
+std::uint32_t HostSession::noteLimbsOff(const LimbsOff& l) {
+    const std::uint32_t limbs = l.limbs & kLimbBits;
+    if (!l.actor || !limbs) return 0;
+    const auto it = limbsOff_.find(l.actor);
+    if (it == limbsOff_.end()) {
+        if (limbsOff_.size() >= 20000) limbsOff_.clear();  // a very long session: start the list over
+        limbsOff_[l.actor] = limbs;
+        return limbs;
+    }
+    const std::uint32_t news = limbs & ~it->second;
+    it->second |= limbs;
+    return news;
+}
+
+void HostSession::sendPlayerFx(bool light, float slow, std::vector<std::uint32_t> chems) {
+    if (chems.size() > kMaxFxChems) chems.resize(kMaxFxChems);
+    PlayerFx fx{kHostPlayer, light, std::isfinite(slow) ? std::clamp(slow, kMinSlow, 1.0f) : 1.0f, std::move(chems)};
+    fx_[kHostPlayer] = fx;
+    broadcast(fx);
+}
+
+void HostSession::sendLimbsOff(std::uint32_t actor, std::uint32_t limbs) {
+    LimbsOff l{kHostPlayer, actor, limbs & kLimbBits};
+    l.limbs = noteLimbsOff(l);
+    if (l.limbs) broadcast(l);
+}
+
+void HostSession::sendMutation(std::uint32_t actor, std::uint32_t spell) {
+    if (!actor || mutated_.count(actor)) return;
+    if (mutated_.size() >= 5000) mutated_.clear();
+    mutated_[actor] = spell;
+    broadcast(Mutation{actor, spell});
 }
 
 void HostSession::sendLockState(std::uint32_t ref, bool locked) {

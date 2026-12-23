@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <format>
 
 #include "wp/session.h"
@@ -180,6 +181,28 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (door->player != id_ && cb_.onOpenState) cb_.onOpenState(*door);
     } else if (auto* lock = std::get_if<LockState>(&*msg)) {
         if (lock->player != id_ && lock->ref && cb_.onLockState) cb_.onLockState(*lock);
+    } else if (auto* fac = std::get_if<FactionState>(&*msg)) {
+        if (fac->player != id_ && fac->faction && fac->reaction <= 3 && cb_.onFactionState) cb_.onFactionState(*fac);
+    } else if (auto* story = std::get_if<StoryEvent>(&*msg)) {
+        if (story->player != id_ && cb_.onStory) cb_.onStory(*story);
+    } else if (auto* sw = std::get_if<WorldSwitch>(&*msg)) {
+        if (sw->player != id_ && validWorldSwitch(*sw) && cb_.onWorldSwitch) cb_.onWorldSwitch(*sw);
+    } else if (auto* fact = std::get_if<SettlementFact>(&*msg)) {
+        if (fact->player != id_ && fact->subject.ref && cb_.onFact) cb_.onFact(*fact);
+    } else if (auto* fx = std::get_if<PlayerFx>(&*msg)) {
+        if (fx->player != id_ && fx->player != kNoPlayer && cb_.onPlayerFx) {
+            fx->slow = std::isfinite(fx->slow) ? std::clamp(fx->slow, kMinSlow, 1.0f) : 1.0f;
+            cb_.onPlayerFx(*fx);
+        }
+    } else if (auto* limbs = std::get_if<LimbsOff>(&*msg)) {
+        limbs->limbs &= kLimbBits;
+        if (limbs->player != id_ && limbs->actor && limbs->limbs && cb_.onLimbsOff) cb_.onLimbsOff(*limbs);
+    } else if (auto* mut = std::get_if<Mutation>(&*msg)) {
+        if (mut->actor && cb_.onMutation) cb_.onMutation(*mut);
+    } else if (auto* skip = std::get_if<TimeSkip>(&*msg)) {
+        if (cb_.onTimeSkip) cb_.onTimeSkip(*skip);
+    } else if (auto* places = std::get_if<MapMarkers>(&*msg)) {
+        if (places->player != id_ && !places->markers.empty() && cb_.onMapMarkers) cb_.onMapMarkers(*places);
     } else if (auto* thrown = std::get_if<Thrown>(&*msg)) {
         if (thrown->player != id_ && cb_.onThrown) cb_.onThrown(*thrown);
     } else if (auto* built = std::get_if<WorkshopChange>(&*msg)) {
@@ -361,8 +384,51 @@ void ClientSession::sendWorkshop(WorkshopChange change) {
     change.player = id_;
     send(change);
 }
+void ClientSession::sendFactionState(FactionState f) {
+    if (state_ != State::InSession || !f.faction || f.reaction > 3) return;
+    f.player = id_;
+    send(f);
+}
+void ClientSession::sendWorldSwitch(WorldSwitch change) {
+    if (state_ != State::InSession || !validWorldSwitch(change)) return;
+    change.player = id_;
+    send(change);
+}
+void ClientSession::sendFact(SettlementFact fact) {
+    if (state_ != State::InSession || !fact.subject.ref) return;
+    if (fact.kind != FactKind::Wire && fact.kind != FactKind::Open && fact.kind != FactKind::Assign) return;
+    fact.player = id_;
+    send(fact);
+}
+void ClientSession::sendTimeSkip(float hours) {
+    const TimeSkip t{id_, TimeSkipPhase::Asked, hours, 0, 0};
+    if (state_ == State::InSession && validTimeSkip(t) && hours > 0.f) send(t);
+}
+
+void ClientSession::sendMapMarkers(std::vector<MarkerState> markers) {
+    if (state_ != State::InSession || markers.empty()) return;
+    if (markers.size() > kMaxMarkersPerMessage) markers.resize(kMaxMarkersPerMessage);
+    send(MapMarkers{id_, std::move(markers)});
+}
+
 void ClientSession::sendLockState(std::uint32_t ref, bool locked) {
     if (state_ == State::InSession && ref) send(LockState{id_, ref, locked});
+}
+
+void ClientSession::sendStory(StoryKind kind, std::uint32_t a, std::uint32_t b, float value) {
+    const StoryEvent e{id_, kind, a, b, value};
+    // Which scenes play is the host's word alone.
+    if (state_ == State::InSession && kind != StoryKind::Scene && validStoryEvent(e)) send(e);
+}
+void ClientSession::sendPlayerFx(bool light, float slow, std::vector<std::uint32_t> chems) {
+    if (state_ != State::InSession) return;
+    if (chems.size() > kMaxFxChems) chems.resize(kMaxFxChems);
+    send(PlayerFx{id_, light, std::isfinite(slow) ? std::clamp(slow, kMinSlow, 1.0f) : 1.0f, std::move(chems)});
+}
+
+void ClientSession::sendLimbsOff(std::uint32_t actor, std::uint32_t limbs) {
+    limbs &= kLimbBits;
+    if (state_ == State::InSession && actor && limbs) send(LimbsOff{id_, actor, limbs});
 }
 
 void ClientSession::sendOpenState(std::uint32_t ref, bool open) {

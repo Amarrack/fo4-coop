@@ -45,6 +45,26 @@ bool companionKey(Settings& s, const std::string& key, const std::string& val) {
     return true;
 }
 
+// Settlements, companions' affinity and the quests only the host's game rolls
+// (settlements.cpp, encounters.cpp). True when `key` was one of them.
+bool settlementKey(Settings& s, const std::string& key, const std::string& val) {
+    if (key == "host_quests") s.hostQuests = toBool(val);
+    else if (key == "host_quest_names") s.hostQuestNames = splitList(val);
+    else if (key == "sync_settlements") s.syncSettlements = toBool(val);
+    else if (key == "settlement_ratings") s.settlementRatings = toBool(val);
+    else if (key == "settlement_ownership") s.settlementOwnership = toBool(val);
+    else if (key == "settlement_jobs") s.settlementJobs = toBool(val);
+    else if (key == "settlement_wires") s.settlementWires = toBool(val);
+    else if (key == "settlement_switches") s.settlementSwitches = toBool(val);
+    else if (key == "settlement_turrets") s.settlementTurrets = toBool(val);
+    else if (key == "workshop_host_counts") s.workshopHostCounts = toBool(val);
+    else if (key == "companion_affinity") s.companionAffinity = toBool(val);
+    else if (key == "settlement_values") s.settlementValues = splitList(val);
+    else if (key == "companion_values") s.companionValues = splitList(val);
+    else return false;
+    return true;
+}
+
 }  // namespace
 
 namespace {
@@ -119,6 +139,7 @@ void readInto(Settings& s, const std::string& path) {
         }
         // Kept out of the chain below: MSVC refuses an else-if chain nested deeper than this.
         if (companionKey(s, key, val)) continue;
+        if (settlementKey(s, key, val)) continue;
         if (key == "mode") s.mode = val;
         else if (key == "address") s.address = val;
         else if (key == "port") s.port = static_cast<std::uint16_t>(std::stoi(val));
@@ -219,6 +240,33 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "collectible_fallback") s.collectibleFallback = toBool(val);
         else if (key == "sync_doors") s.syncDoors = toBool(val);
         else if (key == "sync_locks") s.syncLocks = toBool(val);
+        // A new chain (a key matches one link only): MSVC refuses an else-if chain nested deeper than about 128.
+        if (key == "sync_vendors") s.syncVendors = toBool(val);
+        else if (key == "sync_crimes") s.syncCrimes = toBool(val);
+        else if (key == "sync_talks") s.syncTalks = toBool(val);
+        else if (key == "talk_lock") s.talkLock = toBool(val);
+        else if (key == "talk_hold") s.talkHold = toBool(val);
+        else if (key == "talk_notice") s.talkNotice = toBool(val);
+        else if (key == "talk_world_values") s.talkWorldValues = toBool(val);
+        else if (key == "talk_value_skip") s.talkValueSkip = splitList(val);
+        else if (key == "sync_scenes") s.syncScenes = toBool(val);
+        else if (key == "scene_stop_after") s.sceneStopAfter = std::clamp(std::stoi(val), 0, 600);
+        else if (key == "scene_skip") s.sceneSkip = splitList(val);
+        else if (key == "sync_crafting") s.syncCrafting = toBool(val);
+        else if (key == "craft_notice") s.craftNotice = toBool(val);
+        else if (key == "sync_uses") s.syncUses = toBool(val);
+        else if (key == "sync_mines") s.syncMines = toBool(val);
+        else if (key == "sync_fixtures") s.syncFixtures = toBool(val);
+        else if (key == "sync_actor_switches") s.syncActorSwitches = toBool(val);
+        else if (key == "sync_light") s.syncLight = toBool(val);
+        else if (key == "light_form") s.lightForm = static_cast<std::uint32_t>(std::stoul(val, nullptr, 16));
+        else if (key == "sync_chems") s.syncChems = toBool(val);
+        else if (key == "chem_slow_time") s.chemSlowTime = toBool(val);
+        else if (key == "sync_slow_time") s.syncSlowTime = toBool(val);
+        else if (key == "sync_gore") s.syncGore = toBool(val);
+        else if (key == "sync_legendary") s.syncLegendary = toBool(val);
+        else if (key == "legendary_swap") s.legendarySwap = toBool(val);
+        else if (key == "legendary_hold") s.legendaryHold = toBool(val);
         else if (key == "trigger_sync") s.triggerSync = toBool(val);
         else if (key == "encounter_sync") s.encounterSync = toBool(val);
         else if (key == "encounter_scripts") s.encounterScripts = splitList(val);
@@ -253,7 +301,8 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "aggro_spread") s.aggroSpread = std::stof(val);
         else if (key == "aggro_range") s.aggroRange = std::stof(val);
         else if (key == "aggro_lost_sight") s.aggroLostSight = std::stof(val);
-        else if (key == "aggro_taunt_hit") s.aggroTauntHit = std::stof(val);
+        // A new chain (a key matches one link only): MSVC refuses an else-if chain nested deeper than about 128.
+        if (key == "aggro_taunt_hit") s.aggroTauntHit = std::stof(val);
         else if (key == "aggro_taunt_time") s.aggroTauntTime = std::stof(val);
         else if (key == "aggro_stealth") s.aggroStealth = std::stof(val);
         else if (key == "aggro_helpers") s.aggroHelpers = std::stof(val);
@@ -271,6 +320,8 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "give_up_seconds") s.giveUpSeconds = std::stof(val);
         else if (key == "sync_weather") s.syncWeather = toBool(val);
         else if (key == "sync_time") s.syncTime = toBool(val);
+        else if (key == "party_sleep") s.partySleep = std::stoi(val);
+        else if (key == "sync_map_markers") s.syncMapMarkers = toBool(val);
         else if (key == "player_damage") s.playerDamage = toBool(val);
         else if (key == "sync_weapons") s.syncWeapons = toBool(val);
         else if (key == "gear_limit") s.gearLimit = std::stoi(val);

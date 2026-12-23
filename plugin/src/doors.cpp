@@ -271,4 +271,13 @@ void clear() {
     g_out.clear();
 }
 
+int openStateOf(RE::TESObjectREFR* ref) { return ref && g_canRead ? stateOf(ref) : -1; }
+
+bool setOpenState(RE::TESObjectREFR* ref, bool open) {
+    if (!ref || !g_canRead || stateOf(ref) < 0) return false;
+    if (g_canSet) RE::BGSOpenCloseForm::SetOpenState(ref, open, false);
+    else intro_skip::runConsole(std::format("{}.setopenstate {}", consoleId(ref->GetFormID()), open ? 1 : 0));
+    return true;
+}
+
 }  // namespace wp::plugin::doors

@@ -15,10 +15,12 @@
 #include <vector>
 
 #include "containers.h"
+#include "crafting.h"
 #include "crash_log.h"
 #include "objects.h"
 #include "puppets.h"
 #include "rtti_peek.h"
+#include "settlements.h"
 
 namespace wp::plugin::workshop {
 namespace {
@@ -401,8 +403,11 @@ Tried placeCopy(std::uint64_t key, const WorkshopChange& c, const std::string& w
         LOG_W(Sync, "workshop: {} built {:08X}, whose record {:08X} is no object in our game; not shown here", who, c.ref, c.base);
         return Tried::GiveUp;
     }
-    if (baseForm->Is(RE::ENUM_FORM_ID::kNPC_) || baseForm->Is(RE::ENUM_FORM_ID::kLVLN) || baseForm->Is(RE::ENUM_FORM_ID::kBNDS))
-        return Tried::GiveUp;  // turrets and wires: not this module's
+    if (baseForm->Is(RE::ENUM_FORM_ID::kNPC_) || baseForm->Is(RE::ENUM_FORM_ID::kLVLN) || baseForm->Is(RE::ENUM_FORM_ID::kBNDS)) {
+        // Turrets and wires: settlements.h's. A turret a guest built stands in the host's game too.
+        if (g_weHost && baseForm->Is(RE::ENUM_FORM_ID::kNPC_)) settlements::hostPlaceActor(c);
+        return Tried::GiveUp;
+    }
     // The same coordinates mean the same place only where the same workbench stands.
     RE::TESObjectREFR* bench = c.workshop ? refOf(c.workshop) : nullptr;
     if (c.workshop && !loaded(bench)) return Tried::Wait;
@@ -451,6 +456,7 @@ Tried placeCopy(std::uint64_t key, const WorkshopChange& c, const std::string& w
     auto& k = remember(placed, c.maker, c.ref, e, true);
     k.quietUntil = clock::now() + seconds(3);
     ++g_copies;
+    if (g_weHost && bench) settlements::hostBuilt(placed, bench->GetFormID());
     if (logNow())
         LOG_I(Sync, "workshop: {} built {:08X} ({}); our copy is {:08X} at ({:.0f}, {:.0f}, {:.0f}){}", who, c.ref, nameOf(c.base),
               placed, e.pos.x, e.pos.y, e.pos.z,
@@ -676,7 +682,9 @@ void refresh(clock::time_point now) {
 // Guest: what our own building and scrapping did to the workbench's contents goes to the
 // host as a change of that container; the host's contents are what counts.
 void materials(clock::time_point now) {
-    if (g_weHost || !g_materials || !g_menuOpen || !g_lastBench) {
+    // Crafting counts too: a chem bench, a stove or a weapon bench in a settlement takes
+    // what it needs out of the same workbench (crafting.h).
+    if (g_weHost || !g_materials || !(g_menuOpen || crafting::menuOpen()) || !g_lastBench) {
         g_matBench = 0;
         return;
     }
@@ -714,7 +722,8 @@ void materials(clock::time_point now) {
     for (const auto& [item, n] : g_matHeld)
         if (!held.count(item)) tell(item, -n);
     if (told && logNow())
-        LOG_I(Sync, "workshop: our building changed what workbench {:08X} holds ({}{}); the host is told", g_matBench, what,
+        LOG_I(Sync, "workshop: our {} changed what workbench {:08X} holds ({}{}); the host is told",
+              g_menuOpen ? "building" : "crafting", g_matBench, what,
               told > 6 ? ", ..." : "");
     g_matHeld = std::move(held);
 }
@@ -814,6 +823,7 @@ void apply(const WorkshopChange& c) {
                 const auto ours = it->second;
                 forget(ours);
                 if (auto* ref = refOf(ours)) {
+                    if (g_weHost) settlements::hostRemoved(ours, workshopOf(ref));
                     scriptEnable(ref, false);
                     scriptDelete(ref);
                     if (logNow())
@@ -909,6 +919,79 @@ void onFrame() {
 }
 
 bool tied(RE::TESObjectREFR* ref) { return g_on && g_ready && workshopOf(ref) != 0; }
+
+bool partyName(std::uint32_t ours, PlayerId& maker, std::uint32_t& theirs) {
+    if (!ours) return false;
+    if (ours < kMade) {
+        maker = kNoPlayer;
+        theirs = ours;
+        return true;
+    }
+    const auto it = g_known.find(ours);
+    if (it == g_known.end()) return false;
+    maker = it->second.maker;
+    theirs = it->second.theirs;
+    return true;
+}
+
+std::uint32_t oursOf(PlayerId maker, std::uint32_t theirs) {
+    if (maker == kNoPlayer) return theirs < kMade ? theirs : 0;
+    const auto it = g_localOf.find(keyOf(maker, theirs));
+    return it == g_localOf.end() ? 0 : it->second;
+}
+
+void adopt(PlayerId maker, std::uint32_t theirs, std::uint32_t ours, std::uint32_t base, std::uint32_t workshop) {
+    if (!g_on || !g_ready || maker == kNoPlayer || !theirs || !ours) return;
+    auto* ref = refOf(ours);
+    if (!ref) return;
+    auto e = eventOf(BuildChange::Placed, ref, workshop);
+    if (base) e.base = base;
+    auto& k = remember(ours, maker, theirs, e, true);
+    k.quietUntil = clock::now() + seconds(3);
+    g_pending.erase(keyOf(maker, theirs));
+}
+
+bool announce(RE::TESObjectREFR* ref, std::uint32_t bench) {
+    if (!g_on || !g_ready || !ref || g_we.load() == kNoPlayer) return false;
+    const auto id = ref->GetFormID();
+    if (id < kMade || g_known.count(id)) return false;
+    ownChange(eventOf(BuildChange::Placed, ref, bench), "a wire");
+    return g_known.count(id) != 0;
+}
+
+bool announceGone(std::uint32_t ours) {
+    const auto it = g_known.find(ours);
+    if (!g_on || !g_ready || ours < kMade || it == g_known.end()) return false;
+    Event e;
+    e.what = BuildChange::Removed;
+    e.id = ours;
+    e.base = it->second.base;
+    e.workshop = it->second.workshop;
+    ownChange(e, "a wire that is gone");
+    return true;
+}
+
+std::vector<std::pair<std::uint32_t, std::uint32_t>> sharedBuilt() {
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> out;
+    out.reserve(g_known.size());
+    for (const auto& [ours, k] : g_known) out.emplace_back(ours, k.base);
+    return out;
+}
+
+std::uint32_t benchOf(RE::TESObjectREFR* ref) { return g_on && g_ready ? workshopOf(ref) : 0; }
+
+bool tie(RE::TESObjectREFR* ref, std::uint32_t bench) {
+    auto* b = bench ? refOf(bench) : nullptr;
+    if (!ref || !b || !g_canSetLink || !g_keyword) return false;
+    ref->SetLinkedRef(b, g_keyword);
+    return true;
+}
+
+std::uint32_t benchAt(RE::Actor* actor) {
+    if (!g_canFindBench || !actor || !actor->parentCell) return 0;
+    auto* bench = RE::Workshop::FindNearestValidWorkshop(*actor);
+    return bench ? bench->GetFormID() : 0;
+}
 
 void clear() {
     g_active = false;

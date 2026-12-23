@@ -31,6 +31,18 @@ void clearStuck(const char* why);           // game thread
 void requestClear(const char* why);         // any thread (the F6 button)
 std::string stateLine();                    // game thread: what the screen is doing right now
 std::uint32_t currentWeather();             // game thread: the weather record now showing, 0 = unknown
+// The sky's weather, a forced one and the weather region it is in, as form ids (0 = none).
+struct SkyFacts {
+    bool          known = false;
+    std::uint32_t weather = 0, forced = 0, region = 0;
+};
+SkyFacts skyFacts();                        // game thread
+// Game thread: the weather record casts a spell on who stands under it (a radiation
+// storm's rads with each lightning strike).
+bool weatherHarmful(std::uint32_t weather);
+// Game thread: 1 = the weather is in the list of the climate our sky is using now, 0 = it
+// is not, -1 = unknown (no sky, no climate, an empty list).
+int weatherInClimate(std::uint32_t weather);
 bool blurStuck();                           // game thread: an effect blurs everything from close up
 // The two halves of the clean-up, for the intro skip (see intro_skip.cpp).
 void stopEffects(const char* why);          // game thread: screen effect records, aiming blur, forced weather

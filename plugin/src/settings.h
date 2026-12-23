@@ -181,6 +181,19 @@ struct Settings {
     std::vector<std::string> encounterScripts = {"RETriggerScript"};  // encounter_scripts: scripts that mark a random-encounter box
     bool                     encounterMirror = true; // encounter_mirror: a guest's game runs the host's random encounter too (lines, trade, props)
     int                      encounterSkipCode = 0;  // encounter_skip_code: the story manager's "passed over, go on" answer
+    bool                     hostQuests = true;      // host_quests: settlement attacks and radiant quests are rolled by the host's game only
+    std::vector<std::string> hostQuestNames = {"Workshop*Attack*", "MinRecruit*", "MinRadiantOwned*"};  // host_quest_names: their editor IDs (* = anything)
+    bool                     syncSettlements = true;     // sync_settlements: settlements.h as a whole
+    bool                     settlementRatings = true;   // settlement_ratings: the host's workbench values (food, water, power, beds...) are everyone's
+    bool                     settlementOwnership = true; // settlement_ownership: a settlement the host owns can be used by a guest
+    bool                     settlementJobs = true;      // settlement_jobs: who works where and who owns which bed
+    bool                     settlementWires = true;     // settlement_wires: wires are strung the same in every game
+    bool                     settlementSwitches = true;  // settlement_switches: switches, powered doors and gates that were built
+    bool                     settlementTurrets = true;   // settlement_turrets: a guest's turret stands (and fights) in the host's game
+    bool                     workshopHostCounts = true;  // workshop_host_counts: a guest's objects count in the host's settlement
+    bool                     companionAffinity = true;   // companion_affinity: the host's companions' affinity is set in a guest's game too
+    std::vector<std::string> settlementValues = {"Workshop*"};  // settlement_values: actor values read from a workbench (editor IDs, * = anything)
+    std::vector<std::string> companionValues = {"CA_*"};        // companion_values: actor values read from a companion
     bool                     npcFetch = true;        // npc_fetch: a guest's copy standing somewhere else is brought to where the host has it
     bool                     triggerSync = true;     // a guest's walk into a trigger box (ambush, encounter) is run by the host's game only
     bool                     containerTruth = true;  // ... and a guest's containers are made to hold what the host's hold
@@ -193,6 +206,32 @@ struct Settings {
     std::vector<std::string> questSkip = {"MQ101*", "COM*", "Followers"};  // editor IDs never shared; * = starts with
     bool                     syncDoors = true;       // doors, fridges and lids a player opens or closes do the same on every PC
     bool                     syncLocks = true;       // a lock opened in one game (terminal, lockpick, key) is open in every game
+    bool                     syncVendors = true;     // vendor stock, caps and sold items are the same in every game (vendors.h)
+    bool                     syncCrimes = true;      // bounties and factions turned hostile are shared by the party (crimes.h)
+    bool                     syncTalks = true;       // who talks to which NPC is told to the others (talks.h)
+    bool                     talkLock = true;        // ... and an NPC someone talks to can't be talked to by the others
+    bool                     talkHold = true;        // ... and the host keeps it standing while a guest talks to it
+    bool                     talkNotice = true;      // ... with a line on screen saying who talks to whom
+    bool                     talkWorldValues = true; // global variables a talk sets are set in every game
+    std::vector<std::string> talkValueSkip = {"GameHour", "GameDay", "GameMonth", "GameYear", "GameDaysPassed", "TimeScale"};
+    bool                     syncScenes = true;      // the host's scripted scenes start and end in every guest's game (scenes.h)
+    int                      sceneStopAfter = 20;    // seconds a guest's scene may outlast the host's; 0 = never ended here
+    std::vector<std::string> sceneSkip = {"MQ101*"}; // quests (editor IDs) whose scenes are left alone; * = starts with
+    bool                     syncCrafting = true;    // what is made or modified at a station is told to the others (crafting.h)
+    bool                     craftNotice = true;     // ... with a line on screen
+    bool                     syncUses = true;        // a switch, button or trap piece one player uses is used in every game (switches.h)
+    bool                     syncMines = true;       // a mine of the world picked up or set off in one game is gone (or goes off) in every game
+    bool                     syncFixtures = true;    // what a terminal or script switches on or off (laser grid, force field, light) is so in every game
+    bool                     syncActorSwitches = true; // turrets and robots switched off, turned on everyone or self-destructed at a terminal
+    bool                     syncLight = true;       // a player's Pip-Boy light / headlamp shines at its stand-in on every PC
+    std::uint32_t            lightForm = 0x0001ED2D; // ... the light record placed there (the game's own Pip-Boy light)
+    bool                     syncChems = true;       // a stand-in takes the chems, drinks and food its player took
+    bool                     chemSlowTime = false;   // false: in a session Jet and other slow-time chems don't slow time at all
+    bool                     syncSlowTime = true;    // with chemSlowTime: the slowdown holds in every game, not just the taker's
+    bool                     syncGore = true;        // a limb that comes off an actor in one game comes off in every game
+    bool                     syncLegendary = true;   // the host's legendary enemies and their mutations are everyone's
+    bool                     legendarySwap = true;   // ... a guest shows the host's kind where its own copy is legendary/plain the other way
+    bool                     legendaryHold = true;   // ... a guest's copy never mutates on its own, only when the host's does
     bool                     syncThrows = true;           // a thrown grenade or laid mine flies, lies and blows up the same in every game
     bool                     standinGrenadeDefuse = true; // the grenade our game launches for a stand-in loses its explosion and is removed
     bool                     syncDestruction = true; // barrels, cars... that burn or blow up in one game do so in every game
@@ -237,6 +276,8 @@ struct Settings {
     float                    giveUpSeconds = 3.f;       // s the key is held, while down, to give up and respawn alone
     bool                     syncWeather = true;        // guests show the host's weather
     bool                     syncTime = true;           // guests run on the host's clock
+    int                      partySleep = 1;            // 1 = sleep/wait passes time once every player has; 0 = one player is enough
+    bool                     syncMapMarkers = true;     // a place one player finds is on everyone's map
     bool                     syncWeapons = true;  // weapons too (armor and clothes only when off)
     // For narrowing down a gear crash: form ids never to put on a stand-in, and
     // how many items to put on at most (0 = no limit).

@@ -49,6 +49,10 @@ struct SessionConfig {
     int           eventRepeat = 2;
     // Wall clock in milliseconds for round trips; unset = steady clock. Tests pass their own.
     std::function<std::uint32_t()> clockMs;
+    // Host only. Sleeping and waiting (see TimeSkip): true = the time passes once every
+    // player has slept or waited inside `timeSkipWindowMs`; false = one player is enough.
+    bool          timeSkipNeedsAll = true;
+    std::uint32_t timeSkipWindowMs = 120000;
 };
 
 struct SessionCallbacks {
@@ -82,8 +86,32 @@ struct SessionCallbacks {
     std::function<void(const Collected&)>                onCollected;
     // Another player opened or closed a door, a fridge, a box lid... (see OpenState).
     std::function<void(const OpenState&)>                onOpenState;
+    // Sleeping and waiting (see TimeSkip). On the host too, for its own and its guests':
+    // at Passed the host's game moves its clock forward by `hours`.
+    std::function<void(const TimeSkip&)>                 onTimeSkip;
+    // Places another player's game has on its map that the party did not have yet.
+    std::function<void(const MapMarkers&)>               onMapMarkers;
     // A lock was opened or locked again in another player's game (see LockState).
     std::function<void(const LockState&)>                onLockState;
+    // A bounty or a faction's stance changed in another player's game (see FactionState).
+    std::function<void(const FactionState&)>             onFactionState;
+    // Another player talks to an NPC, a talk changed one of the game's global variables,
+    // the host's game plays a scripted scene, something was made at a crafting station
+    // (see StoryEvent).
+    std::function<void(const StoryEvent&)>               onStory;
+    // Something was switched in another player's game: a trap, a mine, a switch, a turret,
+    // a fixture (see WorldSwitch).
+    std::function<void(const WorldSwitch&)>              onWorldSwitch;
+    // Something that is so in a settlement or about a companion (see SettlementFact). On the
+    // host: a guest's wire or switch, or a guest asking for a settler's job.
+    std::function<void(const SettlementFact&)>           onFact;
+    // Another player's light, chems or slowed time changed (or, on joining, how they stand).
+    std::function<void(const PlayerFx&)>                 onPlayerFx;
+    // Limbs came off an actor in another player's game (or had, before we joined): only the
+    // limbs that are news to us are named.
+    std::function<void(const LimbsOff&)>                 onLimbsOff;
+    // Guest: the host's legendary enemy mutated (see Mutation).
+    std::function<void(const Mutation&)>                 onMutation;
     // A quest moved on in another player's game (or, on joining, earlier this session:
     // `late`): our game does the same to its own copy (see QuestProgress).
     std::function<void(const QuestProgress&)>            onQuest;
@@ -251,12 +279,33 @@ public:
     void sendOpenState(std::uint32_t ref, bool open);
     // A lock our own game saw opened (or locked again): see LockState.
     void sendLockState(std::uint32_t ref, bool locked);
+    // A bounty or a faction's stance our own game saw change: see FactionState.
+    void sendFactionState(FactionState f);
+    // News of our own game for every other game: see StoryEvent.
+    void sendStory(StoryKind kind, std::uint32_t a, std::uint32_t b, float value);
+    // Something our own game saw switched: see WorldSwitch.
+    void sendWorldSwitch(WorldSwitch change);
+    // How something stands in our game's settlements or with our companions (SettlementFact):
+    // told to every guest, and kept for whoever joins later.
+    void sendFact(SettlementFact fact);
+    std::size_t factsKept() const { return facts_.size(); }
+    // Our own character's light, chems and slowed time, whenever they change: see PlayerFx.
+    void sendPlayerFx(bool light, float slow, std::vector<std::uint32_t> chems);
+    // Limbs our own game saw come off an actor (the host's id of it): see LimbsOff.
+    void sendLimbsOff(std::uint32_t actor, std::uint32_t limbs);
+    // One of our legendary enemies mutated: see Mutation.
+    void sendMutation(std::uint32_t actor, std::uint32_t spell);
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
     // names a shooter we don't simulate is left out.
     std::size_t sendShots(std::vector<Shot>& shots, const std::vector<ShotImpact>& impacts);
     // The host's sky and clock, for every guest now and every guest who joins later.
     void sendWorld(const WorldState& world);
+    // Our own character slept or waited `hours` (see TimeSkip). The answer comes through
+    // onTimeSkip: Asked while others still have to lie down, Passed when the time passes.
+    void askTimeSkip(float hours);
+    // Places our own game has on its map. Only what the party did not know goes out.
+    void sendMapMarkers(const std::vector<MarkerState>& markers);
     // The area of the world our own character is in (see PlayerArea); told on change.
     void setArea(std::uint32_t area);
     // Dying in co-op. Our own character went down, or is up again by itself.
@@ -370,7 +419,47 @@ private:
     void noteOpenState(const OpenState& o);
     // Which locks were opened or locked again this session, per reference: told to whoever joins later.
     std::unordered_map<std::uint32_t, bool> lockStates_;
+    // What of the map the party knows: marker reference -> kMarkerVisible | kMarkerCanTravel.
+    std::unordered_map<std::uint32_t, std::uint8_t> markers_;
+    std::vector<MarkerState> noteMarkers(const std::vector<MarkerState>& markers);
+    void sendMarkersTo(Peer& peer);
+    // Sleeping and waiting: the ask that is waiting for the other players' yes.
+    struct SkipAsk {
+        PlayerId                     first = kNoPlayer;
+        float                        hours = 0.f;
+        std::unordered_set<PlayerId> yes;
+        std::uint32_t                atMs = 0;
+    };
+    std::optional<SkipAsk> skipAsk_;
+    void noteTimeSkip(PlayerId by, float hours);
+    void checkTimeSkip();
+    void tellTimeSkip(const TimeSkip& t);
     void noteLockState(const LockState& l);
+    // How each faction stands towards the party and towards other factions, as last heard
+    // (key: faction, other): told to whoever joins later.
+    std::map<std::pair<std::uint32_t, std::uint32_t>, FactionState> factionStates_;
+    void noteFactionState(const FactionState& f);
+    // The last value a talk or a scene gave each global variable this session: told to whoever joins later.
+    std::unordered_map<std::uint32_t, float> worldValues_;
+    // False when a StoryEvent is not to be passed on.
+    bool noteStory(const StoryEvent& e);
+    // How the switched things of the world stand (mines gone, fixtures on or off, turrets
+    // off or turned), per reference and kind: told to whoever joins later.
+    std::map<std::pair<std::uint32_t, std::uint8_t>, WorldSwitch> switches_;
+    void noteWorldSwitch(const WorldSwitch& s);
+    // Settlement facts as they stand (SettlementFact), by kind and subject (and by value for
+    // Value): told to whoever joins later and to a guest past a loading screen.
+    std::map<std::tuple<std::uint8_t, PlayerId, std::uint32_t, std::uint32_t>, SettlementFact> facts_;
+    void noteFact(const SettlementFact& f);
+    void dropFactsOf(PlayerId maker, std::uint32_t ref);
+    // Each player's light, chems and slowed time as last told: for whoever joins later.
+    std::map<PlayerId, PlayerFx> fx_;
+    // The limbs each actor has lost (the sum of what every game reported), and the legendary
+    // enemies that mutated: for whoever joins later or comes out of a loading screen.
+    std::unordered_map<std::uint32_t, std::uint32_t> limbsOff_;
+    std::unordered_map<std::uint32_t, std::uint32_t> mutated_;
+    // The limbs of `l` that are news; 0 = none.
+    std::uint32_t noteLimbsOff(const LimbsOff& l);
     // How far each breakable thing is broken (highest stage heard): told to whoever joins later.
     std::unordered_map<std::uint32_t, std::uint8_t> destruction_;
     // False when the stage is no news (we already had it or a higher one).
@@ -459,6 +548,22 @@ public:
     void sendOpenState(std::uint32_t ref, bool open);
     // A lock our own game saw opened (or locked again): see LockState.
     void sendLockState(std::uint32_t ref, bool locked);
+    // A bounty or a faction's stance our own game saw change: see FactionState.
+    void sendFactionState(FactionState f);
+    // News of our own game for every other game: see StoryEvent.
+    void sendStory(StoryKind kind, std::uint32_t a, std::uint32_t b, float value);
+    // Something our own game saw switched: see WorldSwitch.
+    void sendWorldSwitch(WorldSwitch change);
+    // A wire we strung, a switch we flipped, or the job we want a settler to have (SettlementFact).
+    void sendFact(SettlementFact fact);
+    // Our own character's light, chems and slowed time, whenever they change: see PlayerFx.
+    void sendPlayerFx(bool light, float slow, std::vector<std::uint32_t> chems);
+    // Limbs our own game saw come off an actor (the host's id of it): see LimbsOff.
+    void sendLimbsOff(std::uint32_t actor, std::uint32_t limbs);
+    // Our own character slept or waited `hours`: asks the host (see TimeSkip).
+    void sendTimeSkip(float hours);
+    // Places our own game has on its map (at most kMaxMarkersPerMessage a call).
+    void sendMapMarkers(std::vector<MarkerState> markers);
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
     // names a shooter we don't simulate is left out.

@@ -2686,6 +2686,58 @@ bool scriptDestructionStage(RE::TESObjectREFR* ref, std::function<void(bool answ
 }
 bool scriptDamageObject(RE::TESObjectREFR* ref, float damage) { return ref && fire(ref, "DamageObject", damage); }
 
+bool scriptIsDismembered(RE::Actor* actor, const char* part, std::function<void(bool answered, bool off)> done) {
+    if (!actor || !part) return false;
+    CallbackPtr cb{new BoolCallback(std::move(done))};
+    return callOn(actor, "IsDismembered", cb, RE::BSFixedString(part));
+}
+bool scriptDismember(RE::Actor* actor, const char* part, bool explode) {
+    return actor && part && fire(actor, "Dismember", RE::BSFixedString(part), explode, true, false);
+}
+
+bool scriptUseItem(RE::Actor* actor, std::uint32_t alchForm) {
+    auto* form = RE::TESForm::GetFormByID(alchForm);
+    auto* item = form ? form->As<RE::AlchemyItem>() : nullptr;
+    if (!actor || !item) return false;
+    // EquipItem(Form akItem, ...): the parameter is a plain Form.
+    return fire(actor, "EquipItem", static_cast<RE::TESForm*>(item), false, true);
+}
+
+bool scriptApplySpell(RE::Actor* caster, std::uint32_t spellForm, RE::TESObjectREFR* target) {
+    auto* form = RE::TESForm::GetFormByID(spellForm);
+    auto* spell = form ? form->As<RE::SpellItem>() : nullptr;
+    if (!caster || !spell || !target) return false;
+    return fire(caster, "DoCombatSpellApply", spell, target);
+}
+
+namespace {
+RE::BSTSmartPointer<RE::BSScript::Object> effectObject(RE::ActiveEffect* effect, const char* className) {
+    RE::BSTSmartPointer<RE::BSScript::Object> object;
+    auto v = vm();
+    if (!v || !effect) return object;
+    const auto& handles = v->GetObjectHandlePolicy();
+    const auto h = handles.GetHandleForObject(static_cast<std::uint32_t>(RE::ActiveEffect::TYPE_ID), effect);
+    if (h == handles.EmptyHandle()) return object;
+    v->FindBoundObject(h, className, false, object, false);
+    return object;
+}
+}  // namespace
+
+std::optional<bool> effectScriptBool(RE::ActiveEffect* effect, const char* className, const char* property) {
+    const auto object = effectObject(effect, className);
+    const auto* var = object ? object->GetProperty(RE::BSFixedString(property)) : nullptr;
+    if (!var || !var->is<bool>()) return std::nullopt;
+    return RE::BSScript::get<bool>(*var);
+}
+
+bool setEffectScriptBool(RE::ActiveEffect* effect, const char* className, const char* property, bool value) {
+    const auto object = effectObject(effect, className);
+    auto* var = object ? object->GetProperty(RE::BSFixedString(property)) : nullptr;
+    if (!var || !var->is<bool>()) return false;
+    *var = value;
+    return true;
+}
+
 bool scriptHasSight(RE::Actor* viewer, RE::Actor* target, std::function<void(bool answered, bool sees)> done) {
     if (!viewer || !target) return false;
     CallbackPtr cb{new BoolCallback(std::move(done))};
@@ -2792,5 +2844,9 @@ bool scriptSwitchToPowerArmor(RE::Actor* actor, RE::TESObjectREFR* frame) {
 bool scriptActivateBy(RE::TESObjectREFR* ref, RE::TESObjectREFR* by) {
     return ref && by && fire(ref, "Activate", by, true);
 }
+bool scriptUseBy(RE::TESObjectREFR* ref, RE::TESObjectREFR* by) {
+    return ref && by && fire(ref, "Activate", by, false);
+}
+bool scriptSetUnconscious(RE::Actor* actor, bool on) { return actor && fire(actor, "SetUnconscious", on); }
 
 }  // namespace wp::plugin

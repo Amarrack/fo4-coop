@@ -8,7 +8,18 @@
 #include "rewards.h"
 #include "containers.h"
 #include "doors.h"
+#include "crimes.h"
 #include "locks.h"
+#include "vendors.h"
+#include "crafting.h"
+#include "scenes.h"
+#include "talks.h"
+#include "switches.h"
+#include "settlements.h"
+#include "fx.h"
+#include "gore.h"
+#include "legendary.h"
+#include "map_markers.h"
 #include "workshop.h"
 #include "xp.h"
 #include "triggers.h"
@@ -152,6 +163,37 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::locks::configure(settings);
             wp::plugin::locks::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::locks::onFrame(); });
+            wp::plugin::vendors::configure(settings);
+            wp::plugin::vendors::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::vendors::onFrame(); });
+            wp::plugin::crimes::configure(settings);
+            wp::plugin::crimes::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::crimes::onFrame(); });
+            wp::plugin::talks::configure(settings);
+            wp::plugin::talks::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::talks::onFrame(); });
+            wp::plugin::scenes::configure(settings);
+            wp::plugin::scenes::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::scenes::onFrame(); });
+            wp::plugin::crafting::configure(settings);
+            wp::plugin::crafting::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::crafting::onFrame(); });
+            wp::plugin::switches::configure(settings);
+            wp::plugin::switches::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::switches::onFrame(); });
+            wp::plugin::fx::configure(settings);
+            wp::plugin::fx::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::fx::onFrame(); });
+            wp::plugin::gore::configure(settings);
+            wp::plugin::gore::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::gore::onFrame(); });
+            wp::plugin::legendary::configure(settings);
+            wp::plugin::legendary::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::legendary::onFrame(); });
+            wp::plugin::map_markers::configure(settings);
+            wp::plugin::map_markers::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::map_markers::onFrame(); });
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::world_sync::onFrame(); });
             wp::plugin::xp::configure(settings);
             wp::plugin::xp::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::xp::onFrame(); });
@@ -163,6 +205,9 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::workshop::configure(settings);
             wp::plugin::workshop::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::workshop::onFrame(); });
+            // Settlements and companions with the host's as the truth: ratings, jobs, wires, switches, affinity.
+            wp::plugin::settlements::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::settlements::onFrame(); });
             wp::plugin::radio::configure(settings);
             wp::plugin::radio::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::radio::onFrame(); });
@@ -189,6 +234,7 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             }
             wp::plugin::screen_fx::onGameLoaded(msg->type == F4SE::MessagingInterface::kNewGame);
             wp::plugin::npcs::afterLoad();  // undo what a save kept from an earlier session
+            wp::plugin::talks::afterLoad();  // ... and NPCs it kept standing for a talk
             wp::plugin::main_thread::post([] { wp::plugin::furniture::afterLoad(); });  // ... and furniture it kept blocked
             if (msg->type == F4SE::MessagingInterface::kPostLoadGame)
                 wp::plugin::main_thread::post([] {
