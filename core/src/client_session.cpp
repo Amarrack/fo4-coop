@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <format>
 
 #include "wp/session.h"
@@ -188,6 +189,16 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (sw->player != id_ && validWorldSwitch(*sw) && cb_.onWorldSwitch) cb_.onWorldSwitch(*sw);
     } else if (auto* fact = std::get_if<SettlementFact>(&*msg)) {
         if (fact->player != id_ && fact->subject.ref && cb_.onFact) cb_.onFact(*fact);
+    } else if (auto* fx = std::get_if<PlayerFx>(&*msg)) {
+        if (fx->player != id_ && fx->player != kNoPlayer && cb_.onPlayerFx) {
+            fx->slow = std::isfinite(fx->slow) ? std::clamp(fx->slow, kMinSlow, 1.0f) : 1.0f;
+            cb_.onPlayerFx(*fx);
+        }
+    } else if (auto* limbs = std::get_if<LimbsOff>(&*msg)) {
+        limbs->limbs &= kLimbBits;
+        if (limbs->player != id_ && limbs->actor && limbs->limbs && cb_.onLimbsOff) cb_.onLimbsOff(*limbs);
+    } else if (auto* mut = std::get_if<Mutation>(&*msg)) {
+        if (mut->actor && cb_.onMutation) cb_.onMutation(*mut);
     } else if (auto* thrown = std::get_if<Thrown>(&*msg)) {
         if (thrown->player != id_ && cb_.onThrown) cb_.onThrown(*thrown);
     } else if (auto* built = std::get_if<WorkshopChange>(&*msg)) {
@@ -393,6 +404,16 @@ void ClientSession::sendStory(StoryKind kind, std::uint32_t a, std::uint32_t b, 
     const StoryEvent e{id_, kind, a, b, value};
     // Which scenes play is the host's word alone.
     if (state_ == State::InSession && kind != StoryKind::Scene && validStoryEvent(e)) send(e);
+}
+void ClientSession::sendPlayerFx(bool light, float slow, std::vector<std::uint32_t> chems) {
+    if (state_ != State::InSession) return;
+    if (chems.size() > kMaxFxChems) chems.resize(kMaxFxChems);
+    send(PlayerFx{id_, light, std::isfinite(slow) ? std::clamp(slow, kMinSlow, 1.0f) : 1.0f, std::move(chems)});
+}
+
+void ClientSession::sendLimbsOff(std::uint32_t actor, std::uint32_t limbs) {
+    limbs &= kLimbBits;
+    if (state_ == State::InSession && actor && limbs) send(LimbsOff{id_, actor, limbs});
 }
 
 void ClientSession::sendOpenState(std::uint32_t ref, bool open) {

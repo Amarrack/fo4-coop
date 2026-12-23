@@ -84,6 +84,14 @@ std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyLiving(float meters);
 // Game thread. Dead actors (not players or stand-ins) within `meters` of any player, also
 // those the game created while playing: what their bodies hold is looted like a container.
 std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyBodies(float meters);
+// Game thread. Every actor but the players' own characters and their stand-ins, alive or
+// dead, loaded within `meters` of our own character; those the game created while playing
+// too. (For gore.h and legendary.h.)
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyActors(float meters);
+// Game thread. The references the game created while playing (FF ids) that are instances of
+// record `baseForm`, loaded within `meters` of our own character. (For fx.h: the lights we
+// place for stand-ins, to find one a save kept.)
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyMadeOf(std::uint32_t baseForm, float meters);
 // The references of the world that carry a lock (doors, gates, safes, containers,
 // terminals; locked or not) loaded within `meters` of our own character. Game thread.
 // (For locks.h.)

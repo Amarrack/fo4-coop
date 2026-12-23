@@ -2026,6 +2026,27 @@ std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyLiving(float meters) {
         },
         true);
 }
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyActors(float meters) {
+    std::vector<RE::Actor*> standIns;
+    for (const auto& s : Puppets::get().standIns()) standIns.push_back(s.actor);
+    return nearbyRefs(
+        meters, false, 300,
+        [&standIns](RE::TESObjectREFR* ref, RE::TESBoundObject*) {
+            auto* actor = ref->As<RE::Actor>();
+            return actor && actor != RE::PlayerCharacter::GetSingleton() && !anim_drive::standInBaseOf(actor) &&
+                   std::find(standIns.begin(), standIns.end(), actor) == standIns.end();
+        },
+        true);
+}
+
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyMadeOf(std::uint32_t baseForm, float meters) {
+    return nearbyRefs(
+        meters, false, 64,
+        [baseForm](RE::TESObjectREFR* ref, RE::TESBoundObject* base) {
+            return ref->GetFormID() >= 0xFF000000u && base->GetFormID() == baseForm;
+        },
+        true);
+}
 
 std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyLocks(float meters) {
     return nearbyRefs(meters, false, 600, [](RE::TESObjectREFR* ref, RE::TESBoundObject*) {

@@ -400,6 +400,26 @@ struct Encoder {
         w.writeU32(m.ref);
         w.writeU8(m.open ? 1 : 0);
     }
+    void operator()(const PlayerFx& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::PlayerFx));
+        w.writeU8(m.player);
+        w.writeU8(m.light ? 1 : 0);
+        w.writeFloat(m.slow);
+        const auto n = std::min(m.chems.size(), kMaxFxChems);
+        w.writeU8(static_cast<std::uint8_t>(n));
+        for (std::size_t i = 0; i < n; ++i) w.writeU32(m.chems[i]);
+    }
+    void operator()(const LimbsOff& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::LimbsOff));
+        w.writeU8(m.player);
+        w.writeU32(m.actor);
+        w.writeU32(m.limbs);
+    }
+    void operator()(const Mutation& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::Mutation));
+        w.writeU32(m.actor);
+        w.writeU32(m.spell);
+    }
     void operator()(const LockState& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::LockState));
         w.writeU8(m.player);
@@ -925,6 +945,32 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.player = r.readU8();
             m.ref = r.readU32();
             m.open = r.readU8() != 0;
+            out = m;
+            break;
+        }
+        case MsgType::PlayerFx: {
+            PlayerFx m;
+            m.player = r.readU8();
+            m.light = r.readU8() != 0;
+            m.slow = r.readFloat();
+            const auto n = r.readU8();
+            if (n > kMaxFxChems) return std::nullopt;
+            for (int i = 0; i < n && !r.overflowed(); ++i) m.chems.push_back(r.readU32());
+            out = std::move(m);
+            break;
+        }
+        case MsgType::LimbsOff: {
+            LimbsOff m;
+            m.player = r.readU8();
+            m.actor = r.readU32();
+            m.limbs = r.readU32();
+            out = m;
+            break;
+        }
+        case MsgType::Mutation: {
+            Mutation m;
+            m.actor = r.readU32();
+            m.spell = r.readU32();
             out = m;
             break;
         }

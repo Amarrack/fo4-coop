@@ -16,6 +16,9 @@
 #include "talks.h"
 #include "switches.h"
 #include "settlements.h"
+#include "fx.h"
+#include "gore.h"
+#include "legendary.h"
 #include "workshop.h"
 #include "xp.h"
 #include "triggers.h"
@@ -177,6 +180,15 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::switches::configure(settings);
             wp::plugin::switches::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::switches::onFrame(); });
+            wp::plugin::fx::configure(settings);
+            wp::plugin::fx::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::fx::onFrame(); });
+            wp::plugin::gore::configure(settings);
+            wp::plugin::gore::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::gore::onFrame(); });
+            wp::plugin::legendary::configure(settings);
+            wp::plugin::legendary::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::legendary::onFrame(); });
             wp::plugin::xp::configure(settings);
             wp::plugin::xp::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::xp::onFrame(); });

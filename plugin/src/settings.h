@@ -223,6 +223,14 @@ struct Settings {
     bool                     syncMines = true;       // a mine of the world picked up or set off in one game is gone (or goes off) in every game
     bool                     syncFixtures = true;    // what a terminal or script switches on or off (laser grid, force field, light) is so in every game
     bool                     syncActorSwitches = true; // turrets and robots switched off, turned on everyone or self-destructed at a terminal
+    bool                     syncLight = true;       // a player's Pip-Boy light / headlamp shines at its stand-in on every PC
+    std::uint32_t            lightForm = 0x0001ED2D; // ... the light record placed there (the game's own Pip-Boy light)
+    bool                     syncChems = true;       // a stand-in takes the chems, drinks and food its player took
+    bool                     syncSlowTime = true;    // time a chem slows (Jet) is slowed in every game, not just the taker's
+    bool                     syncGore = true;        // a limb that comes off an actor in one game comes off in every game
+    bool                     syncLegendary = true;   // the host's legendary enemies and their mutations are everyone's
+    bool                     legendarySwap = true;   // ... a guest shows the host's kind where its own copy is legendary/plain the other way
+    bool                     legendaryHold = true;   // ... a guest's copy never mutates on its own, only when the host's does
     bool                     syncThrows = true;           // a thrown grenade or laid mine flies, lies and blows up the same in every game
     bool                     standinGrenadeDefuse = true; // the grenade our game launches for a stand-in loses its explosion and is removed
     bool                     syncDestruction = true; // barrels, cars... that burn or blow up in one game do so in every game

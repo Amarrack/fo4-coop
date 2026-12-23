@@ -16,6 +16,9 @@
 #include "talks.h"
 #include "switches.h"
 #include "settlements.h"
+#include "fx.h"
+#include "gore.h"
+#include "legendary.h"
 #include "workshop.h"
 #include "xp.h"
 #include "triggers.h"
@@ -152,6 +155,9 @@ void CoopService::configure(const Settings& s) {
     scenes::configure(s);
     crafting::configure(s);
     switches::configure(s);
+    fx::configure(s);
+    gore::configure(s);
+    legendary::configure(s);
     xp::configure(s);
     destruction::configure(s);
     throwables::configure(s);
@@ -195,6 +201,9 @@ void CoopService::start(const Settings& s) {
     scenes::configure(s);
     crafting::configure(s);
     switches::configure(s);
+    fx::configure(s);
+    gore::configure(s);
+    legendary::configure(s);
     xp::configure(s);
     destruction::configure(s);
     throwables::configure(s);
@@ -678,6 +687,7 @@ void CoopService::Impl::run(std::stop_token stop) {
     };
     cb.onPlayerLeft = [this, &areas](PlayerId id) {
         areas.erase(id);
+        main_thread::postKeep([id] { fx::playerLeft(id); });
         LOG_I(Net, "player {} left", static_cast<int>(id));
         owner.addChatLine(std::format("* player {} left", static_cast<int>(id)));
     };
@@ -771,6 +781,10 @@ void CoopService::Impl::run(std::stop_token stop) {
     };
     // A trap, a mine, a switch, a turret or a fixture switched in another player's game (switches.h).
     cb.onWorldSwitch = [](const WorldSwitch& w) { main_thread::postKeep([w] { switches::apply(w); }); };
+    // Another player's light, chems and slowed time; limbs off; the host's legendary mutated.
+    cb.onPlayerFx = [](const PlayerFx& f) { main_thread::postKeep([f] { fx::apply(f); }); };
+    cb.onLimbsOff = [](const LimbsOff& l) { main_thread::postKeep([l] { gore::apply(l); }); };
+    cb.onMutation = [](const Mutation& m) { main_thread::postKeep([m] { legendary::apply(m); }); };
     // A quest moved on in another player's game: ours does the same (see quests.h).
     cb.onQuest = [&names](const QuestProgress& q) {
         std::string who;
@@ -1171,6 +1185,20 @@ void CoopService::Impl::run(std::stop_token stop) {
                 if (host) host->sendFactionState(f);
                 else guest->sendFactionState(f);
             }
+            // Our own light, chems and slowed time, when they changed (fx.h).
+            if (const auto own = fx::take()) {
+                if (host) host->sendPlayerFx(own->light, own->slow, own->chems);
+                else guest->sendPlayerFx(own->light, own->slow, own->chems);
+            }
+            // Limbs our game saw come off (gore.h), and our legendary enemies that mutated.
+            gore::setHost(host.has_value());
+            legendary::setHost(host.has_value());
+            for (const auto& l : gore::take()) {
+                if (host) host->sendLimbsOff(l.actor, l.limbs);
+                else guest->sendLimbsOff(l.actor, l.limbs);
+            }
+            for (const auto& m : legendary::take())
+                if (host) host->sendMutation(m.actor, m.spell);
             // Locks our game saw opened or locked again (before the doors: a gate is unlocked
             // before it swings open).
             for (const auto& l : locks::take()) {
@@ -1537,6 +1565,9 @@ void CoopService::Impl::run(std::stop_token stop) {
         scenes::clear();
         crafting::clear();
         switches::clear();
+        fx::clear();
+        gore::clear();
+        legendary::clear();
         xp::clear();
         triggers::clear();
         encounters::clear();

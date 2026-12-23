@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <chrono>
 #include <string>
 #include <unordered_map>
@@ -378,5 +379,22 @@ bool scriptHasSight(RE::Actor* viewer, RE::Actor* target, std::function<void(boo
 // ObjectReference.DamageObject(damage): the game's own damage, with its fire and explosions.
 bool scriptDestructionStage(RE::TESObjectREFR* ref, std::function<void(bool answered, int stage)> done);
 bool scriptDamageObject(RE::TESObjectREFR* ref, float damage);
+// Limbs (gore.h). Actor.IsDismembered(part): is that body part off ("" = any)? `done` runs
+// on the game thread; `answered` is false when the call gave no yes/no.
+// Actor.Dismember(part, abForceExplode, abForceDismember = true, abForceBloodyMess): the
+// game's own dismemberment, whatever the odds of the body part say.
+bool scriptIsDismembered(RE::Actor* actor, const char* part, std::function<void(bool answered, bool off)> done);
+bool scriptDismember(RE::Actor* actor, const char* part, bool explode);
+// Chems (fx.h). Actor.EquipItem(item, abPreventRemoval = false, abSilent = true) with a
+// chem, a drink or food (ALCH): the actor is given one and takes it.
+bool scriptUseItem(RE::Actor* actor, std::uint32_t alchForm);
+// Actor.DoCombatSpellApply(spell, target): the spell's effects land on `target` as if
+// `caster` had hit it with them (legendary.h: an enemy's power-up on itself).
+bool scriptApplySpell(RE::Actor* caster, std::uint32_t spellForm, RE::TESObjectREFR* target);
+// A Bool property of the script `className` bound to a running magic effect (legendary.h:
+// AbLegendaryScript.PoweredUp). Reading: nullopt when the effect has no such script or
+// property. Writing: false when it could not be written. Game thread.
+std::optional<bool> effectScriptBool(RE::ActiveEffect* effect, const char* className, const char* property);
+bool setEffectScriptBool(RE::ActiveEffect* effect, const char* className, const char* property, bool value);
 
 }  // namespace wp::plugin
