@@ -83,8 +83,8 @@ enum class MsgType : std::uint8_t {
     QuestReward = 74,    // fixed number, for the same reason
     LockState = 80,      // fixed number, for the same reason
     Encounter = 81,      // fixed number, for the same reason
-    TimeSkip = 110,      // fixed number, for the same reason
-    MapMarkers = 111,    // fixed number, for the same reason
+    TimeSkip = 120,      // fixed number, for the same reason
+    MapMarkers = 121,    // fixed number, for the same reason
 };
 
 enum class RejectReason : std::uint8_t {
