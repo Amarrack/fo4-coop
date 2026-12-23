@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <deque>
 #include <mutex>
+#include <string>
 #include <unordered_map>
 
 #include "wp/transport.h"
@@ -44,7 +45,9 @@ public:
     }
 
     ConnId connect(const std::string& address) override {
-        if (!host_) host_ = enet_host_create(nullptr, 1, kChannels, 0, 0);
+        // A few peers, not one: after a lost connection the next try may start while the
+        // old peer is still closing.
+        if (!host_) host_ = enet_host_create(nullptr, 4, kChannels, 0, 0);
         if (!host_) return 0;
         const auto colon = address.rfind(':');
         if (colon == std::string::npos) return 0;
@@ -69,6 +72,14 @@ public:
         auto it = peers_.find(conn);
         if (it == peers_.end()) return;
         enet_peer_disconnect_later(it->second, 0);
+    }
+
+    std::string peerAddress(ConnId conn, std::uint16_t listenPort) override {
+        auto it = peers_.find(conn);
+        if (it == peers_.end() || !listenPort) return {};
+        char ip[64] = {};
+        if (enet_address_get_host_ip(&it->second->address, ip, sizeof(ip)) != 0) return {};
+        return std::string(ip) + ":" + std::to_string(listenPort);
     }
 
     bool poll(TransportEvent& out) override {

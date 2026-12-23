@@ -244,6 +244,12 @@ public:
         }
     }
 
+    std::string peerAddress(ConnId conn, std::uint16_t) override {
+        std::scoped_lock l(state_.m);
+        const auto it = state_.bySteam.find(conn);
+        return it == state_.bySteam.end() ? std::string() : std::format("{}{}", kAddressPrefix, it->second);
+    }
+
     bool poll(TransportEvent& out) override {
         std::scoped_lock l(state_.m);
         if (!state_.closing.empty()) {

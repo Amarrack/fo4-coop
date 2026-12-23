@@ -1,5 +1,6 @@
 // In-memory transport for tests. Delivery is immediate on the next poll().
 #include <deque>
+#include <string>
 #include <unordered_map>
 
 #include "wp/transport.h"
@@ -66,6 +67,10 @@ public:
         out = std::move(inbox_.front());
         inbox_.pop_front();
         return true;
+    }
+
+    std::string peerAddress(ConnId conn, std::uint16_t) override {
+        return peers_.count(conn) ? "loop:" + std::to_string(conn) : std::string();
     }
 
     void onPeerGone(ConnId conn) {

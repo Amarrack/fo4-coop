@@ -53,6 +53,58 @@ struct SessionConfig {
     // player has slept or waited inside `timeSkipWindowMs`; false = one player is enough.
     bool          timeSkipNeedsAll = true;
     std::uint32_t timeSkipWindowMs = 120000;
+
+    // --- Coming back into a session, and a session that outlives its host ---
+    // Guest: the session we were in last and our seat in it (kept on disk by the plugin, so
+    // it survives a crash), sent with Hello. A host that runs that session gives us our old
+    // player id back. All 0 / kNoPlayer = none.
+    std::uint64_t rejoinSession = 0;
+    std::uint64_t rejoinKey = 0;
+    PlayerId      rejoinWas = kNoPlayer;
+    // Guest: when the connection to the host is lost during the session, keep trying to get
+    // back in for this long (0 = don't: the session just ends, as it used to), one try
+    // every `rejoinEvery`, each given `rejoinAttempt` to be answered.
+    Tick          rejoinFor = kTickRate * 120;
+    Tick          rejoinEvery = kTickRate * 2;
+    Tick          rejoinAttempt = kTickRate * 8;
+    // Guest: the UDP port our game listens on if the session is handed to us (0 = we can't
+    // host over direct IP; over Steam it isn't needed).
+    std::uint16_t listenPort = 0;
+    // Host: name a guest who takes the session over when we leave or vanish, and send that
+    // guest a copy of what we keep every `backupEvery` (when it changed).
+    // Guest: take the session over when we are named and the host says goodbye, or has
+    // been unreachable for `takeoverAfter`.
+    bool          handover = true;
+    Tick          backupEvery = kTickRate * 10;
+    Tick          takeoverAfter = kTickRate * 15;
+    // Host: the session's number; 0 = make one up at start. Tests pass their own.
+    std::uint64_t sessionId = 0;
+};
+
+// A place in a session: who we were in it. A guest sends it back to be the same player again.
+struct SessionTicket {
+    std::uint64_t session = 0;
+    std::uint64_t key = 0;
+    PlayerId      id = kNoPlayer;
+    bool          valid() const { return session != 0 && key != 0 && id != kNoPlayer; }
+    bool          operator==(const SessionTicket&) const = default;
+};
+
+// What a guest starts hosting from when the session is handed to it (see
+// ClientSession::takeover and HostSession::adopt).
+struct Takeover {
+    std::uint64_t             session = 0;
+    PlayerId                  self = kHostPlayer;   // the id we had as a guest, and keep
+    PlayerId                  oldHost = kHostPlayer;
+    std::uint8_t              difficulty = kDifficultyNormal;  // the session's, as the old host set it
+    bool                      goodbye = false;      // the old host said it was leaving (else: it vanished)
+    std::vector<std::uint8_t> state;                // the old host's last copy of what it keeps; may be empty
+    // What we had told the old host about our own character.
+    std::uint32_t             area = 0;
+    bool                      down = false;
+    std::optional<PlayerFx>   fx;
+    std::optional<Appearance> look;
+    std::optional<Equipment>  gear;
 };
 
 struct SessionCallbacks {
@@ -162,6 +214,11 @@ struct SessionCallbacks {
     // session has told it again what it keeps (doors, broken things, items taken from the
     // world...); the host's game is to tell every container around the players again.
     std::function<void(PlayerId)>                        onCatchUp;
+    // Guest: the connection to the host is gone and we are trying to get back in (`lost`),
+    // or we are back in (`lost` false; `moved`: with another player as host now).
+    std::function<void(bool lost, bool moved)>           onLink;
+    // Host: who would take the session over changed (kNoPlayer = nobody).
+    std::function<void(PlayerId heir)>                   onHeir;
     std::function<void(const Reject&)>                   onRejected;   // guest only
     // Host: someone asked to join and was turned away (`name` is what they call themselves).
     std::function<void(const std::string& name, const Reject&)> onRefused;
@@ -223,7 +280,28 @@ class HostSession {
 public:
     HostSession(ITransport& transport, SessionConfig cfg, SessionCallbacks cb = {});
 
+    // Before start(): go on with a session another player hosted until now. We keep the
+    // player id we had as a guest, the session keeps its number, and everything the old
+    // host kept (and every player's seat) is ours from its last copy.
+    void adopt(const Takeover& from);
     bool start(std::uint16_t port);
+    // The host's own player id: 0, or the id it had as a guest before it took the session over.
+    PlayerId self() const { return self_; }
+    std::uint64_t sessionId() const { return sessionId_; }
+    // Our own seat: if the session is handed over and we come back as a guest, this makes
+    // us the same player again.
+    SessionTicket ticket() const { return {sessionId_, ownKey_, self_}; }
+    // Who takes the session over if we leave (kNoPlayer = nobody) and where.
+    PlayerId heir() const { return heir_; }
+    const std::string& heirAddress() const { return heirAddress_; }
+    // We are leaving: the heir gets a last copy of what we keep, and everyone is told to
+    // go on with the heir as host. Returns the heir (kNoPlayer = there is none, the session
+    // ends). Keep calling update() for a moment afterwards so it all gets out.
+    PlayerId handOver();
+    // Everything we keep for whoever joins later, and every seat: what the heir gets.
+    std::vector<std::uint8_t> exportState() const;
+    // Seats of players who are not connected right now (their id is kept for them).
+    std::vector<PlayerInfo> away() const;
     void update(Tick now);
 
     // Host's own avatar and host-owned NPCs.
@@ -368,7 +446,38 @@ private:
         NetId    avatar = kInvalidNetId;
         Tick     lastHeard = 0;
         LinkMeter meter;
+        std::string reach;         // where others could connect to this player if it hosted
     };
+    // A player's place in the session. It outlives the connection: whoever drops out and
+    // comes back with the seat's key is the same player again, and hears what was missed.
+    struct Seat {
+        std::string   name;
+        std::uint64_t key = 0;
+        std::uint32_t order = 0;      // seats in the order they were first taken
+        Tick          leftAt = 0;     // when its player dropped out (while nobody sits in it)
+        // While away: how far the lists of collectibles and quest changes were told, what
+        // went into and out of containers, and the rewards handed out.
+        std::size_t   collectedTold = 0, questsTold = 0;
+        std::map<std::pair<std::uint32_t, std::uint32_t>, std::int32_t> containers;
+        std::vector<QuestReward> rewards;
+    };
+    std::map<PlayerId, Seat> seats_;
+    std::uint32_t seatOrder_ = 0;
+    PlayerId      self_ = kHostPlayer;
+    std::uint64_t sessionId_ = 0;
+    std::uint64_t ownKey_ = 0;
+    PlayerId      heir_ = kNoPlayer;
+    std::string   heirAddress_;
+    Tick          lastBackup_ = 0;
+    std::uint64_t backupHash_ = 0;
+    std::uint32_t backupNo_ = 0;
+    bool          handedOver_ = false;
+    std::optional<Appearance> adoptedLook_;
+    std::optional<Equipment>  adoptedGear_;
+    void pickHeir();
+    void sendBackup(bool evenIfSame);
+    bool importState(const std::vector<std::uint8_t>& bytes);
+    void missed(const QuestReward& r, PlayerId by);
 
     void log(LogLevel l, const std::string& text) const {
         if (cb_.onLog) cb_.onLog(l, text);
@@ -502,7 +611,10 @@ private:
 
 class ClientSession {
 public:
-    enum class State { Idle, Connecting, InSession, Rejected, Disconnected };
+    // Reconnecting: the connection to the host was lost during the session and we are trying
+    // to get back in (to the same host, or to the player the session was handed to).
+    // TakingOver: the session is ours to host now; see takeover().
+    enum class State { Idle, Connecting, InSession, Rejected, Disconnected, Reconnecting, TakingOver };
 
     ClientSession(ITransport& transport, SessionConfig cfg, SessionCallbacks cb = {});
 
@@ -601,6 +713,17 @@ public:
     // stamped with a tick up to this one is due. Nothing known about the actor = nullopt.
     std::optional<double> playbackTick(NetId id, double nowTick) const;
 
+    // Which player is the host (0 unless the session was handed over).
+    PlayerId hostId() const { return hostId_; }
+    // Our seat in the session, known once welcomed: the plugin keeps it on disk.
+    SessionTicket ticket() const { return {session_, key_, id_}; }
+    // Counts up every time we are welcomed (1 = the first join, more = we came back).
+    std::uint32_t welcomes() const { return welcomes_; }
+    // Who would take the session over if the host left, as the host told us.
+    PlayerId heir() const { return heir_; }
+    // State TakingOver: what to start a HostSession from (adopt). Destroy this session after.
+    Takeover takeover() const;
+
     State state() const { return state_; }
     // Why connecting ended without a session and without the host's own answer (it never
     // answered, or the connection closed first). Empty otherwise.
@@ -624,6 +747,40 @@ private:
     }
     std::uint32_t nowMs() const { return cfg_.clockMs ? cfg_.clockMs() : steadyMs(); }
     LinkMeter meter_{kHostPlayer};
+    void sendHello();
+    // The connection to the host is gone (or the host sent us elsewhere): forget what the
+    // host told us about the others and start trying to get back in.
+    void lostHost(const std::string& why);
+    void tryAgain();
+    void endSession(const std::string& why);
+    void forgetOthers();
+
+    std::string      address_;            // the host we joined
+    std::string      moveTo_;             // the new host's address, when the host handed the session over
+    std::uint64_t    session_ = 0;
+    std::uint64_t    key_ = 0;
+    PlayerId         hostId_ = kHostPlayer;
+    std::uint32_t    welcomes_ = 0;
+    PlayerId         heir_ = kNoPlayer;
+    std::string      heirAddress_;
+    bool             goodbye_ = false;    // the host said it was leaving
+    bool             left_ = false;       // we left ourselves
+    Tick             lastHeard_ = 0;
+    Tick             lostAt_ = 0, nextTry_ = 0, tryAt_ = 0;
+    int              tries_ = 0;
+    bool             tryHeir_ = false;    // the next try goes to the heir's address
+    std::string      tryAddress_;
+    // The host's copy of what it keeps, as far as it has arrived, and the last whole one.
+    std::uint32_t    backupNo_ = 0;
+    std::vector<std::vector<std::uint8_t>> backupParts_;
+    std::size_t      backupHave_ = 0;
+    std::vector<std::uint8_t> backup_;
+    // What we last told the host about our own character: told again when we come back.
+    std::optional<std::uint32_t> ownArea_;
+    bool                         ownDown_ = false;
+    std::optional<PlayerFx>      ownFx_;
+    std::optional<Appearance>    ownLook_;
+    std::optional<Equipment>     ownGear_;
 
     ITransport&      transport_;
     SessionConfig    cfg_;
