@@ -261,6 +261,11 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "standin_teammate") s.standinTeammate = toBool(val);
         else if (key == "friendly_fire") s.friendlyFire = toBool(val);
         else if (key == "party_hits_guard") s.partyHitsGuard = toBool(val);
+        else if (key == "enemy_scaling") s.enemyScaling = std::stoi(val);
+        else if (key == "enemy_scaling_health") s.enemyScalingHealth = std::stoi(val);
+        else if (key == "enemy_scaling_damage") s.enemyScalingDamage = std::stoi(val);
+        else if (key == "enemy_scaling_legendary") s.enemyScalingLegendary = std::stoi(val);
+        else if (key == "enemy_scaling_range") s.enemyScalingRange = std::stoi(val);
         else if (key == "party_shots_pass") s.partyShotsPass = toBool(val);
         else if (key == "player_essential") s.playerEssential = toBool(val);
         else if (key == "downed") s.downed = toBool(val);

@@ -84,6 +84,8 @@ struct SessionCallbacks {
     std::function<void(const OpenState&)>                onOpenState;
     // A lock was opened or locked again in another player's game (see LockState).
     std::function<void(const LockState&)>                onLockState;
+    // Guest: the host's enemy scaling rules, on joining and whenever they change.
+    std::function<void(const PartyScaling&)>             onPartyScaling;
     // A quest moved on in another player's game (or, on joining, earlier this session:
     // `late`): our game does the same to its own copy (see QuestProgress).
     std::function<void(const QuestProgress&)>            onQuest;
@@ -251,6 +253,9 @@ public:
     void sendOpenState(std::uint32_t ref, bool open);
     // A lock our own game saw opened (or locked again): see LockState.
     void sendLockState(std::uint32_t ref, bool locked);
+    // The enemy scaling rules of this session: told to every guest now (when they changed)
+    // and to whoever joins later.
+    void setPartyScaling(const PartyScaling& rules);
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
     // names a shooter we don't simulate is left out.
@@ -370,6 +375,7 @@ private:
     void noteOpenState(const OpenState& o);
     // Which locks were opened or locked again this session, per reference: told to whoever joins later.
     std::unordered_map<std::uint32_t, bool> lockStates_;
+    PartyScaling partyScaling_;
     void noteLockState(const LockState& l);
     // How far each breakable thing is broken (highest stage heard): told to whoever joins later.
     std::unordered_map<std::uint32_t, std::uint8_t> destruction_;

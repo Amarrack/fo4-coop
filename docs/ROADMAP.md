@@ -163,7 +163,7 @@ desync, and the desync detector logs nothing it could not correct.
 
 ### Combat and effects
 
-- [ ] ⬜ Enemy scaling with party size (Diablo style)
+- [ ] 🧪 Enemy scaling with party size (Diablo style): each extra player near a fight gives enemies 60% more health, 10% more damage and 25% more legendary chance; the host's `enemy_scaling` decides (off, normal, hard)
 - [ ] ⬜ Assist XP and kill credit
 - [ ] ⬜ Fair per-player XP and level curve
 - [ ] 🔨 Friendly fire toggle (host). Players can't hurt each other or stand-ins with friendly_fire = 0: party bullets land on nothing, other hits are given back (this branch); the toggle is still an INI key, not a host setting

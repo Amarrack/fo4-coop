@@ -469,6 +469,8 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
         q.late = true;
         sendTo(peer, q);
     }
+    // How enemies scale with the party's size in this session.
+    sendTo(peer, partyScaling_);
     // Doors, fridges and lids players opened (or closed again) before this player came.
     // Locks first: a gate is unlocked before it swings open.
     for (const auto& [ref, locked] : lockStates_) sendTo(peer, LockState{kNoPlayer, ref, locked});
@@ -903,6 +905,12 @@ void HostSession::noteOpenState(const OpenState& o) {
 
 void HostSession::noteLockState(const LockState& l) {
     if (lockStates_.size() < 20000 || lockStates_.count(l.ref)) lockStates_[l.ref] = l.locked;
+}
+
+void HostSession::setPartyScaling(const PartyScaling& rules) {
+    if (rules == partyScaling_) return;
+    partyScaling_ = rules;
+    broadcast(rules);
 }
 
 void HostSession::sendLockState(std::uint32_t ref, bool locked) {

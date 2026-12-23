@@ -6,6 +6,8 @@
 #include "collectibles.h"
 #include "quests.h"
 #include "rewards.h"
+#include "scaling.h"
+#include "wp/scaling.h"
 #include "containers.h"
 #include "doors.h"
 #include "locks.h"
@@ -146,6 +148,7 @@ void CoopService::configure(const Settings& s) {
     radio::configure(s);
     furniture::configure(s);
     difficulty::configure(s);
+    scaling::configure(s);
     world_sync::configure(s);
     party_life::configure(s);
 }
@@ -182,6 +185,7 @@ void CoopService::start(const Settings& s) {
     radio::configure(s);
     furniture::configure(s);
     difficulty::configure(s);
+    scaling::configure(s);
     world_sync::configure(s);
     party_life::configure(s);
     {
@@ -733,6 +737,14 @@ void CoopService::Impl::run(std::stop_token stop) {
         main_thread::postKeep([g, who] { collectibles::apply(g, who); });
     };
     cb.onOpenState = [](const OpenState& o) { main_thread::postKeep([o] { doors::apply(o); }); };
+    cb.onPartyScaling = [this](const PartyScaling& r) {
+        scaling::sessionRules(r, false);
+        const wp::scaling::Rules rules = wp::scaling::clamped({r.healthStep, r.damageStep, r.legendaryStep, r.rangeMeters});
+        if (rules.on())
+            owner.addChatLine(std::format("* Co-op: enemies scale with the party. Each extra player nearby gives them "
+                                          "{}% more health and {}% more damage.",
+                                          rules.healthStep, rules.damageStep));
+    };
     cb.onLockState = [](const LockState& l) { main_thread::postKeep([l] { locks::apply(l); }); };
     // A quest moved on in another player's game: ours does the same (see quests.h).
     cb.onQuest = [&names](const QuestProgress& q) {
@@ -1123,6 +1135,12 @@ void CoopService::Impl::run(std::stop_token stop) {
             // Kill XP our own game paid: every player gets the same (xp.h).
             xp::setHost(host.has_value());
             party_hits::setHost(host.has_value());
+            // The host's enemy scaling rules: ours apply here, and go to the guests (scaling.h).
+            if (host) {
+                const PartyScaling rules = scaling::hostRules();
+                host->setPartyScaling(rules);
+                scaling::sessionRules(rules, true);
+            }
             for (const auto& k : xp::take()) {
                 if (host) host->sendKillXp(k.actor, k.xp);
                 else guest->sendKillXp(k.actor, k.xp);
@@ -1477,6 +1495,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         radio::clear();
         world_sync::sessionEnded();
         difficulty::sessionEnded();
+        scaling::sessionEnded();
         party_life::sessionEnded();
     });
 }

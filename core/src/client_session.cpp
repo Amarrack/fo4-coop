@@ -178,6 +178,8 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (quest->player != id_ && quest->quest && cb_.onQuest) cb_.onQuest(*quest);
     } else if (auto* door = std::get_if<OpenState>(&*msg)) {
         if (door->player != id_ && cb_.onOpenState) cb_.onOpenState(*door);
+    } else if (auto* scale = std::get_if<PartyScaling>(&*msg)) {
+        if (cb_.onPartyScaling) cb_.onPartyScaling(*scale);
     } else if (auto* lock = std::get_if<LockState>(&*msg)) {
         if (lock->player != id_ && lock->ref && cb_.onLockState) cb_.onLockState(*lock);
     } else if (auto* thrown = std::get_if<Thrown>(&*msg)) {
