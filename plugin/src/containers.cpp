@@ -18,6 +18,7 @@
 #include "npcs.h"
 #include "objects.h"
 #include "rtti_peek.h"
+#include "vendors.h"
 
 namespace wp::plugin::containers {
 namespace {
@@ -63,6 +64,21 @@ std::uint64_t     g_bodiesTold = 0, g_bodiesUnknown = 0;
 std::uint64_t     g_toldCount = 0, g_truthGot = 0, g_truthSame = 0, g_truthFixed = 0, g_unread = 0, g_emptyUntold = 0;
 int               g_truthLogs = 0;
 
+// Can our game change what this holder holds right now? A reference whose place is not
+// loaded still exists, but what is done to it then does not last. A vendor's chest is the
+// exception: it lies in a place that is never loaded, and the barter screen itself
+// changes it there.
+bool here(RE::TESObjectREFR* ref) {
+    return ref && !ref->IsDeleted() && (ref->Get3D() || vendors::isChest(ref->GetFormID()));
+}
+
+// Guest: the host's latest word about each vendor's chest, kept to notice when ours went
+// its own way (our game restocked the vendor by its own clock). Dropped whenever the
+// chest changes here: the host's next word follows such a change.
+std::unordered_map<std::uint32_t, ContainerContents> g_vendorWord;
+std::unordered_map<std::uint32_t, int>               g_vendorDrifts;
+clock::time_point g_vendorCheckAt{};
+
 std::string nameOf(std::uint32_t formId) {
     auto* form = RE::TESForm::GetFormByID(formId);
     if (!form) return std::format("{:08X}", formId);
@@ -105,6 +121,7 @@ public:
         }
         ++g_seen;
         ++g_activity;
+        if (vendors::isChest(other)) vendors::noteTrade(other, e.baseObjectFormID, took ? -e.itemCount : e.itemCount);
         std::scoped_lock lock(g_mtx);
         // A holder the game created while playing has another id in every game: a body of
         // an actor the host's game spawned is translated on the game thread (onFrame).
@@ -127,7 +144,8 @@ Sink g_sink;
 bool doNow(const ContainerChange& c, bool late) {
     auto* form = RE::TESForm::GetFormByID(c.container);
     auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
-    if (!ref || ref->IsDeleted() || !ref->Get3D()) return false;
+    if (!here(ref)) return false;
+    g_vendorWord.erase(c.container);
     const auto target = consoleId(c.container);
     const int count = c.count < 0 ? -c.count : c.count;
     intro_skip::runConsole(std::format("{}.{} {:08X} {}", target, c.count < 0 ? "removeitem" : "additem", c.item, count));
@@ -274,6 +292,7 @@ void noteTouched(clock::time_point now) {
         touched.swap(g_touched);
     }
     for (const auto id : touched) {
+        g_vendorWord.erase(id);
         g_touchedAt[id] = now;
         g_everTouched.insert(id);
     }
@@ -287,7 +306,13 @@ void tellContents(clock::time_point now, bool bodiesOnly = false) {
     noteTouched(now);
     const bool host = g_host;
     int sent = 0, unread = 0;
-    for (const auto& r : bodiesOnly ? std::vector<RE::NiPointer<RE::TESObjectREFR>>{} : objects::nearbyContainers(60.f)) {
+    // The containers around the players, and the chests of the vendors around them.
+    std::vector<RE::NiPointer<RE::TESObjectREFR>> boxes;
+    if (!bodiesOnly) {
+        boxes = objects::nearbyContainers(60.f);
+        for (auto& chest : vendors::chestsNear(60.f)) boxes.push_back(std::move(chest));
+    }
+    for (const auto& r : boxes) {
         const auto id = r->GetFormID();
         if (g_truth.count(id)) continue;  // another game's word about it is still to be done here first
         if (!host) {
@@ -386,7 +411,7 @@ bool makeEqual(const ContainerContents& c, clock::time_point now) {
         return false;  // our own take is on its way to the host; its answer comes as a newer word
     auto* form = RE::TESForm::GetFormByID(c.container);
     auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
-    if (!ref || ref->IsDeleted() || !ref->Get3D()) return false;
+    if (!here(ref)) return false;
     // A body: only once that actor is dead in our game too (else its gear would be taken
     // off a living one).
     auto* actor = ref->As<RE::Actor>();
@@ -636,7 +661,14 @@ void applyContents(const ContainerContents& in) {
         // make our container hold it when we get there, and pass it on to who joins.
         auto* form = RE::TESForm::GetFormByID(c.container);
         auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
-        if (ref && ref->Get3D() && !ref->IsDeleted()) {
+        bool ours = ref && ref->Get3D() && !ref->IsDeleted();
+        if (!ours && ref && vendors::isChest(c.container)) {
+            // A vendor's chest is never loaded: ours counts once our game has filled it.
+            std::vector<ContainerItem> items;
+            bool unrolled = false;
+            ours = readContents(ref, items, &unrolled) && !unrolled && !items.empty();
+        }
+        if (ours) {
             ++g_wordIgnored;
             return;
         }
@@ -651,8 +683,11 @@ void applyContents(const ContainerContents& in) {
         }
         return;
     }
-    if (c.from == kHostPlayer) g_heardHost.insert(c.container);
-    else if (g_heardHost.count(c.container)) return;  // the host's own game has it: another guest's word doesn't count
+    if (c.from == kHostPlayer) {
+        g_heardHost.insert(c.container);
+        if (vendors::isChest(c.container) && (g_vendorWord.size() < 400 || g_vendorWord.count(c.container)))
+            g_vendorWord[c.container] = c;
+    } else if (g_heardHost.count(c.container)) return;  // the host's own game has it: another guest's word doesn't count
     if (makeEqual(c, now)) {
         g_truth.erase(c.container);
     } else if (g_truth.size() < 8000 || g_truth.count(c.container)) {
@@ -737,7 +772,7 @@ void onFrame() {
     for (auto it = g_waiting.begin(); it != g_waiting.end();) {
         auto* form = RE::TESForm::GetFormByID(it->first);
         auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
-        if (!ref || ref->IsDeleted() || !ref->Get3D()) {  // not loaded here yet
+        if (!here(ref)) {  // not loaded here yet
             ++it;
             continue;
         }
@@ -751,12 +786,30 @@ void onFrame() {
         for (auto it = g_truth.begin(); it != g_truth.end() && done < 6;) {
             auto* form = RE::TESForm::GetFormByID(it->first);
             auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
-            if (!ref || !ref->Get3D()) {  // not loaded here: stays kept
+            if (!here(ref)) {  // not loaded here: stays kept
                 ++it;
                 continue;
             }
             ++done;
             it = makeEqual(it->second, now) ? g_truth.erase(it) : std::next(it);
+        }
+    }
+    // Guest: a vendor's chest that no longer holds what the host last said, although nothing
+    // was bought or sold here since: our game restocked it by its own clock. Back to the host's.
+    if (!g_host && g_truthOn && now - g_vendorCheckAt > std::chrono::seconds(5)) {
+        g_vendorCheckAt = now;
+        for (const auto& [id, word] : g_vendorWord) {
+            if (g_truth.count(id) || g_vendorDrifts[id] >= 20) continue;
+            if (const auto t = g_touchedAt.find(id); t != g_touchedAt.end() && now - t->second < std::chrono::seconds(5)) continue;
+            auto* form = RE::TESForm::GetFormByID(id);
+            auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
+            std::vector<ContainerItem> ours;
+            if (!here(ref) || !readContents(ref, ours) || hashOf(ours) == hashOf(word.items)) continue;
+            ++g_vendorDrifts[id];
+            g_truth[id] = word;
+            LOG_I(Sync, "containers: the vendor chest {:08X} ({}) no longer holds what the host last said ({} kinds of items "
+                        "here, {} there) and nobody traded here; made the same as the host's again",
+                  id, nameOfRef(ref), ours.size(), word.items.size());
         }
     }
     if (now - g_summaryAt > std::chrono::seconds(30)) {
@@ -786,6 +839,8 @@ void clear() {  // game thread (posted by the session when it ends)
     g_heardHost.clear();
     g_firstSeen.clear();
     g_bodySeen.clear();
+    g_vendorWord.clear();
+    g_vendorDrifts.clear();
     g_bodyFastUntil = g_bodyScanAt = {};
     std::scoped_lock lock(g_mtx);
     g_out.clear();

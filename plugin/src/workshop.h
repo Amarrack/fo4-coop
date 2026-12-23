@@ -28,12 +28,15 @@
 // What a guest's scrapping puts into its own workbench, and what its building takes out,
 // is told to the host as a change of that container, so the party pays and earns once.
 //
-// Not covered: wires and what is powered, built turrets and other actors, settlers and
-// what they are assigned to, the settlement's ratings on a PC that only holds a copy of
-// an object (beds, food, defence count where the object was really built), and objects of
-// the world a guest's own save scrapped before the session (they stay gone for it).
+// Wires, switches, built turrets, settlers' jobs and the settlement's ratings are
+// settlements.h's. On the host a copy of a guest's object is also reported to the game's
+// own settlement script (workshop_host_counts), so a guest's beds, crops and turrets count
+// in the host's settlement, which is the one everyone sees.
+// Not covered: objects of the world a guest's own save scrapped before the session (they
+// stay gone for it).
 // INI sync_workshop. Log lines start "workshop:".
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "settings.h"
@@ -56,5 +59,28 @@ void clear();
 // Game thread: is this reference tied to a settlement's workbench (something built there)?
 // The loose-object sync leaves those to us.
 bool tied(RE::TESObjectREFR* ref);
+
+// For settlements.h (wires, switches, settler jobs, built turrets). Game thread.
+// How the party names one of our references: something built is (maker, its id in the
+// maker's game); a reference of the world itself is (kNoPlayer, its id). False: something
+// made while playing that the others don't know (yet).
+bool partyName(std::uint32_t ours, PlayerId& maker, std::uint32_t& theirs);
+// Our reference for a name, 0 when we have none (yet).
+std::uint32_t oursOf(PlayerId maker, std::uint32_t theirs);
+// Our reference `ours` is the party's (maker, theirs) from now on: a copy this module did
+// not place itself (a wire strung by script, an actor). Scrapping it elsewhere removes it here.
+void adopt(PlayerId maker, std::uint32_t theirs, std::uint32_t ours, std::uint32_t base, std::uint32_t workshop);
+// Something of ours that was built and this module passed by (a wire: the game doesn't tie
+// those to the workbench) is told to the others as built by us, so it has a name and its
+// scrapping is believed; and told as scrapped once it is gone. False: nothing was told.
+bool announce(RE::TESObjectREFR* ref, std::uint32_t bench);
+bool announceGone(std::uint32_t ours);
+// Every reference of ours the party shares that was built (ours, base record).
+std::vector<std::pair<std::uint32_t, std::uint32_t>> sharedBuilt();
+// The workbench a built reference is tied to (0: none), and tying one to a workbench.
+std::uint32_t benchOf(RE::TESObjectREFR* ref);
+bool          tie(RE::TESObjectREFR* ref, std::uint32_t bench);
+// The workbench of the settlement an actor stands in, 0 when in none.
+std::uint32_t benchAt(RE::Actor* actor);
 
 }  // namespace wp::plugin::workshop

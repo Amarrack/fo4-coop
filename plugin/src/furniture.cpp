@@ -11,10 +11,12 @@
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include "crash_log.h"
+#include "npcs.h"
 #include "objects.h"
 #include "puppets.h"
 #include "rtti_peek.h"
@@ -66,6 +68,8 @@ std::int64_t nowMs() {
 std::mutex g_ownMtx;
 Seat       g_own;
 std::uint64_t g_enters = 0, g_exits = 0, g_skipped = 0;
+std::vector<User>                 g_talkers;   // game thread: NPCs other players talk to (setTalkers)
+std::unordered_set<std::uint32_t> g_talkRefs;  // game thread: which blocked references are such NPCs
 std::atomic<std::uint32_t> g_activated{0};  // a reference our character just tried to use (0 = none)
 
 // Game thread only.
@@ -431,18 +435,27 @@ RE::TESObjectREFR* findSuit(std::uint32_t id, std::uint32_t base, const Vec3& ne
     return found && isFrame(found.get()) ? found.get() : nullptr;
 }
 
+void setTalkers(const std::vector<User>& talkers) { g_talkers = talkers; }
+
 void setUsers(const std::vector<User>& users) {
     std::unordered_map<std::uint32_t, std::string> want;
     if (lockOn())
         for (const auto& u : users)
             if (u.ref) want.emplace(u.ref, u.name);
+    // NPCs another player is talking to (talks.h). One the session keeps blocked anyway
+    // (the host's companions on a guest) is not ours to block or to free.
+    g_talkRefs.clear();
+    for (const auto& t : g_talkers) {
+        if (!t.ref || npcs::companionBlocked(t.ref)) continue;
+        if (want.emplace(t.ref, t.name).second) g_talkRefs.insert(t.ref);
+    }
     bool changed = false;
     for (auto it = g_blocked.begin(); it != g_blocked.end();) {
         if (want.contains(it->first)) {
             ++it;
             continue;
         }
-        block(it->first, false);
+        if (!npcs::companionBlocked(it->first)) block(it->first, false);
         ++g_unblocks;
         it = g_blocked.erase(it);
         changed = true;
@@ -481,8 +494,11 @@ bool suitHidden(std::uint32_t id) { return g_hidden.contains(id); }
 
 void clear() {
     for (const auto id : std::set<std::uint32_t>(g_hidden)) hideSuit(id, false);
+    g_talkers.clear();
+    g_talkRefs.clear();
     if (g_blocked.empty()) return;
-    for (const auto& [id, who] : g_blocked) block(id, false);
+    for (const auto& [id, who] : g_blocked)
+        if (!npcs::companionBlocked(id)) block(id, false);
     g_unblocks += g_blocked.size();
     g_blocked.clear();
     writeLocks();
@@ -492,7 +508,8 @@ void frame() {
     // Trying furniture someone else is on: say who.
     if (const auto tried = g_activated.exchange(0, std::memory_order_relaxed)) {
         if (const auto it = g_blocked.find(tried); it != g_blocked.end()) {
-            const auto text = std::format("{} is using this", it->second.empty() ? "Another player" : it->second);
+            const auto text = std::format("{} is {}", it->second.empty() ? "Another player" : it->second,
+                                          g_talkRefs.contains(tried) ? "talking to them" : "using this");
             RE::SendHUDMessage::ShowHUDMessage(text.c_str(), nullptr, false, true);
             LOG_I(Sync, "furniture: we tried {:08X}, which {} is using", tried, it->second);
         } else if (g_suits.load(std::memory_order_relaxed)) {

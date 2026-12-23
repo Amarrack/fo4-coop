@@ -131,6 +131,48 @@ std::string stateLine() {
 
 std::uint32_t currentWeather() { return readWeather().current; }
 
+SkyFacts skyFacts() {
+    SkyFacts f;
+    const auto w = readWeather();
+    if (!w.known) return f;
+    f.known = true;
+    f.weather = w.current;
+    f.forced = w.forced;
+    const void* sky = RE::Sky::GetSingleton();
+    const void* region = nullptr;
+    if (peek(sky, offsetof(RE::Sky, currentRegion), region) && region && classOf(region).find("TESRegion") != std::string::npos)
+        f.region = formIdOf(region);
+    return f;
+}
+
+bool weatherHarmful(std::uint32_t weather) {
+    const auto* w = weather ? RE::TESForm::GetFormByID<RE::TESWeather>(weather) : nullptr;
+    return w && (w->weatherSpellData[0].spell || w->weatherSpellData[1].spell);
+}
+
+int weatherInClimate(std::uint32_t weather) {
+    if (!weather || !readWeather().known) return -1;
+    const void* sky = RE::Sky::GetSingleton();
+    const void* climate = nullptr;
+    if (!peek(sky, offsetof(RE::Sky, currentClimate), climate) || !climate || classOf(climate).find("TESClimate") == std::string::npos)
+        return -1;
+    // The climate's list of weathers: a chain of (entry, next) pairs, the first inside the record.
+    const void* node = static_cast<const char*>(climate) + offsetof(RE::TESClimate, weatherList);
+    int entries = 0;
+    for (int i = 0; node && i < 256; ++i) {
+        const void* entry = nullptr;
+        const void* next = nullptr;
+        if (!peek(node, 0, entry) || !peek(node, sizeof(void*), next)) return -1;
+        const void* form = nullptr;
+        if (entry && peek(entry, offsetof(RE::WeatherEntry, weather), form) && form) {
+            ++entries;
+            if (formIdOf(form) == weather) return 1;
+        }
+        node = next;
+    }
+    return entries ? 0 : -1;
+}
+
 // Second Steam test: the stuck blur read "strength 0.90, from 190, over 310" among the
 // effects on top, with the area itself at "0.50, from 1000 or more". An effect that blurs
 // from closer than about seven metres at more than the area's strength is one.

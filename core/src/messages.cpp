@@ -254,6 +254,30 @@ struct Encoder {
         w.writeU32(m.weather);
         w.writeFloat(m.gameHour);
         w.writeFloat(m.timeScale);
+        w.writeFloat(m.daysPassed);
+        w.writeU16(m.year);
+        w.writeU8(m.month);
+        w.writeU8(m.day);
+        w.writeU32(m.region);
+        w.writeU16(m.skyAgeSec);
+    }
+    void operator()(const TimeSkip& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::TimeSkip));
+        w.writeU8(m.player);
+        w.writeU8(static_cast<std::uint8_t>(m.phase));
+        w.writeFloat(m.hours);
+        w.writeU8(m.have);
+        w.writeU8(m.need);
+    }
+    void operator()(const MapMarkers& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::MapMarkers));
+        w.writeU8(m.player);
+        const auto n = std::min(m.markers.size(), kMaxMarkersPerMessage);
+        w.writeU8(static_cast<std::uint8_t>(n));
+        for (std::size_t i = 0; i < n; ++i) {
+            w.writeU32(m.markers[i].ref);
+            w.writeU8(m.markers[i].flags);
+        }
     }
     void operator()(const PlayerLife& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::PlayerLife));
@@ -400,6 +424,26 @@ struct Encoder {
         w.writeU32(m.ref);
         w.writeU8(m.open ? 1 : 0);
     }
+    void operator()(const PlayerFx& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::PlayerFx));
+        w.writeU8(m.player);
+        w.writeU8(m.light ? 1 : 0);
+        w.writeFloat(m.slow);
+        const auto n = std::min(m.chems.size(), kMaxFxChems);
+        w.writeU8(static_cast<std::uint8_t>(n));
+        for (std::size_t i = 0; i < n; ++i) w.writeU32(m.chems[i]);
+    }
+    void operator()(const LimbsOff& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::LimbsOff));
+        w.writeU8(m.player);
+        w.writeU32(m.actor);
+        w.writeU32(m.limbs);
+    }
+    void operator()(const Mutation& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::Mutation));
+        w.writeU32(m.actor);
+        w.writeU32(m.spell);
+    }
     void operator()(const PartyVote& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::PartyVote));
         w.writeU8(m.player);
@@ -418,6 +462,43 @@ struct Encoder {
         w.writeU8(m.player);
         w.writeU32(m.ref);
         w.writeU8(m.locked ? 1 : 0);
+    }
+    void operator()(const FactionState& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::FactionState));
+        w.writeU8(m.player);
+        w.writeU32(m.faction);
+        w.writeU32(m.other);
+        w.writeU8(m.flags);
+        w.writeU32(m.violent);
+        w.writeU32(m.nonViolent);
+        w.writeU8(m.reaction);
+    }
+    void operator()(const StoryEvent& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::StoryEvent));
+        w.writeU8(m.player);
+        w.writeU8(static_cast<std::uint8_t>(m.kind));
+        w.writeU32(m.a);
+        w.writeU32(m.b);
+        w.writeFloat(m.value);
+    }
+    void operator()(const WorldSwitch& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::WorldSwitch));
+        w.writeU8(m.player);
+        w.writeU32(m.ref);
+        w.writeU32(m.base);
+        w.writeU8(static_cast<std::uint8_t>(m.kind));
+        w.writeU8(m.value);
+    }
+    void operator()(const SettlementFact& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::SettlementFact));
+        w.writeU8(m.player);
+        w.writeU8(static_cast<std::uint8_t>(m.kind));
+        for (const FactRef* f : {&m.subject, &m.x, &m.y}) {
+            w.writeU8(f->maker);
+            w.writeU32(f->ref);
+        }
+        w.writeU32(m.a);
+        w.writeFloat(m.value);
     }
     void operator()(const TriggerEnter& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::TriggerEnter));
@@ -705,6 +786,37 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.weather = r.readU32();
             m.gameHour = r.readFloat();
             m.timeScale = r.readFloat();
+            m.daysPassed = r.readFloat();
+            m.year = r.readU16();
+            m.month = r.readU8();
+            m.day = r.readU8();
+            m.region = r.readU32();
+            m.skyAgeSec = r.readU16();
+            if (!std::isfinite(m.gameHour) || !std::isfinite(m.timeScale) || !std::isfinite(m.daysPassed)) return std::nullopt;
+            out = m;
+            break;
+        }
+        case MsgType::TimeSkip: {
+            TimeSkip m;
+            m.player = r.readU8();
+            m.phase = static_cast<TimeSkipPhase>(r.readU8());
+            m.hours = r.readFloat();
+            m.have = r.readU8();
+            m.need = r.readU8();
+            if (!validTimeSkip(m)) return std::nullopt;
+            out = m;
+            break;
+        }
+        case MsgType::MapMarkers: {
+            MapMarkers m;
+            m.player = r.readU8();
+            const std::size_t n = r.readU8();
+            if (n > kMaxMarkersPerMessage) return std::nullopt;
+            m.markers.resize(n);
+            for (auto& k : m.markers) {
+                k.ref = r.readU32();
+                k.flags = r.readU8();
+            }
             out = m;
             break;
         }
@@ -904,6 +1016,32 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             out = m;
             break;
         }
+        case MsgType::PlayerFx: {
+            PlayerFx m;
+            m.player = r.readU8();
+            m.light = r.readU8() != 0;
+            m.slow = r.readFloat();
+            const auto n = r.readU8();
+            if (n > kMaxFxChems) return std::nullopt;
+            for (int i = 0; i < n && !r.overflowed(); ++i) m.chems.push_back(r.readU32());
+            out = std::move(m);
+            break;
+        }
+        case MsgType::LimbsOff: {
+            LimbsOff m;
+            m.player = r.readU8();
+            m.actor = r.readU32();
+            m.limbs = r.readU32();
+            out = m;
+            break;
+        }
+        case MsgType::Mutation: {
+            Mutation m;
+            m.actor = r.readU32();
+            m.spell = r.readU32();
+            out = m;
+            break;
+        }
         case MsgType::PartyVote: {
             PartyVote m;
             m.player = r.readU8();
@@ -925,6 +1063,55 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.player = r.readU8();
             m.ref = r.readU32();
             m.locked = r.readU8() != 0;
+            out = m;
+            break;
+        }
+        case MsgType::FactionState: {
+            FactionState m;
+            m.player = r.readU8();
+            m.faction = r.readU32();
+            m.other = r.readU32();
+            m.flags = r.readU8();
+            m.violent = r.readU32();
+            m.nonViolent = r.readU32();
+            m.reaction = r.readU8();
+            out = m;
+            break;
+        }
+        case MsgType::StoryEvent: {
+            StoryEvent m;
+            m.player = r.readU8();
+            m.kind = static_cast<StoryKind>(r.readU8());
+            m.a = r.readU32();
+            m.b = r.readU32();
+            m.value = r.readFloat();
+            if (!validStoryEvent(m)) return std::nullopt;
+            out = m;
+            break;
+        }
+        case MsgType::WorldSwitch: {
+            WorldSwitch m;
+            m.player = r.readU8();
+            m.ref = r.readU32();
+            m.base = r.readU32();
+            m.kind = static_cast<SwitchKind>(r.readU8());
+            m.value = r.readU8();
+            if (!validWorldSwitch(m)) return std::nullopt;
+            out = m;
+            break;
+        }
+        case MsgType::SettlementFact: {
+            SettlementFact m;
+            m.player = r.readU8();
+            m.kind = static_cast<FactKind>(r.readU8());
+            for (FactRef* f : {&m.subject, &m.x, &m.y}) {
+                f->maker = r.readU8();
+                f->ref = r.readU32();
+            }
+            m.a = r.readU32();
+            m.value = r.readFloat();
+            if (!std::isfinite(m.value)) return std::nullopt;
+            if (m.kind < FactKind::Value || m.kind > FactKind::Link) return std::nullopt;
             out = m;
             break;
         }

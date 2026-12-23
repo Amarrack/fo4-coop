@@ -30,5 +30,11 @@ void apply(const OpenState& o);
 void onFrame();
 // The session is over (game thread).
 void clear();
+// For settlements.h (switches, powered doors and gates that were built have another id in
+// every game, so they are named there). Game thread.
+// 1 open or on, 0 closed or off, -1: it has no open and close of its own.
+int  openStateOf(RE::TESObjectREFR* ref);
+// The game's own "set open state" on a loaded reference, with its animation. False: it has none.
+bool setOpenState(RE::TESObjectREFR* ref, bool open);
 
 }  // namespace wp::plugin::doors
