@@ -15,6 +15,7 @@
 #include "scenes.h"
 #include "talks.h"
 #include "switches.h"
+#include "settlements.h"
 #include "workshop.h"
 #include "xp.h"
 #include "triggers.h"
@@ -187,6 +188,9 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::workshop::configure(settings);
             wp::plugin::workshop::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::workshop::onFrame(); });
+            // Settlements and companions with the host's as the truth: ratings, jobs, wires, switches, affinity.
+            wp::plugin::settlements::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::settlements::onFrame(); });
             wp::plugin::radio::configure(settings);
             wp::plugin::radio::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::radio::onFrame(); });

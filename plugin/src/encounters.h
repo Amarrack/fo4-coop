@@ -18,7 +18,13 @@
 //    our own game's actor of a role shows the host's actor of that role (no copy is
 //    placed), and things are known under the host's id.
 //
-// INI encounter_sync, encounter_mirror, encounter_skip_code.
+// Settlement attacks and the Minutemen's radiant quests are rolled the same way (the
+// settlement script and Preston ask the story manager), so they get the same treatment
+// (host_quests, host_quest_names): a guest's game passes them over unless the host's game
+// runs them. A settlement attack the host's game runs is then asked of the guest's game at
+// the same workbench, and its attackers are paired with the host's by role.
+//
+// INI encounter_sync, encounter_mirror, encounter_skip_code, host_quests, host_quest_names.
 #include <cstdint>
 #include <string>
 #include <vector>

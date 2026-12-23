@@ -7,9 +7,11 @@
 #include <format>
 #include <map>
 #include <mutex>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 
+#include "intro_skip.h"
 #include "npcs.h"
 #include "triggers.h"
 
@@ -23,6 +25,7 @@ constexpr std::size_t   kAcceptVisitor = 0x4D;   // BGSStoryManagerTreeForm::Acc
 constexpr int           kStartTries = 3;
 
 std::atomic<bool> g_on{true}, g_mirror{true}, g_installed{false}, g_hooked{false}, g_guest{false}, g_host{false};
+std::atomic<bool> g_hostQuests{true};  // host_quests: settlement attacks and radiant quests are the host's to start
 std::atomic<int>  g_skipCode{0};  // encounter_skip_code: what "passed over, go on" is to the story manager
 std::atomic<int>  g_passedOver{0}, g_offered{0}, g_hookLogs{0};
 
@@ -32,7 +35,12 @@ std::vector<Encounter>            g_out;
 std::vector<std::string>          g_debug;
 
 // Game thread only from here.
-std::vector<RE::TESQuest*> g_quests;  // every random-encounter quest of the game
+std::vector<RE::TESQuest*> g_quests;  // every random-encounter quest of the game, and every other host-rolled one
+// The other quests only the host's game may start (host_quest_names: settlement attacks,
+// the Minutemen's radiant quests). Filled once in install(), only read afterwards (the
+// story manager's thread reads it too).
+std::unordered_set<std::uint32_t> g_hostRolled;
+std::vector<std::string>          g_hostPatterns;  // under g_mtx
 
 struct Told {  // host: what the guests were told about one running encounter
     bool                       running = false;
@@ -50,6 +58,7 @@ struct Wanted {  // guest: one of the host's encounters
     bool                       runningHere = false, ranHere = false, gaveUpLogged = false, noBoxLogged = false;
     std::size_t                pairedActors = 0, pairedThings = 0, unpaired = 0;
     bool                       rolesNew = true;
+    bool                       otherLogged = false;
 };
 std::unordered_map<std::uint32_t, Wanted> g_wanted;
 clock::time_point g_lookAt{};
@@ -66,6 +75,32 @@ std::string nameOf(RE::TESQuest* q) {
     return name.empty() ? std::format("{} ({:08X})", editorId(q), q->GetFormID())
                         : std::format("'{}' ({} {:08X})", name, editorId(q), q->GetFormID());
 }
+
+// "Workshop*Attack*" against an editor ID, letter case ignored; * stands for anything.
+bool glob(std::string_view pattern, std::string_view text) {
+    std::size_t p = 0, t = 0, star = std::string_view::npos, mark = 0;
+    const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; };
+    while (t < text.size()) {
+        if (p < pattern.size() && pattern[p] == '*') {
+            star = p++;
+            mark = t;
+        } else if (p < pattern.size() && lower(pattern[p]) == lower(text[t])) {
+            ++p;
+            ++t;
+        } else if (star != std::string_view::npos) {
+            p = star + 1;
+            t = ++mark;
+        } else {
+            return false;
+        }
+    }
+    while (p < pattern.size() && pattern[p] == '*') ++p;
+    return p == pattern.size();
+}
+
+bool hostRolled(RE::TESQuest* q) { return q && g_hostRolled.count(q->GetFormID()) != 0; }
+
+const char* kindOf(RE::TESQuest* q) { return hostRolled(q) ? "settlement attack or radiant quest" : "random encounter"; }
 
 bool running(RE::TESQuest* q) { return q && (q->data.flags & kFlagRunning) != 0; }
 
@@ -130,8 +165,10 @@ bool allowed(std::uint32_t quest) {
 // host's game isn't running is passed over, so the box's script can only get the host's.
 struct VisitHook {
     static std::int32_t thunk(RE::TESQuest* q, void* visitor) {
-        if (!g_on.load(std::memory_order_relaxed) || !q || !isEncounterQuestId(editorId(q))) return original(q, visitor);
-        if (g_guest.load(std::memory_order_relaxed) && triggers::encountersHostOnly() && !allowed(q->GetFormID())) {
+        if (!g_on.load(std::memory_order_relaxed) || !q) return original(q, visitor);
+        const bool other = hostRolled(q);
+        if (!other && !isEncounterQuestId(editorId(q))) return original(q, visitor);
+        if (g_guest.load(std::memory_order_relaxed) && (other || triggers::encountersHostOnly()) && !allowed(q->GetFormID())) {
             ++g_passedOver;
             if (g_hookLogs++ < 60)
                 LOG_D(Sync, "encounters: the story manager offered {} in our game; the host's game isn't running it, "
@@ -203,10 +240,11 @@ void lookHost(clock::time_point now) {
                 auto* form = RE::TESForm::GetFormByID(r.ref);
                 actors += form && form->As<RE::Actor>() ? 1 : 0;
             }
-            LOG_I(Sync, "encounters: our game runs random encounter {} (stage {}, flags {:04X}), started from box {}; "
+            LOG_I(Sync, "encounters: our game runs {} {} (stage {}, flags {:04X}), started from box {}; "
                         "{} references fill its roles ({} actors). Every guest's game is to run the same one",
-                  nameOf(q), q->currentStage, q->data.flags,
-                  t.trigger ? std::format("{:08X}", t.trigger) : std::string("UNKNOWN (no role holds a random-encounter box)"),
+                  kindOf(q), nameOf(q), q->currentStage, q->data.flags,
+                  t.trigger ? std::format("{:08X}", t.trigger)
+                            : std::string(hostRolled(q) ? "none (not a box's)" : "UNKNOWN (no role holds a random-encounter box)"),
                   roles.size(), actors);
             publish();
         } else if (changed && g_logs++ < 200) {
@@ -254,12 +292,65 @@ void forget(std::uint32_t quest, Wanted& w) {
     g_allowed.erase(quest);
 }
 
+// Guest: a settlement attack the host's game runs is asked of our own game too, the way the
+// game's own settlement script asks for one (WorkshopParentScript.TriggerAttack on the same
+// workbench): the story manager then may only pick the host's quest. Its attackers are
+// paired with the host's by role, like a random encounter's. Any other host-rolled quest
+// (a Minutemen radiant quest) is not started here: its stages come over the quest sync.
+void startHostRolled(RE::TESQuest* q, Wanted& w, clock::time_point now) {
+    std::string_view ed = editorId(q);
+    const bool attack = glob("*Attack*", ed);
+    if (!attack) {
+        if (!w.otherLogged)
+            LOG_I(Sync, "encounters: the host's game runs {}; our game may start it now too (it never starts one of its "
+                        "own); until it does, its actors are shown as the host's and its stages come over the quest sync",
+                  nameOf(q));
+        w.otherLogged = true;
+        return;
+    }
+    if (w.tries >= 2 || now < w.nextTry) {
+        if (w.tries >= 2 && now >= w.nextTry && !w.gaveUpLogged) {
+            w.gaveUpLogged = true;
+            ++g_failedHere;
+            LOG_W(Sync, "encounters: the host's settlement attack {} did NOT start in our game after 2 tries; its "
+                        "attackers are shown as the host's actors, without our own game's quest",
+                  nameOf(q));
+        }
+        return;
+    }
+    std::uint32_t bench = 0;
+    for (const auto& r : w.roles) {
+        if (r.ref >= 0xFF000000u) continue;
+        auto* form = RE::TESForm::GetFormByID(r.ref);
+        auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
+        if (ref && !ref->As<RE::Actor>() && ref->extraList && ref->extraList->HasType(RE::EXTRA_DATA_TYPE::kWorkshop)) {
+            bench = r.ref;
+            break;
+        }
+    }
+    if (!bench) {
+        if (!w.noBoxLogged)
+            LOG_I(Sync, "encounters: the host's settlement attack {} names no workbench among its {} roles (yet); not "
+                        "started here",
+                  nameOf(q), w.roles.size());
+        w.noBoxLogged = true;
+        return;
+    }
+    ++w.tries;
+    w.nextTry = now + std::chrono::seconds(10);
+    const auto cmd = std::format("cqf WorkshopParent \"WorkshopParentScript.TriggerAttack\" {:08X} 50", bench);
+    intro_skip::runConsole(cmd);
+    LOG_I(Sync, "encounters: the host's game runs settlement attack {} at workbench {:08X}; our game is asked for an "
+                "attack there (try {} of 2: {}), and may only start that one",
+          nameOf(q), bench, w.tries, cmd);
+}
+
 void lookGuest(clock::time_point now) {
     for (auto it = g_wanted.begin(); it != g_wanted.end();) {
         auto& w = it->second;
         auto* q = RE::TESForm::GetFormByID<RE::TESQuest>(it->first);
         if (!q || now - w.heardAt > std::chrono::seconds(25)) {
-            if (q) LOG_I(Sync, "encounters: the host said nothing about {} for 25 s; taken as over", nameOf(q));
+            if (q) LOG_I(Sync, "encounters: the host said nothing about {} {} for 25 s; taken as over", kindOf(q), nameOf(q));
             forget(it->first, w);
             it = g_wanted.erase(it);
             publish();
@@ -286,7 +377,9 @@ void lookGuest(clock::time_point now) {
             LOG_I(Sync, "encounters: {} is over in our game (the host's still runs)", nameOf(q));
             publish();
         } else if (!w.ranHere && g_mirror && g_hooked) {
-            if (!w.trigger) {
+            if (!w.trigger && hostRolled(q)) {
+                startHostRolled(q, w, now);
+            } else if (!w.trigger) {
                 if (!w.noBoxLogged)
                     LOG_W(Sync, "encounters: the host runs {} but could not say from which box; not started here, "
                                 "only its actors are shown",
@@ -326,6 +419,9 @@ void configure(const Settings& s) {
     g_on = s.encounterSync;
     g_mirror = s.encounterMirror;
     g_skipCode = s.encounterSkipCode;
+    g_hostQuests = s.hostQuests;
+    std::scoped_lock lock(g_mtx);
+    g_hostPatterns = s.hostQuestNames;
 }
 
 void install() {
@@ -337,8 +433,34 @@ void install() {
         return;
     }
     if (auto* data = RE::TESDataHandler::GetSingleton()) {
-        for (auto* q : data->GetFormArray<RE::TESQuest>())
-            if (q && isEncounterQuestId(editorId(q))) g_quests.push_back(q);
+        std::string names;
+        std::vector<std::string> patterns;
+        {
+            std::scoped_lock lock(g_mtx);
+            patterns = g_hostPatterns;
+        }
+        for (auto* q : data->GetFormArray<RE::TESQuest>()) {
+            if (!q) continue;
+            if (isEncounterQuestId(editorId(q))) {
+                g_quests.push_back(q);
+                continue;
+            }
+            if (!g_hostQuests) continue;
+            for (const auto& pattern : patterns) {
+                if (pattern.empty() || !glob(pattern, editorId(q))) continue;
+                g_quests.push_back(q);
+                g_hostRolled.insert(q->GetFormID());
+                if (names.size() < 1500) names += std::format(" {}", editorId(q));
+                break;
+            }
+        }
+        if (g_hostQuests)
+            LOG_I(Sync, "encounters: {} quests are the host's game's alone to start (host_quests = 1, host_quest_names): "
+                        "settlement attacks and radiant quests. A guest's game passes them over unless the host's runs "
+                        "them:{}",
+                  g_hostRolled.size(), names.empty() ? " NONE FOUND (check host_quest_names)" : names);
+        else
+            LOG_I(Sync, "encounters: host_quests 0; every game rolls its own settlement attacks and radiant quests");
     }
     REL::Relocation<std::uintptr_t> vtbl{RE::VTABLE::TESQuest[0]};
     VisitHook::original = vtbl.write_vfunc(kAcceptVisitor, VisitHook::thunk);
@@ -365,13 +487,13 @@ void apply(const Encounter& e) {
     if (!g_on) return;
     auto* q = RE::TESForm::GetFormByID<RE::TESQuest>(e.quest);
     if (!q) {
-        LOG_W(Sync, "encounters: the host runs random encounter {:08X}, which our game doesn't have", e.quest);
+        LOG_W(Sync, "encounters: the host runs quest {:08X}, which our game doesn't have", e.quest);
         return;
     }
     const auto it = g_wanted.find(e.quest);
     if (!e.running) {
         if (it == g_wanted.end()) return;
-        LOG_I(Sync, "encounters: the host's random encounter {} is over{}", nameOf(q),
+        LOG_I(Sync, "encounters: the host's {} {} is over{}", kindOf(q), nameOf(q),
               running(q) ? " (ours ends by itself when its place unloads)" : "");
         forget(e.quest, it->second);
         g_wanted.erase(it);
@@ -385,7 +507,7 @@ void apply(const Encounter& e) {
             std::scoped_lock lock(g_mtx);
             g_allowed.insert(e.quest);
         }
-        LOG_I(Sync, "encounters: the host's game runs random encounter {} from box {} ({} role references){}", nameOf(q),
+        LOG_I(Sync, "encounters: the host's game runs {} {} from box {} ({} role references){}", kindOf(q), nameOf(q),
               e.trigger ? std::format("{:08X}", e.trigger) : std::string("unknown"), e.roles.size(),
               running(q) ? "; ours runs it already" : "");
         publish();

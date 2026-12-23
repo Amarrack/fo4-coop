@@ -373,6 +373,8 @@ A stack of up to three frames on the left edge of the HUD, one per other player,
 
 - Any player can enter Workshop mode at a settlement the party owns, and several can build there at the same time against one shared build limit. Each placement, move or scrap is a request the host confirms, then broadcasts with the object's form, position and rotation.
 - The workshop's stored junk, resources (food, water, defense, power), settlers and supply lines live in the host's save and stay in sync for everyone. Everyone can see and use the same workbench inventory.
+- As built (untested in game): the host's game reads the workbench's values of every settlement a player stands in and each guest sets its own workbench the same; who a bed, crop or guard post belongs to is the host's, and a guest's assigning is a request the host's game carries out with the game's own settlement script; wires are told with their two ends and strung again in every game, so each game's own power grid gives the same result; switches and powered doors share their on/off state; a guest's turret is placed in the host's game, which is the one that fights.
+- Settlement attacks and the Minutemen's radiant quests are rolled by the host's game only, the same way as random encounters: a guest's game passes them over unless the host's game runs them.
 
 ### Co-op VATS (Fallout 76 style)
 
@@ -394,6 +396,7 @@ A stack of up to three frames on the left edge of the HUD, one per other player,
 - Co-op sessions start with no companions. Guests can never recruit one; their "come with me" dialogue options are hidden.
 - The host can turn on one companion (Dogmeat included) for quests that require one, and quest scripts that force a companion onto the player give it to the host.
 - A host's companion is a host-owned NPC like any other: it syncs to everyone, and it does not count toward enemy scaling.
+- As built (untested in game): the host's commands to a companion are seen by everyone because the companion is a host-owned NPC; its affinity values are copied to the same character in each guest's game, with "liked that" shown there. A guest's own deeds do not move affinity yet.
 
 ### Enemy scaling with party size
 

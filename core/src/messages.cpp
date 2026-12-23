@@ -432,6 +432,17 @@ struct Encoder {
         w.writeU8(static_cast<std::uint8_t>(m.kind));
         w.writeU8(m.value);
     }
+    void operator()(const SettlementFact& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::SettlementFact));
+        w.writeU8(m.player);
+        w.writeU8(static_cast<std::uint8_t>(m.kind));
+        for (const FactRef* f : {&m.subject, &m.x, &m.y}) {
+            w.writeU8(f->maker);
+            w.writeU32(f->ref);
+        }
+        w.writeU32(m.a);
+        w.writeFloat(m.value);
+    }
     void operator()(const TriggerEnter& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::TriggerEnter));
         w.writeU8(m.player);
@@ -956,6 +967,21 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.kind = static_cast<SwitchKind>(r.readU8());
             m.value = r.readU8();
             if (!validWorldSwitch(m)) return std::nullopt;
+            out = m;
+            break;
+        }
+        case MsgType::SettlementFact: {
+            SettlementFact m;
+            m.player = r.readU8();
+            m.kind = static_cast<FactKind>(r.readU8());
+            for (FactRef* f : {&m.subject, &m.x, &m.y}) {
+                f->maker = r.readU8();
+                f->ref = r.readU32();
+            }
+            m.a = r.readU32();
+            m.value = r.readFloat();
+            if (!std::isfinite(m.value)) return std::nullopt;
+            if (m.kind < FactKind::Value || m.kind > FactKind::Link) return std::nullopt;
             out = m;
             break;
         }

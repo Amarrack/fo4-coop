@@ -29,6 +29,7 @@
 #include "shots.h"
 #include "triggers.h"
 #include "encounters.h"
+#include "settlements.h"
 #include "wp/anim_filter.h"
 #include "wp/fling.h"
 #include "wp/interpolation.h"
@@ -2216,6 +2217,13 @@ std::uint32_t ourIdOf(std::uint32_t hosts, bool weHost) {
     return hosts < 0xFF000000u ? hosts : 0;
 }
 
+std::vector<std::uint32_t> hostCompanions() {
+    std::vector<std::uint32_t> out;
+    for (const auto& [id, sent] : g_sent)
+        if (sent.companion) out.push_back(id);
+    return out;
+}
+
 std::vector<std::string> debugLines() {
     std::vector<std::string> lines;
     {
@@ -2224,6 +2232,7 @@ std::vector<std::string> debugLines() {
     }
     for (auto& line : aggro::debugLines()) lines.push_back(std::move(line));
     for (auto& line : encounters::debugLines()) lines.push_back(std::move(line));
+    for (auto& line : settlements::debugLines()) lines.push_back(std::move(line));
     for (auto& line : xp::debugLines()) lines.push_back(std::move(line));
     for (auto& line : quests::debugLines()) lines.push_back(std::move(line));
     for (auto& line : rewards::debugLines()) lines.push_back(std::move(line));

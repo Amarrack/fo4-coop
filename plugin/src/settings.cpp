@@ -45,6 +45,26 @@ bool companionKey(Settings& s, const std::string& key, const std::string& val) {
     return true;
 }
 
+// Settlements, companions' affinity and the quests only the host's game rolls
+// (settlements.cpp, encounters.cpp). True when `key` was one of them.
+bool settlementKey(Settings& s, const std::string& key, const std::string& val) {
+    if (key == "host_quests") s.hostQuests = toBool(val);
+    else if (key == "host_quest_names") s.hostQuestNames = splitList(val);
+    else if (key == "sync_settlements") s.syncSettlements = toBool(val);
+    else if (key == "settlement_ratings") s.settlementRatings = toBool(val);
+    else if (key == "settlement_ownership") s.settlementOwnership = toBool(val);
+    else if (key == "settlement_jobs") s.settlementJobs = toBool(val);
+    else if (key == "settlement_wires") s.settlementWires = toBool(val);
+    else if (key == "settlement_switches") s.settlementSwitches = toBool(val);
+    else if (key == "settlement_turrets") s.settlementTurrets = toBool(val);
+    else if (key == "workshop_host_counts") s.workshopHostCounts = toBool(val);
+    else if (key == "companion_affinity") s.companionAffinity = toBool(val);
+    else if (key == "settlement_values") s.settlementValues = splitList(val);
+    else if (key == "companion_values") s.companionValues = splitList(val);
+    else return false;
+    return true;
+}
+
 }  // namespace
 
 namespace {
@@ -119,6 +139,7 @@ void readInto(Settings& s, const std::string& path) {
         }
         // Kept out of the chain below: MSVC refuses an else-if chain nested deeper than this.
         if (companionKey(s, key, val)) continue;
+        if (settlementKey(s, key, val)) continue;
         if (key == "mode") s.mode = val;
         else if (key == "address") s.address = val;
         else if (key == "port") s.port = static_cast<std::uint16_t>(std::stoi(val));
