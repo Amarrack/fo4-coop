@@ -11,7 +11,8 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 31;  // 31: LockState (a lock opened by a terminal, a pick or a key is open for everyone);
+inline constexpr std::uint16_t kProtocolVersion = 32;  // 32: FactionState (bounties and factions turned hostile are the same for the whole party)
+                                                       // 31: LockState (a lock opened by a terminal, a pick or a key is open for everyone);
                                                        //     Encounter (the host's random encounter runs in every guest's game too);
                                                        //     QuestReward (what a talk or a quest hands one player, every player gets)
                                                        // 30: Thrown (grenades and mines fly, lie and blow up the same for everyone)
@@ -80,6 +81,7 @@ enum class MsgType : std::uint8_t {
     QuestReward = 74,    // fixed number, for the same reason
     LockState = 80,      // fixed number, for the same reason
     Encounter = 81,      // fixed number, for the same reason
+    FactionState = 90,   // fixed number, for the same reason
 };
 
 enum class RejectReason : std::uint8_t {
@@ -496,6 +498,24 @@ struct LockState {
     bool          locked = false;
     bool          operator==(const LockState&) const = default;
 };
+// How a faction stands towards the party, or towards another faction, changed in one
+// player's game: a bounty (crime gold) with a town's guards, a faction made the player's
+// enemy or expelling them, two factions set at war or at peace by a quest. The party
+// shares one standing, so every other game sets the same. `other` is 0 for the stance
+// towards the players (flags, bounty); otherwise it is the second faction and `reaction`
+// is how `faction` treats it. `player` is whose game saw it (the host fills it in for
+// guests); kNoPlayer marks how things stand in the host's game, told to who joins later.
+struct FactionState {
+    static constexpr std::uint8_t kExpelled = 1, kEnemy = 2;   // flags
+    PlayerId      player = kNoPlayer;
+    std::uint32_t faction = 0;
+    std::uint32_t other = 0;
+    std::uint8_t  flags = 0;        // other == 0: kExpelled | kEnemy
+    std::uint32_t violent = 0;      // other == 0: bounty for violent crimes
+    std::uint32_t nonViolent = 0;   // other == 0: bounty for theft, trespass, pickpocketing
+    std::uint8_t  reaction = 0;     // other != 0: 0 neutral, 1 enemy, 2 ally, 3 friend
+    bool          operator==(const FactionState&) const = default;
+};
 // A guest's character walked into a trigger box of the world (the invisible boxes that
 // start an ambush, wake creatures that burrow out of the ground, spawn an encounter or
 // move a quest on). The guest's own game does NOT run it: it is sent to the host, whose
@@ -713,7 +733,7 @@ using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, H
                              ObjectRest, ObjectGone, Shots, WorldState, PlayerLife, StimpakRequest,
                              StimpakUsed, RespawnRequest, PartyRespawn, PlayerArea, ContainerChange,
                              ContainerContents, Collected, OpenState, TriggerEnter, Destruction, QuestProgress,
-                             RadioLine, KillXp, CatchUp, NpcGear, WorkshopChange, Thrown, QuestReward, LockState, Encounter>;
+                             RadioLine, KillXp, CatchUp, NpcGear, WorkshopChange, Thrown, QuestReward, LockState, Encounter, FactionState>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

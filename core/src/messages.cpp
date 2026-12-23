@@ -406,6 +406,16 @@ struct Encoder {
         w.writeU32(m.ref);
         w.writeU8(m.locked ? 1 : 0);
     }
+    void operator()(const FactionState& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::FactionState));
+        w.writeU8(m.player);
+        w.writeU32(m.faction);
+        w.writeU32(m.other);
+        w.writeU8(m.flags);
+        w.writeU32(m.violent);
+        w.writeU32(m.nonViolent);
+        w.writeU8(m.reaction);
+    }
     void operator()(const TriggerEnter& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::TriggerEnter));
         w.writeU8(m.player);
@@ -896,6 +906,18 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.player = r.readU8();
             m.ref = r.readU32();
             m.locked = r.readU8() != 0;
+            out = m;
+            break;
+        }
+        case MsgType::FactionState: {
+            FactionState m;
+            m.player = r.readU8();
+            m.faction = r.readU32();
+            m.other = r.readU32();
+            m.flags = r.readU8();
+            m.violent = r.readU32();
+            m.nonViolent = r.readU32();
+            m.reaction = r.readU8();
             out = m;
             break;
         }

@@ -8,7 +8,9 @@
 #include "rewards.h"
 #include "containers.h"
 #include "doors.h"
+#include "crimes.h"
 #include "locks.h"
+#include "vendors.h"
 #include "workshop.h"
 #include "xp.h"
 #include "triggers.h"
@@ -152,6 +154,12 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::locks::configure(settings);
             wp::plugin::locks::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::locks::onFrame(); });
+            wp::plugin::vendors::configure(settings);
+            wp::plugin::vendors::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::vendors::onFrame(); });
+            wp::plugin::crimes::configure(settings);
+            wp::plugin::crimes::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::crimes::onFrame(); });
             wp::plugin::xp::configure(settings);
             wp::plugin::xp::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::xp::onFrame(); });

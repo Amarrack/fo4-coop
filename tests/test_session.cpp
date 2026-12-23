@@ -2264,3 +2264,68 @@ TEST_CASE("thrown: a grenade one player throws flies, lies and blows up for ever
     bytes[4] = 9;                            // no such phase
     CHECK(!decode(bytes).has_value());
 }
+
+TEST_CASE("factions: a bounty or a faction turned hostile in one game is the same for the whole party, also for who joins later") {
+    std::vector<FactionState> hostHeard, aHeard, bHeard, cHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb, cCb;
+    hostCb.onFactionState = [&](const FactionState& f) { hostHeard.push_back(f); };
+    aCb.onFactionState = [&](const FactionState& f) { aHeard.push_back(f); };
+    bCb.onFactionState = [&](const FactionState& f) { bHeard.push_back(f); };
+    cCb.onFactionState = [&](const FactionState& f) { cHeard.push_back(f); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb), c(*cNet, cfg("C", 7), cCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    const std::uint32_t town = 0x00002CB4, bos = 0x0005DE41, players = 0x0001C21C;
+    // A guest is seen stealing: a bounty of 25 with the town's guards.
+    a.sendFactionState(FactionState{kNoPlayer, town, 0, 0, 0, 25, 0});
+    pump();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK((hostHeard[0] == FactionState{a.playerId(), town, 0, 0, 0, 25, 0}));
+    CHECK(aHeard.empty());                   // not back to who did it
+    REQUIRE(bHeard.size() == 1);
+    CHECK((bHeard[0] == hostHeard[0]));
+
+    // The host attacks a guard (the bounty grows), and a quest sets a faction against the players.
+    host.sendFactionState(FactionState{kNoPlayer, town, 0, FactionState::kEnemy, 1000, 25, 0});
+    host.sendFactionState(FactionState{kNoPlayer, bos, players, 0, 0, 0, 1});
+    host.sendFactionState(FactionState{kNoPlayer, 0, 0, 0, 0, 0, 0});        // no faction: not sent
+    host.sendFactionState(FactionState{kNoPlayer, bos, players, 0, 0, 0, 9}); // no such reaction: not sent
+    pump();
+    CHECK(hostHeard.size() == 1);
+    REQUIRE(aHeard.size() == 2);
+    CHECK((aHeard[0] == FactionState{kHostPlayer, town, 0, FactionState::kEnemy, 1000, 25, 0}));
+    CHECK((aHeard[1] == FactionState{kHostPlayer, bos, players, 0, 0, 0, 1}));
+    CHECK(bHeard.size() == 3);
+
+    // Who joins later hears how things stand now: one word per faction (and pair), the latest.
+    c.join("host");
+    pump();
+    REQUIRE(cHeard.size() == 2);
+    CHECK(std::any_of(cHeard.begin(), cHeard.end(), [&](const FactionState& f) {
+        return f == FactionState{kNoPlayer, town, 0, FactionState::kEnemy, 1000, 25, 0};
+    }));
+    CHECK(std::any_of(cHeard.begin(), cHeard.end(),
+                      [&](const FactionState& f) { return f == FactionState{kNoPlayer, bos, players, 0, 0, 0, 1}; }));
+
+    const auto back = decode(encode(FactionState{3, town, bos, 3, 70000, 12, 2}));
+    REQUIRE(back.has_value());
+    CHECK((std::get<FactionState>(*back) == FactionState{3, town, bos, 3, 70000, 12, 2}));
+    CHECK(isReliable(FactionState{}));
+}

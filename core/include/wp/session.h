@@ -84,6 +84,8 @@ struct SessionCallbacks {
     std::function<void(const OpenState&)>                onOpenState;
     // A lock was opened or locked again in another player's game (see LockState).
     std::function<void(const LockState&)>                onLockState;
+    // A bounty or a faction's stance changed in another player's game (see FactionState).
+    std::function<void(const FactionState&)>             onFactionState;
     // A quest moved on in another player's game (or, on joining, earlier this session:
     // `late`): our game does the same to its own copy (see QuestProgress).
     std::function<void(const QuestProgress&)>            onQuest;
@@ -251,6 +253,8 @@ public:
     void sendOpenState(std::uint32_t ref, bool open);
     // A lock our own game saw opened (or locked again): see LockState.
     void sendLockState(std::uint32_t ref, bool locked);
+    // A bounty or a faction's stance our own game saw change: see FactionState.
+    void sendFactionState(FactionState f);
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
     // names a shooter we don't simulate is left out.
@@ -371,6 +375,10 @@ private:
     // Which locks were opened or locked again this session, per reference: told to whoever joins later.
     std::unordered_map<std::uint32_t, bool> lockStates_;
     void noteLockState(const LockState& l);
+    // How each faction stands towards the party and towards other factions, as last heard
+    // (key: faction, other): told to whoever joins later.
+    std::map<std::pair<std::uint32_t, std::uint32_t>, FactionState> factionStates_;
+    void noteFactionState(const FactionState& f);
     // How far each breakable thing is broken (highest stage heard): told to whoever joins later.
     std::unordered_map<std::uint32_t, std::uint8_t> destruction_;
     // False when the stage is no news (we already had it or a higher one).
@@ -459,6 +467,8 @@ public:
     void sendOpenState(std::uint32_t ref, bool open);
     // A lock our own game saw opened (or locked again): see LockState.
     void sendLockState(std::uint32_t ref, bool locked);
+    // A bounty or a faction's stance our own game saw change: see FactionState.
+    void sendFactionState(FactionState f);
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
     // names a shooter we don't simulate is left out.
