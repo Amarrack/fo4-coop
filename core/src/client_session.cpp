@@ -180,6 +180,8 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (door->player != id_ && cb_.onOpenState) cb_.onOpenState(*door);
     } else if (auto* lock = std::get_if<LockState>(&*msg)) {
         if (lock->player != id_ && lock->ref && cb_.onLockState) cb_.onLockState(*lock);
+    } else if (auto* fac = std::get_if<FactionState>(&*msg)) {
+        if (fac->player != id_ && fac->faction && fac->reaction <= 3 && cb_.onFactionState) cb_.onFactionState(*fac);
     } else if (auto* thrown = std::get_if<Thrown>(&*msg)) {
         if (thrown->player != id_ && cb_.onThrown) cb_.onThrown(*thrown);
     } else if (auto* built = std::get_if<WorkshopChange>(&*msg)) {
@@ -360,6 +362,11 @@ void ClientSession::sendWorkshop(WorkshopChange change) {
     if (state_ != State::InSession || change.what == BuildChange::AllTold || !change.ref) return;
     change.player = id_;
     send(change);
+}
+void ClientSession::sendFactionState(FactionState f) {
+    if (state_ != State::InSession || !f.faction || f.reaction > 3) return;
+    f.player = id_;
+    send(f);
 }
 void ClientSession::sendLockState(std::uint32_t ref, bool locked) {
     if (state_ == State::InSession && ref) send(LockState{id_, ref, locked});

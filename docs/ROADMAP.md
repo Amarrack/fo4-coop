@@ -172,7 +172,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] ⬜ Placed mines, tripwires, traps and turrets
 - [ ] ⬜ Active effects: chems, poison, fire, radiation on every actor
 - [ ] ⬜ Chems, food and water used on a teammate
-- [ ] ⬜ Crime, bounties and hostility from guest actions
+- [ ] 🧪 Crime, bounties and hostility: a bounty any player earns, a faction that turns on the players and factions a quest sets at war are the same in every game; the host's game decides how things stand at the start (`sync_crimes`, protocol 32). Built, untested. Not yet: which factions each player's character is a member of
 - [ ] ⬜ Cell resets, respawn timers and corpse cleanup on the host's clock
 
 ### Objects and furniture
@@ -202,8 +202,8 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] ⬜ Shared kill credit for quests and bounties
 - [ ] ⬜ Scripted scenes: offer to teleport to the player who was moved
 - [ ] ⬜ Companions: host only, off by default; companion commands for the owner
-- [ ] ⬜ Shared faction and companion reputation
-- [ ] ⬜ Simultaneous vendor trading, synced vendor stock and caps
+- [ ] 🔨 Shared faction and companion reputation: faction standing is shared (`sync_crimes`); companion affinity is not
+- [ ] 🧪 Simultaneous vendor trading, synced vendor stock and caps: each buy and sale is done to the vendor's chest in every game, and the host's chest is the truth, restocks included (`sync_vendors`). Built, untested. Not yet: vendors whose shop was assigned while playing (settlement stores), a barter screen that is already open does not refresh when someone else buys, legendary effects on sold items
 - [ ] ⬜ Full Survival rules and Survival alerts on party frames
 - [ ] ⬜ Radiation, chems and addictions on party frames
 - [ ] ⬜ Holotape and terminal sharing

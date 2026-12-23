@@ -78,6 +78,9 @@ void clear();
 // `meters` of our own character or of another player's stand-in. Game thread. Works with
 // object sync switched off too. (For containers.h.)
 std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyContainers(float meters);
+// Game thread. Living actors (not players or stand-ins) loaded within `meters` of any
+// player, also those the game created while playing. (For vendors.h.)
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyLiving(float meters);
 // Game thread. Dead actors (not players or stand-ins) within `meters` of any player, also
 // those the game created while playing: what their bodies hold is looted like a container.
 std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyBodies(float meters);

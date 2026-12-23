@@ -8,7 +8,9 @@
 #include "rewards.h"
 #include "containers.h"
 #include "doors.h"
+#include "crimes.h"
 #include "locks.h"
+#include "vendors.h"
 #include "workshop.h"
 #include "xp.h"
 #include "triggers.h"
@@ -139,6 +141,8 @@ void CoopService::configure(const Settings& s) {
     rewards::configure(s);
     doors::configure(s);
     locks::configure(s);
+    vendors::configure(s);
+    crimes::configure(s);
     xp::configure(s);
     destruction::configure(s);
     throwables::configure(s);
@@ -175,6 +179,8 @@ void CoopService::start(const Settings& s) {
     rewards::configure(s);
     doors::configure(s);
     locks::configure(s);
+    vendors::configure(s);
+    crimes::configure(s);
     xp::configure(s);
     destruction::configure(s);
     throwables::configure(s);
@@ -734,6 +740,7 @@ void CoopService::Impl::run(std::stop_token stop) {
     };
     cb.onOpenState = [](const OpenState& o) { main_thread::postKeep([o] { doors::apply(o); }); };
     cb.onLockState = [](const LockState& l) { main_thread::postKeep([l] { locks::apply(l); }); };
+    cb.onFactionState = [](const FactionState& f) { main_thread::postKeep([f] { crimes::apply(f); }); };
     // A quest moved on in another player's game: ours does the same (see quests.h).
     cb.onQuest = [&names](const QuestProgress& q) {
         std::string who;
@@ -1127,6 +1134,12 @@ void CoopService::Impl::run(std::stop_token stop) {
                 if (host) host->sendKillXp(k.actor, k.xp);
                 else guest->sendKillXp(k.actor, k.xp);
             }
+            // Bounties and faction stances our game saw change (the host's whole table at first).
+            crimes::setHost(host.has_value());
+            for (const auto& f : crimes::take()) {
+                if (host) host->sendFactionState(f);
+                else guest->sendFactionState(f);
+            }
             // Locks our game saw opened or locked again (before the doors: a gate is unlocked
             // before it swings open).
             for (const auto& l : locks::take()) {
@@ -1468,6 +1481,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         rewards::clear();
         doors::clear();
         locks::clear();
+        crimes::clear();
         xp::clear();
         triggers::clear();
         encounters::clear();

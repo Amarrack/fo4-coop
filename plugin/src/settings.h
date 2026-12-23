@@ -193,6 +193,8 @@ struct Settings {
     std::vector<std::string> questSkip = {"MQ101*", "COM*", "Followers"};  // editor IDs never shared; * = starts with
     bool                     syncDoors = true;       // doors, fridges and lids a player opens or closes do the same on every PC
     bool                     syncLocks = true;       // a lock opened in one game (terminal, lockpick, key) is open in every game
+    bool                     syncVendors = true;     // vendor stock, caps and sold items are the same in every game (vendors.h)
+    bool                     syncCrimes = true;      // bounties and factions turned hostile are shared by the party (crimes.h)
     bool                     syncThrows = true;           // a thrown grenade or laid mine flies, lies and blows up the same in every game
     bool                     standinGrenadeDefuse = true; // the grenade our game launches for a stand-in loses its explosion and is removed
     bool                     syncDestruction = true; // barrels, cars... that burn or blow up in one game do so in every game

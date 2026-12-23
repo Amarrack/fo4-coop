@@ -2014,6 +2014,19 @@ std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyBodies(float meters) {
         true);
 }
 
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyLiving(float meters) {
+    std::vector<RE::Actor*> standIns;
+    for (const auto& s : Puppets::get().standIns()) standIns.push_back(s.actor);
+    return nearbyRefs(
+        meters, true, 400,
+        [&standIns](RE::TESObjectREFR* ref, RE::TESBoundObject*) {
+            auto* actor = ref->As<RE::Actor>();
+            return actor && actor->lifeState == 0 && actor != RE::PlayerCharacter::GetSingleton() &&
+                   std::find(standIns.begin(), standIns.end(), actor) == standIns.end();
+        },
+        true);
+}
+
 std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyLocks(float meters) {
     return nearbyRefs(meters, false, 600, [](RE::TESObjectREFR* ref, RE::TESBoundObject*) {
         return !ref->As<RE::Actor>() && ref->extraList && ref->extraList->HasType(RE::EXTRA_DATA_TYPE::kLock);

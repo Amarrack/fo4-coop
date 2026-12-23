@@ -244,6 +244,12 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         noteLockState(*lock);
         if (cb_.onLockState) cb_.onLockState(*lock);
         broadcast(*lock, peer.id);
+    } else if (auto* fac = std::get_if<FactionState>(&*msg)) {
+        if (!fac->faction || fac->reaction > 3) return;
+        fac->player = peer.id;            // a player speaks for itself only
+        noteFactionState(*fac);
+        if (cb_.onFactionState) cb_.onFactionState(*fac);
+        broadcast(*fac, peer.id);
     } else if (auto* broke = std::get_if<Destruction>(&*msg)) {
         if (!broke->ref || !broke->stage) return;
         broke->player = peer.id;          // a player speaks for itself only
@@ -468,6 +474,11 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
     for (auto q : quests_) {
         q.late = true;
         sendTo(peer, q);
+    }
+    // Bounties and how the factions stand, as the host's game and the party left them.
+    for (auto [key, f] : factionStates_) {
+        f.player = kNoPlayer;
+        sendTo(peer, f);
     }
     // Doors, fridges and lids players opened (or closed again) before this player came.
     // Locks first: a gate is unlocked before it swings open.
@@ -903,6 +914,18 @@ void HostSession::noteOpenState(const OpenState& o) {
 
 void HostSession::noteLockState(const LockState& l) {
     if (lockStates_.size() < 20000 || lockStates_.count(l.ref)) lockStates_[l.ref] = l.locked;
+}
+
+void HostSession::noteFactionState(const FactionState& f) {
+    const auto key = std::make_pair(f.faction, f.other);
+    if (factionStates_.size() < 20000 || factionStates_.count(key)) factionStates_[key] = f;
+}
+
+void HostSession::sendFactionState(FactionState f) {
+    if (!f.faction || f.reaction > 3) return;
+    f.player = kHostPlayer;
+    noteFactionState(f);
+    broadcast(f);
 }
 
 void HostSession::sendLockState(std::uint32_t ref, bool locked) {
