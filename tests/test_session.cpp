@@ -2525,6 +2525,217 @@ TEST_CASE("thrown: a grenade one player throws flies, lies and blows up for ever
     CHECK(!decode(bytes).has_value());
 }
 
+TEST_CASE("the host's date, weather region and sky age travel with its clock") {
+    WorldState s{0x001C3D5Eu, 23.9f, 20.f};
+    s.daysPassed = 41.996f;
+    s.year = 2287;
+    s.month = 12;
+    s.day = 3;
+    s.region = 0x000E2C6D;
+    s.skyAgeSec = 700;
+    const auto back = decode(encode(s));
+    REQUIRE(back.has_value());
+    CHECK(std::get<WorldState>(*back) == s);
+}
+
+TEST_CASE("sleeping: the time passes once every player has slept or waited, for the first asker's hours") {
+    std::vector<TimeSkip> hostHeard, aHeard, bHeard;
+    std::uint32_t ms = 1000;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb;
+    hostCb.onTimeSkip = [&](const TimeSkip& t) { hostHeard.push_back(t); };
+    aCb.onTimeSkip = [&](const TimeSkip& t) { aHeard.push_back(t); };
+    bCb.onTimeSkip = [&](const TimeSkip& t) { bHeard.push_back(t); };
+    auto hostCfg = cfg("Host");
+    hostCfg.clockMs = [&ms] { return ms; };
+    HostSession host(*hostNet, hostCfg, hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    a.sendTimeSkip(8.f);                     // a guest sleeps eight hours: an ask, no time passes yet
+    pump();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK((hostHeard[0] == TimeSkip{a.playerId(), TimeSkipPhase::Asked, 8.f, 1, 3}));
+    REQUIRE(bHeard.size() == 1);
+    CHECK(bHeard[0] == hostHeard[0]);
+    REQUIRE(aHeard.size() == 1);
+
+    a.sendTimeSkip(2.f);                     // the same player again: nothing new
+    host.askTimeSkip(3.f);                   // the host lies down: two of three
+    pump();
+    REQUIRE(hostHeard.size() == 2);
+    CHECK((hostHeard[1] == TimeSkip{a.playerId(), TimeSkipPhase::Asked, 8.f, 2, 3}));
+
+    b.sendTimeSkip(1.f);                     // the last one: the first asker's eight hours pass
+    pump();
+    REQUIRE(hostHeard.size() == 3);
+    CHECK((hostHeard[2] == TimeSkip{a.playerId(), TimeSkipPhase::Passed, 8.f, 0, 0}));
+    REQUIRE(aHeard.size() == 3);
+    CHECK(aHeard[2] == hostHeard[2]);
+    CHECK(bHeard.back() == hostHeard[2]);
+
+    host.askTimeSkip(6.f);                   // a new ask that nobody answers runs out
+    pump();
+    REQUIRE(hostHeard.size() == 4);
+    CHECK((hostHeard[3] == TimeSkip{kHostPlayer, TimeSkipPhase::Asked, 6.f, 1, 3}));
+    ms += 119000;
+    pump();
+    CHECK(hostHeard.size() == 4);
+    ms += 2000;
+    pump();
+    REQUIRE(hostHeard.size() == 5);
+    CHECK((hostHeard[4] == TimeSkip{kHostPlayer, TimeSkipPhase::Lapsed, 6.f, 0, 0}));
+    CHECK(aHeard.back() == hostHeard[4]);
+
+    // A guest cannot make the time pass by itself, and nonsense is not sent or not read.
+    a.sendTimeSkip(0.f);
+    a.sendTimeSkip(500.f);
+    pump();
+    CHECK(hostHeard.size() == 5);
+    CHECK_FALSE(decode(encode(TimeSkip{1, TimeSkipPhase::Passed, 99.f, 0, 0})).has_value());
+    const auto back = decode(encode(TimeSkip{2, TimeSkipPhase::Asked, 7.5f, 1, 2}));
+    REQUIRE(back.has_value());
+    CHECK((std::get<TimeSkip>(*back) == TimeSkip{2, TimeSkipPhase::Asked, 7.5f, 1, 2}));
+    CHECK(isReliable(TimeSkip{}));
+}
+
+TEST_CASE("sleeping: the player who had not slept leaves, or one sleeper is enough by setting") {
+    std::vector<TimeSkip> hostHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb;
+    hostCb.onTimeSkip = [&](const TimeSkip& t) { hostHeard.push_back(t); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub);
+    auto a = std::make_unique<ClientSession>(*aNet, cfg("A", 7));
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            if (a) a->update(now);
+        }
+    };
+    a->join("host");
+    pump();
+    host.askTimeSkip(5.f);
+    pump();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK(hostHeard[0].phase == TimeSkipPhase::Asked);
+    a->leave();
+    pump();
+    pump();
+    REQUIRE(hostHeard.size() == 2);
+    CHECK((hostHeard[1] == TimeSkip{kHostPlayer, TimeSkipPhase::Passed, 5.f, 0, 0}));
+
+    // timeSkipNeedsAll off: any player's sleep passes the time at once.
+    std::vector<TimeSkip> heard2;
+    auto hub2 = makeLoopbackHub();
+    auto net2 = makeLoopbackTransport(hub2);
+    auto c2 = cfg("Host");
+    c2.timeSkipNeedsAll = false;
+    SessionCallbacks cb2;
+    cb2.onTimeSkip = [&](const TimeSkip& t) { heard2.push_back(t); };
+    HostSession host2(*net2, c2, cb2);
+    REQUIRE(host2.start(27015));
+    auto gNet = makeLoopbackTransport(hub2);
+    ClientSession g(*gNet, cfg("G", 7));
+    g.join("host");
+    for (Tick t = 1; t <= 3; ++t) { host2.update(t); g.update(t); }
+    g.sendTimeSkip(4.f);
+    for (Tick t = 4; t <= 6; ++t) { host2.update(t); g.update(t); }
+    REQUIRE(heard2.size() == 1);
+    CHECK((heard2[0] == TimeSkip{g.playerId(), TimeSkipPhase::Passed, 4.f, 0, 0}));
+}
+
+TEST_CASE("map markers: a place one player finds is on everyone's map, also for who joins later") {
+    std::vector<MapMarkers> hostHeard, aHeard, bHeard, cHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb, cCb;
+    hostCb.onMapMarkers = [&](const MapMarkers& m) { hostHeard.push_back(m); };
+    aCb.onMapMarkers = [&](const MapMarkers& m) { aHeard.push_back(m); };
+    bCb.onMapMarkers = [&](const MapMarkers& m) { bHeard.push_back(m); };
+    cCb.onMapMarkers = [&](const MapMarkers& m) { cHeard.push_back(m); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb), c(*cNet, cfg("C", 7), cCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    const std::uint32_t sanctuary = 0x0002BE7F, concord = 0x0002BE80, lexington = 0x0002BE81;
+    const std::uint8_t seen = kMarkerVisible, found = kMarkerVisible | kMarkerCanTravel;
+    host.sendMapMarkers({{sanctuary, found}, {concord, seen}});   // what the host's save has
+    pump();
+    REQUIRE(aHeard.size() == 1);
+    CHECK((aHeard[0] == MapMarkers{kHostPlayer, {{sanctuary, found}, {concord, seen}}}));
+    CHECK(hostHeard.empty());
+
+    // A guest tells its own: only what is new for the party goes on (Concord can now be
+    // travelled to, Lexington is new; Sanctuary everyone has).
+    a.sendMapMarkers({{sanctuary, found}, {concord, found}, {lexington, seen}, {0, found}, {0x1234, 0}});
+    pump();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK((hostHeard[0] == MapMarkers{a.playerId(), {{concord, found}, {lexington, seen}}}));
+    REQUIRE(bHeard.size() == 2);
+    CHECK(bHeard[1] == hostHeard[0]);
+    CHECK(aHeard.size() == 1);               // not back to who told it
+
+    host.sendMapMarkers({{lexington, seen}}); // no news: nothing goes out
+    pump();
+    CHECK(aHeard.size() == 1);
+    CHECK(bHeard.size() == 2);
+
+    c.join("host");                           // a late joiner gets the party's whole map
+    pump();
+    REQUIRE(cHeard.size() == 1);
+    CHECK(cHeard[0].player == kNoPlayer);
+    auto got = cHeard[0].markers;
+    std::sort(got.begin(), got.end(), [](const MarkerState& x, const MarkerState& y) { return x.ref < y.ref; });
+    CHECK((got == std::vector<MarkerState>{{sanctuary, found}, {concord, found}, {lexington, seen}}));
+
+    // More than one message's worth is split, never cut.
+    std::vector<MarkerState> many;
+    for (std::uint32_t i = 0; i < 450; ++i) many.push_back({0x00100000 + i, found});
+    host.sendMapMarkers(many);
+    pump();
+    std::size_t total = 0;
+    for (std::size_t i = 1; i < cHeard.size(); ++i) total += cHeard[i].markers.size();
+    CHECK(total == 450);
+
+    const auto back = decode(encode(MapMarkers{3, {{concord, found}}}));
+    REQUIRE(back.has_value());
+    CHECK((std::get<MapMarkers>(*back) == MapMarkers{3, {{concord, found}}}));
+    CHECK(isReliable(MapMarkers{}));
+}
+
 TEST_CASE("fx, limbs, mutations: a player's light and chems, limbs shot off and a mutated legendary reach everyone") {
     std::vector<PlayerFx> hostFx, aFx, bFx, cFx;
     std::vector<LimbsOff> hostLimbs, aLimbs, bLimbs, cLimbs;

@@ -199,6 +199,10 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (limbs->player != id_ && limbs->actor && limbs->limbs && cb_.onLimbsOff) cb_.onLimbsOff(*limbs);
     } else if (auto* mut = std::get_if<Mutation>(&*msg)) {
         if (mut->actor && cb_.onMutation) cb_.onMutation(*mut);
+    } else if (auto* skip = std::get_if<TimeSkip>(&*msg)) {
+        if (cb_.onTimeSkip) cb_.onTimeSkip(*skip);
+    } else if (auto* places = std::get_if<MapMarkers>(&*msg)) {
+        if (places->player != id_ && !places->markers.empty() && cb_.onMapMarkers) cb_.onMapMarkers(*places);
     } else if (auto* thrown = std::get_if<Thrown>(&*msg)) {
         if (thrown->player != id_ && cb_.onThrown) cb_.onThrown(*thrown);
     } else if (auto* built = std::get_if<WorkshopChange>(&*msg)) {
@@ -396,6 +400,17 @@ void ClientSession::sendFact(SettlementFact fact) {
     fact.player = id_;
     send(fact);
 }
+void ClientSession::sendTimeSkip(float hours) {
+    const TimeSkip t{id_, TimeSkipPhase::Asked, hours, 0, 0};
+    if (state_ == State::InSession && validTimeSkip(t) && hours > 0.f) send(t);
+}
+
+void ClientSession::sendMapMarkers(std::vector<MarkerState> markers) {
+    if (state_ != State::InSession || markers.empty()) return;
+    if (markers.size() > kMaxMarkersPerMessage) markers.resize(kMaxMarkersPerMessage);
+    send(MapMarkers{id_, std::move(markers)});
+}
+
 void ClientSession::sendLockState(std::uint32_t ref, bool locked) {
     if (state_ == State::InSession && ref) send(LockState{id_, ref, locked});
 }

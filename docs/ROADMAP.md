@@ -107,7 +107,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] 🧪 Doors, fridges and lids open and close for everyone (PR 3)
 - [ ] 🧪 Magazines and bobbleheads shared by the whole party, late joiners too (PR 2; the design table puts this in Phase 3); the world copy someone picked up is switched off in every game, an extra copy picked up anyway is taken back (protocol 26)
 - [x] ✅ Weather from the host
-- [ ] 🔨 Time of day from the host: sent, but the host's time scale read 0 once; needs a check
+- [ ] 🧪 Time of day from the host: hour, date and days passed, sent at once when the host's clock jumps (PR 84)
 
 ### Dying and healing
 
@@ -154,10 +154,10 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] ⬜ NPC ownership handoff for split-up players
 - [ ] ⬜ Party fast travel with a ready check (not on Survival)
 - [ ] ⬜ Shared map discovery and fast travel points
-- [ ] ⬜ Shared map markers and pings, ping wheel
+- [ ] 🔨 Shared map markers and pings, ping wheel: found places and fast travel unlocks are shared, late joiners included (PR 84, untested); pings not built
 - [ ] ⬜ Teleport to party (cooldown; not in combat or Survival)
-- [ ] ⬜ Exact time and weather for everyone (one clock, one sky)
-- [ ] ⬜ Party sleep and wait: lying in a bed is the yes
+- [ ] 🧪 Exact time and weather for everyone (one clock, one sky): whole calendar from the host; a harmful or out-of-region host weather is not forced on a guest (PR 84)
+- [ ] 🧪 Party sleep and wait: lying in a bed is the yes; the first sleeper's hours pass once everyone has slept or waited, two-minute limit, INI `party_sleep` (PR 84)
 - [ ] 🧪 Quest stage and objective mirroring: a stage, objective or completion in any player's game is done in every game, and each game pays its own player the quest's XP and rewards; late joiners catch up (PR 28); no longer lost while a game is paused in the Pip-Boy or loading (quest, item and world events are never dropped from the game-thread queue); what a talk hands one player (Preston's caps and fusion cells in Concord) is given to every player
 - [ ] 🧪 Synced radio: same song at the same moment: host picks each radio line, guests play it and start the scene over to be in step (PR 33, protocol 24); only stations someone hears are synced, no more restarting unheard stations or cutting songs (protocol 25)
 

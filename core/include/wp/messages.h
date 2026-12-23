@@ -11,16 +11,19 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 32;  // 32: FactionState (bounties and factions turned hostile are the same for the whole party)
+inline constexpr std::uint16_t kProtocolVersion = 32;  // 32: FactionState (bounties and factions turned hostile are the same for the whole party);
                                                        //     StoryEvent (who talks to whom, what a talk changed in the world, the host's
-                                                       //     scripted scenes, what was made at a crafting station)
+                                                       //     scripted scenes, what was made at a crafting station);
                                                        //     WorldSwitch (traps and mines disarmed or set off, switches and buttons used,
                                                        //     turrets and robots switched off or turned at a terminal, things a
-                                                       //     terminal switches on or off)
+                                                       //     terminal switches on or off);
                                                        //     SettlementFact (settlement ratings and ownership, settler jobs, wires, switches,
-                                                       //     built turrets, companion affinity: the host's are everyone's)
+                                                       //     built turrets, companion affinity: the host's are everyone's);
                                                        //     PlayerFx (a player's light, chems and slowed time), LimbsOff (limbs
-                                                       //     shot off an actor), Mutation (the host's legendary enemy mutated)
+                                                       //     shot off an actor), Mutation (the host's legendary enemy mutated);
+                                                       //     WorldState carries the host's date, its weather region and how long ago it
+                                                       //     saw the sky; TimeSkip (sleeping and waiting pass the time for the whole
+                                                       //     party); MapMarkers (a place one player finds is on everyone's map)
                                                        // 31: LockState (a lock opened by a terminal, a pick or a key is open for everyone);
                                                        //     Encounter (the host's random encounter runs in every guest's game too);
                                                        //     QuestReward (what a talk or a quest hands one player, every player gets)
@@ -97,6 +100,8 @@ enum class MsgType : std::uint8_t {
     PlayerFx = 110,      // fixed number, far from the other Dec 23 branches' new types (90-99)
     LimbsOff = 111,      // fixed number, for the same reason
     Mutation = 112,      // fixed number, for the same reason
+    TimeSkip = 120,      // fixed number, for the same reason
+    MapMarkers = 121,    // fixed number, for the same reason
 };
 
 enum class RejectReason : std::uint8_t {
@@ -383,12 +388,63 @@ struct NpcGear {
 // The host's sky and clock: every guest shows the same weather at the same time of day.
 // `weather` is the weather record now showing on the host (0 = unknown, leave alone);
 // `gameHour` the host's hour of the day, 0..24 (negative = unknown); `timeScale` how many
-// game minutes pass in a real one.
+// game minutes pass in a real one. `daysPassed` is the host's count of game days since
+// its game began (negative = unknown) and `year`/`month`/`day` its date as the game keeps
+// it (year 0 = unknown): with them a guest's calendar is the host's, not only its hour.
+// `region` is the weather region that weather was seen in (0 = none or unknown) and
+// `skyAgeSec` how long ago the host last stood under the open sky (0 = it does now): with
+// them a guest can tell whether the host's weather is the weather of its own place and
+// moment (the Glowing Sea's sky is not Sanctuary's; a storm the host walked indoors from
+// an hour ago is not still raging).
 struct WorldState {
     std::uint32_t weather = 0;
     float         gameHour = -1.f;
     float         timeScale = 0.f;
+    float         daysPassed = -1.f;
+    std::uint16_t year = 0;
+    std::uint8_t  month = 0;
+    std::uint8_t  day = 0;
+    std::uint32_t region = 0;
+    std::uint16_t skyAgeSec = 0;
     bool          operator==(const WorldState&) const = default;
+};
+
+// Sleeping and waiting. A player slept in a bed or waited `hours` in their own game. The
+// game clock is the host's, so that alone passes no time: the player asks (a guest sends
+// Asked to the host; the host tells everyone, with how many players have said yes, `have`
+// of `need`). Lying down is the yes: once every player has slept or waited inside the
+// time limit, the host's clock goes forward by the first asker's hours (Passed) and all
+// clocks follow it. When the limit runs out first, nothing passes (Lapsed).
+enum class TimeSkipPhase : std::uint8_t { Asked = 1, Passed, Lapsed };
+inline constexpr float kMaxTimeSkipHours = 24.f;
+struct TimeSkip {
+    PlayerId      player = kNoPlayer;   // who asked first (the host fills it in for guests)
+    TimeSkipPhase phase = TimeSkipPhase::Asked;
+    float         hours = 0.f;
+    std::uint8_t  have = 0, need = 0;   // Asked: players who said yes, players in the session
+    bool          operator==(const TimeSkip&) const = default;
+};
+inline bool validTimeSkip(const TimeSkip& t) {
+    return t.phase >= TimeSkipPhase::Asked && t.phase <= TimeSkipPhase::Lapsed && t.hours == t.hours && t.hours >= 0.f &&
+           t.hours <= kMaxTimeSkipHours;
+}
+
+// Places on the map. A map marker became known in one player's game (kMarkerVisible: it
+// shows on the map) or can be fast travelled to (kMarkerCanTravel): every other game marks
+// its own the same way, so a place one player finds is on everyone's map. The host keeps
+// what the party knows, for whoever joins later. `player`: whose game saw it (the host
+// fills it in for guests); kNoPlayer marks what was known before, told to a late joiner.
+inline constexpr std::uint8_t kMarkerVisible = 0x1, kMarkerCanTravel = 0x2;
+inline constexpr std::size_t  kMaxMarkersPerMessage = 200;
+struct MarkerState {
+    std::uint32_t ref = 0;    // the map marker's reference
+    std::uint8_t  flags = 0;  // kMarkerVisible | kMarkerCanTravel
+    bool          operator==(const MarkerState&) const = default;
+};
+struct MapMarkers {
+    PlayerId                 player = kNoPlayer;
+    std::vector<MarkerState> markers;
+    bool                     operator==(const MapMarkers&) const = default;
 };
 
 // Dying in co-op. A player whose character runs out of health goes down and stays down
@@ -902,7 +958,7 @@ using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, H
                              StimpakUsed, RespawnRequest, PartyRespawn, PlayerArea, ContainerChange,
                              ContainerContents, Collected, OpenState, TriggerEnter, Destruction, QuestProgress,
                              RadioLine, KillXp, CatchUp, NpcGear, WorkshopChange, Thrown, QuestReward, LockState, Encounter, FactionState,
-                             StoryEvent, WorldSwitch, SettlementFact, PlayerFx, LimbsOff, Mutation>;
+                             StoryEvent, WorldSwitch, SettlementFact, PlayerFx, LimbsOff, Mutation, TimeSkip, MapMarkers>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

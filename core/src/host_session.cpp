@@ -38,6 +38,7 @@ bool HostSession::start(std::uint16_t port) {
 void HostSession::update(Tick now) {
     now_ = now;
     for (const auto& copy : events_.due()) broadcast(copy);
+    checkTimeSkip();
     TransportEvent ev;
     while (transport_.poll(ev)) {
         switch (ev.type) {
@@ -296,6 +297,14 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         if (!limbs->limbs) return;
         if (cb_.onLimbsOff) cb_.onLimbsOff(*limbs);
         broadcast(*limbs, peer.id);
+    } else if (auto* skip = std::get_if<TimeSkip>(&*msg)) {
+        // A guest only ever asks; what passes is the host's to say.
+        if (skip->phase == TimeSkipPhase::Asked && skip->hours > 0.f) noteTimeSkip(peer.id, skip->hours);
+    } else if (auto* places = std::get_if<MapMarkers>(&*msg)) {
+        MapMarkers news{peer.id, noteMarkers(places->markers)};  // a player speaks for itself only
+        if (news.markers.empty()) return;
+        if (cb_.onMapMarkers) cb_.onMapMarkers(news);
+        broadcast(news, peer.id);
     } else if (auto* broke = std::get_if<Destruction>(&*msg)) {
         if (!broke->ref || !broke->stage) return;
         broke->player = peer.id;          // a player speaks for itself only
@@ -550,6 +559,8 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
         f.player = kNoPlayer;
         sendTo(peer, f);
     }
+    // The places the party has on its map.
+    sendMarkersTo(peer);
 }
 
 void HostSession::sendCatchUp(Peer& peer) {
@@ -581,6 +592,8 @@ void HostSession::sendCatchUp(Peer& peer) {
         f.player = kNoPlayer;
         sendTo(peer, f);
     }
+    // The map: a save loaded behind that loading screen may know fewer places.
+    sendMarkersTo(peer);
     log(LogLevel::Debug, std::format("host: told player {} again: {} locks, {} doors/lids, {} broken things, {} items taken from the world, "
                                      "{} built or moved and {} scrapped settlement objects",
                                      static_cast<int>(peer.id), lockStates_.size(), openStates_.size(), destruction_.size(), gone,
@@ -889,6 +902,95 @@ PartyRespawn HostSession::respawn(PlayerId player, std::uint32_t place) {
 void HostSession::sendWorld(const WorldState& world) {
     world_ = world;
     broadcast(world);
+}
+
+std::vector<MarkerState> HostSession::noteMarkers(const std::vector<MarkerState>& markers) {
+    std::vector<MarkerState> news;
+    for (const auto& m : markers) {
+        const std::uint8_t flags = m.flags & (kMarkerVisible | kMarkerCanTravel);
+        if (!m.ref || !flags) continue;
+        if (markers_.size() >= 5000 && !markers_.count(m.ref)) continue;
+        auto& known = markers_[m.ref];
+        if ((known | flags) == known) continue;  // the party has it already
+        known |= flags;
+        news.push_back({m.ref, known});
+        if (news.size() >= kMaxMarkersPerMessage) break;
+    }
+    return news;
+}
+
+void HostSession::sendMapMarkers(const std::vector<MarkerState>& markers) {
+    for (std::size_t at = 0; at < markers.size(); at += kMaxMarkersPerMessage) {
+        const auto end = std::min(markers.size(), at + kMaxMarkersPerMessage);
+        MapMarkers news{kHostPlayer, noteMarkers({markers.begin() + at, markers.begin() + end})};
+        if (!news.markers.empty()) broadcast(news);
+    }
+}
+
+void HostSession::sendMarkersTo(Peer& peer) {
+    MapMarkers all{kNoPlayer, {}};
+    for (const auto& [ref, flags] : markers_) {
+        all.markers.push_back({ref, flags});
+        if (all.markers.size() == kMaxMarkersPerMessage) {
+            sendTo(peer, all);
+            all.markers.clear();
+        }
+    }
+    if (!all.markers.empty()) sendTo(peer, all);
+}
+
+void HostSession::askTimeSkip(float hours) {
+    if (hours > 0.f && validTimeSkip(TimeSkip{kHostPlayer, TimeSkipPhase::Asked, hours, 0, 0})) noteTimeSkip(kHostPlayer, hours);
+}
+
+void HostSession::tellTimeSkip(const TimeSkip& t) {
+    broadcast(t);
+    if (cb_.onTimeSkip) cb_.onTimeSkip(t);
+}
+
+void HostSession::noteTimeSkip(PlayerId by, float hours) {
+    if (!cfg_.timeSkipNeedsAll) {
+        log(LogLevel::Info, std::format("host: player {} slept or waited {:.1f} hours; the time passes for everyone", static_cast<int>(by), hours));
+        skipAsk_.reset();
+        tellTimeSkip(TimeSkip{by, TimeSkipPhase::Passed, hours, 0, 0});
+        return;
+    }
+    if (!skipAsk_) {
+        skipAsk_ = SkipAsk{by, hours, {}, nowMs()};
+        log(LogLevel::Info, std::format("host: player {} slept or waited {:.1f} hours; the time passes once everyone has", static_cast<int>(by), hours));
+    }
+    const bool added = skipAsk_->yes.insert(by).second;
+    checkTimeSkip();
+    // Still open: everyone hears how far it is (the first ask, and each new yes).
+    if (skipAsk_ && added) {
+        std::size_t players = 1;
+        for (const auto& [conn, peer] : peers_)
+            if (peer.id != kNoPlayer) ++players;
+        tellTimeSkip(TimeSkip{skipAsk_->first, TimeSkipPhase::Asked, skipAsk_->hours, static_cast<std::uint8_t>(skipAsk_->yes.size()),
+                              static_cast<std::uint8_t>(players)});
+    }
+}
+
+// Passes the time once every player now in the session has said yes (someone who had not
+// may have left), drops the ask when its time limit is over.
+void HostSession::checkTimeSkip() {
+    if (!skipAsk_) return;
+    bool all = skipAsk_->yes.count(kHostPlayer) != 0;
+    for (const auto& [conn, peer] : peers_)
+        if (peer.id != kNoPlayer && !skipAsk_->yes.count(peer.id)) all = false;
+    if (all) {
+        const TimeSkip passed{skipAsk_->first, TimeSkipPhase::Passed, skipAsk_->hours, 0, 0};
+        log(LogLevel::Info, std::format("host: every player has slept or waited; {:.1f} hours pass (player {} asked first)",
+                                        passed.hours, static_cast<int>(passed.player)));
+        skipAsk_.reset();
+        tellTimeSkip(passed);
+    } else if (nowMs() - skipAsk_->atMs > cfg_.timeSkipWindowMs) {
+        const TimeSkip lapsed{skipAsk_->first, TimeSkipPhase::Lapsed, skipAsk_->hours, 0, 0};
+        log(LogLevel::Info, std::format("host: not every player slept or waited in time; no time passes (player {} had asked)",
+                                        static_cast<int>(lapsed.player)));
+        skipAsk_.reset();
+        tellTimeSkip(lapsed);
+    }
 }
 
 void HostSession::sendObjectGone(std::uint32_t ref, PlayerId owner) {

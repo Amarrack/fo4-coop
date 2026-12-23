@@ -19,6 +19,7 @@
 #include "fx.h"
 #include "gore.h"
 #include "legendary.h"
+#include "map_markers.h"
 #include "workshop.h"
 #include "xp.h"
 #include "triggers.h"
@@ -158,6 +159,7 @@ void CoopService::configure(const Settings& s) {
     fx::configure(s);
     gore::configure(s);
     legendary::configure(s);
+    map_markers::configure(s);
     xp::configure(s);
     destruction::configure(s);
     throwables::configure(s);
@@ -204,6 +206,7 @@ void CoopService::start(const Settings& s) {
     fx::configure(s);
     gore::configure(s);
     legendary::configure(s);
+    map_markers::configure(s);
     xp::configure(s);
     destruction::configure(s);
     throwables::configure(s);
@@ -638,6 +641,7 @@ void CoopService::Impl::run(std::stop_token stop) {
     cfg.playerName = settings.name;
     cfg.snapshotRepeat = std::clamp(settings.snapshotRepeat, 0, 3);
     cfg.eventRepeat = std::clamp(settings.eventRepeat, 0, 3);
+    cfg.timeSkipNeedsAll = settings.partySleep != 0;
     {
         // How far in the past the others are shown: the INI gives milliseconds.
         const double tickMs = 1000.0 / kTickRate;
@@ -785,6 +789,21 @@ void CoopService::Impl::run(std::stop_token stop) {
     cb.onPlayerFx = [](const PlayerFx& f) { main_thread::postKeep([f] { fx::apply(f); }); };
     cb.onLimbsOff = [](const LimbsOff& l) { main_thread::postKeep([l] { gore::apply(l); }); };
     cb.onMutation = [](const Mutation& m) { main_thread::postKeep([m] { legendary::apply(m); }); };
+    // Places on another player's map: on ours too (see map_markers.h).
+    cb.onMapMarkers = [&names](const MapMarkers& m) {
+        std::string who;
+        if (m.player != kNoPlayer) {
+            const auto it = names.find(m.player);
+            who = it != names.end() ? it->second : std::format("Player {}", static_cast<int>(m.player));
+        }
+        main_thread::postKeep([m, who] { map_markers::apply(m, who); });
+    };
+    // Sleeping and waiting: asked for, passed for the party, or run out (see world_sync.h).
+    cb.onTimeSkip = [&names, &ownPlayer](const TimeSkip& t) {
+        const auto it = names.find(t.player);
+        const std::string who = it != names.end() ? it->second : std::format("Player {}", static_cast<int>(t.player));
+        main_thread::postKeep([t, who, ours = t.player == ownPlayer] { world_sync::onTimeSkip(t, who, ours); });
+    };
     // A quest moved on in another player's game: ours does the same (see quests.h).
     cb.onQuest = [&names](const QuestProgress& q) {
         std::string who;
@@ -1062,6 +1081,7 @@ void CoopService::Impl::run(std::stop_token stop) {
             main_thread::post([isHost = host.has_value()] { world_sync::sessionStarted(isHost); });
         }
         if (host && inSession && world_sync::enabled()) {
+            if (world_sync::takeSendNow()) nextWorldRead = tick;  // the sky or the clock jumped
             if (tick >= nextWorldRead) {
                 nextWorldRead = tick + static_cast<Tick>(5 * kTickRate);
                 main_thread::post([box = worldBox] {
@@ -1213,6 +1233,16 @@ void CoopService::Impl::run(std::stop_token stop) {
                     if (host) host->sendStory(e.kind, e.a, e.b, e.value);
                     else guest->sendStory(e.kind, e.a, e.b, e.value);
                 }
+            // Places our own game has on its map that the party did not have.
+            if (auto places = map_markers::take(); !places.empty()) {
+                if (host) host->sendMapMarkers(places);
+                else guest->sendMapMarkers(std::move(places));
+            }
+            // Our own character slept in a bed or waited: the party is asked (see world_sync.h).
+            for (const float hours : world_sync::takeSkips()) {
+                if (host) host->askTimeSkip(hours);
+                else guest->sendTimeSkip(hours);
+            }
             // Doors, fridges and lids our own character opened or closed.
             for (const auto& d : doors::take()) {
                 if (host) host->sendOpenState(d.ref, d.open);
@@ -1568,6 +1598,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         fx::clear();
         gore::clear();
         legendary::clear();
+        map_markers::clear();
         xp::clear();
         triggers::clear();
         encounters::clear();
