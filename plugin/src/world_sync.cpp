@@ -39,6 +39,7 @@ bool              g_host = false;
 bool              g_haveLast = false;        // g_last is what the calendar said a frame ago
 GameDate          g_last{};
 bool              g_measuring = false;       // the sleep/wait menu is, or just was, open
+bool              g_wasLoading = false;
 GameDate          g_menuStart{};             // the calendar when it opened
 clock::time_point g_menuAt{}, g_lastJump{};
 int               g_skipLogs = 0, g_dateSets = 0;
@@ -378,7 +379,14 @@ void onFrame() {
     if (load_watch::loading()) {
         g_haveLast = false;
         g_measuring = false;
+        g_wasLoading = true;
         return;
+    }
+    // The host comes out of a loading screen (a fast travel passes hours, a loaded save has
+    // its own date): the guests get the clock and sky now.
+    if (g_wasLoading) {
+        g_wasLoading = false;
+        if (g_host) g_sendNow = true;
     }
     // The host's sky: a new weather under the open sky goes to the guests at once, so a
     // storm starts for everyone in the same second, not up to five later.
