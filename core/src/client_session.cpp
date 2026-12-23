@@ -180,6 +180,8 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (door->player != id_ && cb_.onOpenState) cb_.onOpenState(*door);
     } else if (auto* lock = std::get_if<LockState>(&*msg)) {
         if (lock->player != id_ && lock->ref && cb_.onLockState) cb_.onLockState(*lock);
+    } else if (auto* sw = std::get_if<WorldSwitch>(&*msg)) {
+        if (sw->player != id_ && validWorldSwitch(*sw) && cb_.onWorldSwitch) cb_.onWorldSwitch(*sw);
     } else if (auto* thrown = std::get_if<Thrown>(&*msg)) {
         if (thrown->player != id_ && cb_.onThrown) cb_.onThrown(*thrown);
     } else if (auto* built = std::get_if<WorkshopChange>(&*msg)) {
@@ -358,6 +360,11 @@ void ClientSession::sendThrown(Thrown thrown) {
 }
 void ClientSession::sendWorkshop(WorkshopChange change) {
     if (state_ != State::InSession || change.what == BuildChange::AllTold || !change.ref) return;
+    change.player = id_;
+    send(change);
+}
+void ClientSession::sendWorldSwitch(WorldSwitch change) {
+    if (state_ != State::InSession || !validWorldSwitch(change)) return;
     change.player = id_;
     send(change);
 }

@@ -1620,6 +1620,81 @@ TEST_CASE("doors and fridges: what one player opens or closes reaches everyone e
     CHECK(isReliable(OpenState{}));
 }
 
+TEST_CASE("switches: a trap, a mine, a turret or a fixture switched in one game is told to the others; who joins later hears how things stand") {
+    std::vector<WorldSwitch> hostHeard, aHeard, bHeard, cHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb, cCb;
+    hostCb.onWorldSwitch = [&](const WorldSwitch& s) { hostHeard.push_back(s); };
+    aCb.onWorldSwitch = [&](const WorldSwitch& s) { aHeard.push_back(s); };
+    bCb.onWorldSwitch = [&](const WorldSwitch& s) { bHeard.push_back(s); };
+    cCb.onWorldSwitch = [&](const WorldSwitch& s) { cHeard.push_back(s); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb), c(*cNet, cfg("C", 7), cCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    const std::uint32_t wire = 0x000A1B2C, wireBase = 0x0004D4F0, mine = 0x000B0001, mineBase = 0x000E56C2,
+                        turret = 0x000C0002, grid = 0x000D0003;
+    // A guest disarms a tripwire: an event for the host and the other guest, not back to it.
+    a.sendWorldSwitch({kNoPlayer, wire, wireBase, SwitchKind::Used, 0});
+    pump();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK((hostHeard[0] == WorldSwitch{a.playerId(), wire, wireBase, SwitchKind::Used, 0}));
+    CHECK(aHeard.empty());
+    REQUIRE(bHeard.size() == 1);
+    CHECK((bHeard[0] == WorldSwitch{a.playerId(), wire, wireBase, SwitchKind::Used, 0}));
+
+    // A guest switches a turret off and on its terminal turns it on everyone; the host
+    // picks up a mine; a terminal switches a laser grid off, then on again.
+    a.sendWorldSwitch({kNoPlayer, turret, 0, SwitchKind::ActorOff, 1});
+    a.sendWorldSwitch({kNoPlayer, turret, 0, SwitchKind::ActorAggression, 3});
+    host.sendWorldSwitch({kNoPlayer, mine, mineBase, SwitchKind::MineDisarmed, 0});
+    host.sendWorldSwitch({kNoPlayer, grid, 0, SwitchKind::Enabled, 0});
+    host.sendWorldSwitch({kNoPlayer, grid, 0, SwitchKind::Enabled, 1});
+    a.sendWorldSwitch({kNoPlayer, 0, 0, SwitchKind::Enabled, 1});                     // nothing: not sent
+    a.sendWorldSwitch({kNoPlayer, grid, 0, static_cast<SwitchKind>(0), 1});           // no such kind: not sent
+    pump();
+    CHECK(hostHeard.size() == 3);
+    REQUIRE(aHeard.size() == 3);
+    CHECK((aHeard[0] == WorldSwitch{kHostPlayer, mine, mineBase, SwitchKind::MineDisarmed, 0}));
+    CHECK((aHeard[2] == WorldSwitch{kHostPlayer, grid, 0, SwitchKind::Enabled, 1}));
+    CHECK(bHeard.size() == 6);
+
+    // Who joins later hears how things stand now, and nothing of the tripwire being used.
+    c.join("host");
+    pump();
+    CHECK(cHeard.size() == 4);
+    const auto heard = [&](const WorldSwitch& s) { return std::find(cHeard.begin(), cHeard.end(), s) != cHeard.end(); };
+    CHECK(heard({kNoPlayer, turret, 0, SwitchKind::ActorOff, 1}));
+    CHECK(heard({kNoPlayer, turret, 0, SwitchKind::ActorAggression, 3}));
+    CHECK(heard({kNoPlayer, mine, mineBase, SwitchKind::MineDisarmed, 0}));
+    CHECK(heard({kNoPlayer, grid, 0, SwitchKind::Enabled, 1}));
+    CHECK(std::none_of(cHeard.begin(), cHeard.end(), [](const WorldSwitch& s) { return s.kind == SwitchKind::Used; }));
+
+    const auto back = decode(encode(WorldSwitch{3, mine, mineBase, SwitchKind::MineExploded, 0}));
+    REQUIRE(back.has_value());
+    CHECK((std::get<WorldSwitch>(*back) == WorldSwitch{3, mine, mineBase, SwitchKind::MineExploded, 0}));
+    auto bad = encode(WorldSwitch{3, mine, mineBase, SwitchKind::MineExploded, 0});
+    bad[10] = 99;  // the kind byte
+    CHECK(!decode(bad).has_value());
+    CHECK(isReliable(WorldSwitch{}));
+    CHECK(switchSlot(SwitchKind::MineDisarmed) == switchSlot(SwitchKind::MineExploded));
+}
+
 TEST_CASE("locks: a lock one player's game opens is open for everyone else, also for who joins later") {
     std::vector<LockState> hostHeard, aHeard, bHeard, cHeard;
     auto hub = makeLoopbackHub();

@@ -244,6 +244,12 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         noteLockState(*lock);
         if (cb_.onLockState) cb_.onLockState(*lock);
         broadcast(*lock, peer.id);
+    } else if (auto* sw = std::get_if<WorldSwitch>(&*msg)) {
+        if (!validWorldSwitch(*sw)) return;
+        sw->player = peer.id;             // a player speaks for itself only
+        noteWorldSwitch(*sw);
+        if (cb_.onWorldSwitch) cb_.onWorldSwitch(*sw);
+        broadcast(*sw, peer.id);
     } else if (auto* broke = std::get_if<Destruction>(&*msg)) {
         if (!broke->ref || !broke->stage) return;
         broke->player = peer.id;          // a player speaks for itself only
@@ -473,6 +479,8 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
     // Locks first: a gate is unlocked before it swings open.
     for (const auto& [ref, locked] : lockStates_) sendTo(peer, LockState{kNoPlayer, ref, locked});
     for (const auto& [ref, open] : openStates_) sendTo(peer, OpenState{kNoPlayer, ref, open});
+    // Mines that are gone, fixtures switched on or off, turrets switched off or turned.
+    for (const auto& [key, sw] : switches_) sendTo(peer, sw);
     // Barrels, cars... that burnt or blew up before this player came.
     for (const auto& [ref, stage] : destruction_) sendTo(peer, Destruction{kNoPlayer, ref, stage});
     // Items of the world players took before this player came.
@@ -492,6 +500,8 @@ void HostSession::sendCatchUp(Peer& peer) {
     // Locks first: a gate is unlocked before it swings open.
     for (const auto& [ref, locked] : lockStates_) sendTo(peer, LockState{kNoPlayer, ref, locked});
     for (const auto& [ref, open] : openStates_) sendTo(peer, OpenState{kNoPlayer, ref, open});
+    // Mines that are gone, fixtures switched on or off, turrets switched off or turned.
+    for (const auto& [key, sw] : switches_) sendTo(peer, sw);
     for (const auto& [ref, stage] : destruction_) sendTo(peer, Destruction{kNoPlayer, ref, stage});
     std::size_t gone = 0;
     for (const auto& [ref, owner] : worldGone_)
@@ -903,6 +913,23 @@ void HostSession::noteOpenState(const OpenState& o) {
 
 void HostSession::noteLockState(const LockState& l) {
     if (lockStates_.size() < 20000 || lockStates_.count(l.ref)) lockStates_[l.ref] = l.locked;
+}
+
+void HostSession::noteWorldSwitch(const WorldSwitch& s) {
+    const auto slot = switchSlot(s.kind);
+    if (!slot) return;  // a use is an event, not how something stands
+    const auto key = std::make_pair(s.ref, slot);
+    if (switches_.size() >= 40000 && !switches_.count(key)) return;
+    auto kept = s;
+    kept.player = kNoPlayer;
+    switches_[key] = kept;
+}
+
+void HostSession::sendWorldSwitch(WorldSwitch change) {
+    if (!validWorldSwitch(change)) return;
+    change.player = kHostPlayer;
+    noteWorldSwitch(change);
+    broadcast(change);
 }
 
 void HostSession::sendLockState(std::uint32_t ref, bool locked) {

@@ -330,6 +330,13 @@ bool scriptSwitchToPowerArmor(RE::Actor* actor, RE::TESObjectREFR* frame);
 // own way (an actor and a power armor frame: it climbs in). A block on `ref` doesn't stop it.
 bool scriptActivateBy(RE::TESObjectREFR* ref, RE::TESObjectREFR* by);
 
+// ObjectReference.Activate(by, abDefaultProcessingOnly = false): `by` uses `ref` and the
+// scripts on `ref` hear of it (OnActivate), as when a player's character presses a switch
+// or disarms a trap (switches.h).
+bool scriptUseBy(RE::TESObjectREFR* ref, RE::TESObjectREFR* by);
+// Actor.SetUnconscious(on): a turret or robot is switched off (on) or on again.
+bool scriptSetUnconscious(RE::Actor* actor, bool on);
+
 // More of the game's own script calls, for the modules that run the host's NPCs. Game
 // thread. Each returns whether the call could be sent, not whether it did anything.
 // Places a new actor of record `baseForm` at our own character (ObjectReference.

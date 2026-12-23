@@ -219,6 +219,10 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "collectible_fallback") s.collectibleFallback = toBool(val);
         else if (key == "sync_doors") s.syncDoors = toBool(val);
         else if (key == "sync_locks") s.syncLocks = toBool(val);
+        else if (key == "sync_uses") s.syncUses = toBool(val);
+        else if (key == "sync_mines") s.syncMines = toBool(val);
+        else if (key == "sync_fixtures") s.syncFixtures = toBool(val);
+        else if (key == "sync_actor_switches") s.syncActorSwitches = toBool(val);
         else if (key == "trigger_sync") s.triggerSync = toBool(val);
         else if (key == "encounter_sync") s.encounterSync = toBool(val);
         else if (key == "encounter_scripts") s.encounterScripts = splitList(val);
