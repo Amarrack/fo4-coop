@@ -11,7 +11,9 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 31;  // 31: LockState (a lock opened by a terminal, a pick or a key is open for everyone);
+inline constexpr std::uint16_t kProtocolVersion = 32;  // 32: SettlementFact (settlement ratings and ownership, settler jobs, wires, switches,
+                                                       //     built turrets, companion affinity: the host's are everyone's)
+                                                       // 31: LockState (a lock opened by a terminal, a pick or a key is open for everyone);
                                                        //     Encounter (the host's random encounter runs in every guest's game too);
                                                        //     QuestReward (what a talk or a quest hands one player, every player gets)
                                                        // 30: Thrown (grenades and mines fly, lie and blow up the same for everyone)
@@ -80,6 +82,7 @@ enum class MsgType : std::uint8_t {
     QuestReward = 74,    // fixed number, for the same reason
     LockState = 80,      // fixed number, for the same reason
     Encounter = 81,      // fixed number, for the same reason
+    SettlementFact = 110, // fixed number, for the same reason (110-119 kept for settlements and companions)
 };
 
 enum class RejectReason : std::uint8_t {
@@ -496,6 +499,35 @@ struct LockState {
     bool          locked = false;
     bool          operator==(const LockState&) const = default;
 };
+// One thing that is so in a settlement (or about a companion), with the host's game as the
+// truth: the host tells it, remembers it for whoever joins later and for a guest past a
+// loading screen, and every guest makes its own game the same. A guest tells a wire it
+// strung and a switch it flipped (passed on to everyone) and asks for a settler's job
+// (only the host hears that; its game does it and then tells everyone how it stands).
+//
+// The subject is a reference named like in WorkshopChange: something built is (maker, ref
+// in the maker's game); a reference of the world itself or an actor is (kNoPlayer, id in
+// the host's game).
+enum class FactKind : std::uint8_t {
+    Value = 1,   // subject's actor value `a` is `value` (a workbench's ratings and ownership, a companion's affinity)
+    Wire = 2,    // subject is a wire of record `a`, strung between x and y
+    Open = 3,    // subject (a switch, a powered door, a gate that was built) is open/on when value != 0
+    Assign = 4,  // subject (a bed, a crop, a guard post, a shop) belongs to actor x (x.ref 0: to nobody)
+    Link = 5,    // subject, an actor a guest's game built (a turret), is actor x in the host's game
+};
+struct FactRef {
+    PlayerId      maker = kNoPlayer;
+    std::uint32_t ref = 0;
+    bool          operator==(const FactRef&) const = default;
+};
+struct SettlementFact {
+    PlayerId      player = kNoPlayer;  // whose game says so (the host fills it in for guests); kNoPlayer: from before
+    FactKind      kind = FactKind::Value;
+    FactRef       subject, x, y;
+    std::uint32_t a = 0;
+    float         value = 0.f;
+    bool          operator==(const SettlementFact&) const = default;
+};
 // A guest's character walked into a trigger box of the world (the invisible boxes that
 // start an ambush, wake creatures that burrow out of the ground, spawn an encounter or
 // move a quest on). The guest's own game does NOT run it: it is sent to the host, whose
@@ -713,7 +745,7 @@ using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, H
                              ObjectRest, ObjectGone, Shots, WorldState, PlayerLife, StimpakRequest,
                              StimpakUsed, RespawnRequest, PartyRespawn, PlayerArea, ContainerChange,
                              ContainerContents, Collected, OpenState, TriggerEnter, Destruction, QuestProgress,
-                             RadioLine, KillXp, CatchUp, NpcGear, WorkshopChange, Thrown, QuestReward, LockState, Encounter>;
+                             RadioLine, KillXp, CatchUp, NpcGear, WorkshopChange, Thrown, QuestReward, LockState, Encounter, SettlementFact>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

@@ -244,6 +244,25 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         noteLockState(*lock);
         if (cb_.onLockState) cb_.onLockState(*lock);
         broadcast(*lock, peer.id);
+    } else if (auto* fact = std::get_if<SettlementFact>(&*msg)) {
+        if (!fact->subject.ref) return;
+        fact->player = peer.id;           // a player speaks for itself only
+        switch (fact->kind) {
+            case FactKind::Wire:
+                // A guest names the wires of its own game only.
+                if (fact->subject.maker != peer.id || !fact->x.ref || !fact->y.ref) return;
+                [[fallthrough]];
+            case FactKind::Open:
+                noteFact(*fact);
+                if (cb_.onFact) cb_.onFact(*fact);
+                broadcast(*fact, peer.id);
+                break;
+            case FactKind::Assign:
+                // A wish: our game gives the settler the job, and then says how it stands.
+                if (cb_.onFact) cb_.onFact(*fact);
+                break;
+            default: return;  // ratings, ownership and links are the host's to say
+        }
     } else if (auto* broke = std::get_if<Destruction>(&*msg)) {
         if (!broke->ref || !broke->stage) return;
         broke->player = peer.id;          // a player speaks for itself only
@@ -479,6 +498,11 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
     for (const auto& [ref, owner] : worldGone_) sendTo(peer, ObjectGone{owner, ref});
     // What was built, moved and scrapped in the settlements.
     sendWorkshops(peer);
+    // ... and how they stand: ratings, wires, switches, who works where.
+    for (auto [key, f] : facts_) {
+        f.player = kNoPlayer;
+        sendTo(peer, f);
+    }
 }
 
 void HostSession::sendCatchUp(Peer& peer) {
@@ -500,6 +524,10 @@ void HostSession::sendCatchUp(Peer& peer) {
             ++gone;
         }
     sendWorkshops(peer);
+    for (auto [key, f] : facts_) {
+        f.player = kNoPlayer;
+        sendTo(peer, f);
+    }
     log(LogLevel::Debug, std::format("host: told player {} again: {} locks, {} doors/lids, {} broken things, {} items taken from the world, "
                                      "{} built or moved and {} scrapped settlement objects",
                                      static_cast<int>(peer.id), lockStates_.size(), openStates_.size(), destruction_.size(), gone,
@@ -565,7 +593,9 @@ bool HostSession::noteWorkshop(const WorkshopChange& c) {
                 if (scrapped_.size() >= 20000) return true;
                 return scrapped_.insert(c.ref).second;  // scrapped twice is scrapped once
             }
-            return built_.erase(key) > 0;
+            if (built_.erase(key) == 0) return false;
+            dropFactsOf(c.maker, c.ref);
+            return true;
         default: return false;
     }
 }
@@ -903,6 +933,34 @@ void HostSession::noteOpenState(const OpenState& o) {
 
 void HostSession::noteLockState(const LockState& l) {
     if (lockStates_.size() < 20000 || lockStates_.count(l.ref)) lockStates_[l.ref] = l.locked;
+}
+
+void HostSession::noteFact(const SettlementFact& f) {
+    const std::tuple<std::uint8_t, PlayerId, std::uint32_t, std::uint32_t> key{
+        static_cast<std::uint8_t>(f.kind), f.subject.maker, f.subject.ref, f.kind == FactKind::Value ? f.a : 0u};
+    // Nobody's bed needs no telling to whoever joins later.
+    if (f.kind == FactKind::Assign && !f.x.ref) {
+        facts_.erase(key);
+        return;
+    }
+    if (facts_.size() < 40000 || facts_.count(key)) facts_[key] = f;
+}
+
+// Something built is gone: so is its wire, its switch state, its owner; and a wire that hung on it.
+void HostSession::dropFactsOf(PlayerId maker, std::uint32_t ref) {
+    const FactRef gone{maker, ref};
+    for (auto it = facts_.begin(); it != facts_.end();) {
+        const auto& f = it->second;
+        if (f.subject == gone || (f.kind == FactKind::Wire && (f.x == gone || f.y == gone))) it = facts_.erase(it);
+        else ++it;
+    }
+}
+
+void HostSession::sendFact(SettlementFact fact) {
+    if (!fact.subject.ref) return;
+    fact.player = kHostPlayer;
+    noteFact(fact);
+    broadcast(fact);
 }
 
 void HostSession::sendLockState(std::uint32_t ref, bool locked) {

@@ -181,6 +181,19 @@ struct Settings {
     std::vector<std::string> encounterScripts = {"RETriggerScript"};  // encounter_scripts: scripts that mark a random-encounter box
     bool                     encounterMirror = true; // encounter_mirror: a guest's game runs the host's random encounter too (lines, trade, props)
     int                      encounterSkipCode = 0;  // encounter_skip_code: the story manager's "passed over, go on" answer
+    bool                     hostQuests = true;      // host_quests: settlement attacks and radiant quests are rolled by the host's game only
+    std::vector<std::string> hostQuestNames = {"Workshop*Attack*", "MinRecruit*", "MinRadiantOwned*"};  // host_quest_names: their editor IDs (* = anything)
+    bool                     syncSettlements = true;     // sync_settlements: settlements.h as a whole
+    bool                     settlementRatings = true;   // settlement_ratings: the host's workbench values (food, water, power, beds...) are everyone's
+    bool                     settlementOwnership = true; // settlement_ownership: a settlement the host owns can be used by a guest
+    bool                     settlementJobs = true;      // settlement_jobs: who works where and who owns which bed
+    bool                     settlementWires = true;     // settlement_wires: wires are strung the same in every game
+    bool                     settlementSwitches = true;  // settlement_switches: switches, powered doors and gates that were built
+    bool                     settlementTurrets = true;   // settlement_turrets: a guest's turret stands (and fights) in the host's game
+    bool                     workshopHostCounts = true;  // workshop_host_counts: a guest's objects count in the host's settlement
+    bool                     companionAffinity = true;   // companion_affinity: the host's companions' affinity is set in a guest's game too
+    std::vector<std::string> settlementValues = {"Workshop*"};  // settlement_values: actor values read from a workbench (editor IDs, * = anything)
+    std::vector<std::string> companionValues = {"CA_*"};        // companion_values: actor values read from a companion
     bool                     npcFetch = true;        // npc_fetch: a guest's copy standing somewhere else is brought to where the host has it
     bool                     triggerSync = true;     // a guest's walk into a trigger box (ambush, encounter) is run by the host's game only
     bool                     containerTruth = true;  // ... and a guest's containers are made to hold what the host's hold

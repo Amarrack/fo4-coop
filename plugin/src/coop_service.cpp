@@ -9,6 +9,7 @@
 #include "containers.h"
 #include "doors.h"
 #include "locks.h"
+#include "settlements.h"
 #include "workshop.h"
 #include "xp.h"
 #include "triggers.h"
@@ -143,6 +144,7 @@ void CoopService::configure(const Settings& s) {
     destruction::configure(s);
     throwables::configure(s);
     workshop::configure(s);
+    settlements::configure(s);
     radio::configure(s);
     furniture::configure(s);
     difficulty::configure(s);
@@ -179,6 +181,7 @@ void CoopService::start(const Settings& s) {
     destruction::configure(s);
     throwables::configure(s);
     workshop::configure(s);
+    settlements::configure(s);
     radio::configure(s);
     furniture::configure(s);
     difficulty::configure(s);
@@ -767,6 +770,7 @@ void CoopService::Impl::run(std::stop_token stop) {
     cb.onThrown = [](const Thrown& t) { main_thread::postKeep([t] { throwables::apply(t); }); };
     // Something another player built, moved, scrapped or stored in a settlement (see workshop.h).
     cb.onWorkshop = [](const WorkshopChange& w) { main_thread::postKeep([w] { workshop::apply(w); }); };
+    cb.onFact = [](const SettlementFact& f) { main_thread::postKeep([f] { settlements::apply(f); }); };
     // Guest: a radio line started in the host's game; ours plays the same, in step (radio.h).
     cb.onRadio = [](const RadioLine& r) { main_thread::post([r] { radio::apply(r); }); };
     // Another player's game paid kill XP: ours pays the same unless it already did (xp.h).
@@ -1177,6 +1181,12 @@ void CoopService::Impl::run(std::stop_token stop) {
                 if (host) host->sendWorkshop(w);
                 else guest->sendWorkshop(w);
             }
+            // How our settlements stand (as the host: ratings, jobs, wires, switches, our
+            // companions' affinity), or the wire, switch or job our own game changed.
+            for (const auto& f : settlements::take(ownPlayer, host.has_value())) {
+                if (host) host->sendFact(f);
+                else guest->sendFact(f);
+            }
         }
         if (objects::enabled() && inSession && ownPlayer != kNoPlayer) {
             if (tick >= nextObjectRead) {
@@ -1474,6 +1484,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         destruction::clear();
         throwables::clear();
         workshop::clear();
+        settlements::clear();
         radio::clear();
         world_sync::sessionEnded();
         difficulty::sessionEnded();

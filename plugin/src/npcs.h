@@ -102,6 +102,9 @@ void hurtPlayer(float points);
 // id of its own on a guest. 0 = no such actor known. Game thread.
 std::uint32_t hostIdOf(std::uint32_t ours, bool weHost);
 std::uint32_t ourIdOf(std::uint32_t hosts, bool weHost);
+// Host, game thread: our companions among the actors the guests are told about (their
+// reference ids). For settlements.h (affinity).
+std::vector<std::uint32_t> hostCompanions();
 
 // Lines for the F6 Debug tab and the debug summary. Any thread.
 std::vector<std::string> debugLines();

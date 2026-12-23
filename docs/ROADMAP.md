@@ -202,7 +202,8 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] ⬜ Shared kill credit for quests and bounties
 - [ ] ⬜ Scripted scenes: offer to teleport to the player who was moved
 - [ ] ⬜ Companions: host only, off by default; companion commands for the owner
-- [ ] ⬜ Shared faction and companion reputation
+- [ ] 🔨 Companion affinity: the host's companions' affinity is set in every guest's game, with "liked that" shown there; built, untested. A guest's own deeds don't move it yet
+- [ ] ⬜ Shared faction reputation
 - [ ] ⬜ Simultaneous vendor trading, synced vendor stock and caps
 - [ ] ⬜ Full Survival rules and Survival alerts on party frames
 - [ ] ⬜ Radiation, chems and addictions on party frames
@@ -217,9 +218,9 @@ desync, and the desync detector logs nothing it could not correct.
 **Gate:** public beta on Nexus Mods.
 
 - [ ] 🔨 Co-op VATS without slow motion (Fallout 76 style): step 1 built, untested (PR 27): no slowdown while picking targets, full damage taken in VATS, game clock held at x1 during shot playback, `vats:` log probe. Still to do: fire on the trigger without the cinematic playback camera; AP drain while locked on
-- [ ] 🔨 Shared settlements and Workshop mode: building, moving, scrapping and storing shared, host's settlement as the truth, guest building pays from the host's workbench; built, untested. Still to do: wires and power, built turrets, settlement ratings for objects another player built, shared build limit
-- [ ] ⬜ Settlement simulation: settlers, happiness, supply lines, production, power
-- [ ] ⬜ Workshop attack and defense alerts for everyone
+- [ ] 🔨 Shared settlements and Workshop mode: building, moving, scrapping and storing shared, host's settlement as the truth, guest building pays from the host's workbench; built, untested. Wires, switches, a guest's turrets and counting a guest's objects in the host's settlement are built, untested. Still to do: power through snapped connectors without a wire, shared build limit
+- [ ] 🔨 Settlement simulation: the host's ratings (people, food, water, power, defence, beds, happiness) and ownership shown in every game, settler jobs with the host's game deciding; built, untested. Still to do: supply lines on a guest's map, ratings of settlements nobody stands in
+- [ ] 🔨 Settlement attacks and Minutemen radiant quests rolled by the host's game only, an attack started at the same settlement in a guest's game; built, untested
 - [ ] ⬜ Co-op crafting with shared workbench junk
 - [ ] ⬜ Party stash: a supply crate in every owned settlement
 - [ ] ⬜ Power armor: damage, fusion cores, paint and mods

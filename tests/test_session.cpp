@@ -1678,6 +1678,125 @@ TEST_CASE("locks: a lock one player's game opens is open for everyone else, also
     CHECK(isReliable(LockState{}));
 }
 
+TEST_CASE("settlements: the host's facts reach everyone and who joins later; a guest's job wish reaches the host only") {
+    std::vector<SettlementFact> hostHeard, aHeard, bHeard, cHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb, cCb;
+    hostCb.onFact = [&](const SettlementFact& f) { hostHeard.push_back(f); };
+    aCb.onFact = [&](const SettlementFact& f) { aHeard.push_back(f); };
+    bCb.onFact = [&](const SettlementFact& f) { bHeard.push_back(f); };
+    cCb.onFact = [&](const SettlementFact& f) { cHeard.push_back(f); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb), c(*cNet, cfg("C", 7), cCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    const std::uint32_t bench = 0x000250FE, food = 0x00000331, settler = 0xFF001234;
+    SettlementFact rating;
+    rating.kind = FactKind::Value;
+    rating.subject = {kNoPlayer, bench};
+    rating.a = food;
+    rating.value = 6.f;
+    host.sendFact(rating);
+    rating.value = 8.f;
+    host.sendFact(rating);           // the newer value replaces the older one
+    pump();
+    REQUIRE(aHeard.size() == 2);
+    CHECK(aHeard[1].player == kHostPlayer);
+    CHECK(aHeard[1].value == 8.f);
+    CHECK(bHeard.size() == 2);
+    CHECK(host.factsKept() == 1);
+
+    // A guest builds a generator and a lamp and strings a wire between them.
+    WorkshopChange built;
+    built.what = BuildChange::Placed;
+    built.base = 0x0001F8B2;
+    built.ref = 0xFF000A01;
+    a.sendWorkshop(built);
+    built.ref = 0xFF000A02;
+    a.sendWorkshop(built);
+    built.ref = 0xFF000A03;
+    a.sendWorkshop(built);
+    SettlementFact wire;
+    wire.kind = FactKind::Wire;
+    wire.subject = {a.playerId(), 0xFF000A03};
+    wire.x = {a.playerId(), 0xFF000A01};
+    wire.y = {a.playerId(), 0xFF000A02};
+    wire.a = 0x0001D971;
+    a.sendFact(wire);
+    // ... flips a switch the host built, and wants a settler in a bed.
+    SettlementFact flip;
+    flip.kind = FactKind::Open;
+    flip.subject = {kHostPlayer, 0xFF000B01};
+    flip.value = 1.f;
+    a.sendFact(flip);
+    SettlementFact job;
+    job.kind = FactKind::Assign;
+    job.subject = {a.playerId(), 0xFF000A02};
+    job.x = {kNoPlayer, settler};
+    a.sendFact(job);
+    // What only the host may say is dropped; so is a wire named as another player's.
+    rating.value = 99.f;
+    a.sendFact(rating);
+    wire.subject.maker = kHostPlayer;
+    a.sendFact(wire);
+    pump();
+    REQUIRE(hostHeard.size() == 3);
+    CHECK(hostHeard[0].kind == FactKind::Wire);
+    CHECK(hostHeard[0].player == a.playerId());
+    CHECK(hostHeard[1].kind == FactKind::Open);
+    CHECK(hostHeard[2].kind == FactKind::Assign);
+    CHECK(hostHeard[2].x.ref == settler);
+    REQUIRE(bHeard.size() == 4);     // the wire and the switch, not the wish
+    CHECK(bHeard[2].kind == FactKind::Wire);
+    CHECK(bHeard[3].kind == FactKind::Open);
+    CHECK(aHeard.size() == 2);       // nothing of its own comes back
+    CHECK(host.factsKept() == 3);
+
+    // The host's game gave the settler the bed: everyone hears how it stands.
+    job.x = {kNoPlayer, settler};
+    host.sendFact(job);
+    pump();
+    CHECK(aHeard.size() == 3);
+    CHECK(host.factsKept() == 4);
+
+    // The lamp is scrapped: its wire and its owner go with it.
+    built.what = BuildChange::Removed;
+    built.maker = a.playerId();
+    built.ref = 0xFF000A02;
+    a.sendWorkshop(built);
+    pump();
+    CHECK(host.factsKept() == 2);
+
+    // Who joins later hears how things stand now.
+    c.join("host");
+    pump();
+    REQUIRE(cHeard.size() == 2);
+    CHECK(std::all_of(cHeard.begin(), cHeard.end(), [](const SettlementFact& f) { return f.player == kNoPlayer; }));
+    CHECK(std::any_of(cHeard.begin(), cHeard.end(),
+                      [&](const SettlementFact& f) { return f.kind == FactKind::Value && f.a == food && f.value == 8.f; }));
+    CHECK(std::any_of(cHeard.begin(), cHeard.end(), [&](const SettlementFact& f) { return f.kind == FactKind::Open; }));
+
+    const auto back = decode(encode(wire));
+    REQUIRE(back.has_value());
+    CHECK((std::get<SettlementFact>(*back) == wire));
+    CHECK(isReliable(SettlementFact{}));
+}
+
 TEST_CASE("triggers: a guest walking into a trigger box is told to the host only, as that guest") {
     std::vector<TriggerEnter> hostHeard, aHeard, bHeard;
     auto hub = makeLoopbackHub();

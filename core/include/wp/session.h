@@ -84,6 +84,9 @@ struct SessionCallbacks {
     std::function<void(const OpenState&)>                onOpenState;
     // A lock was opened or locked again in another player's game (see LockState).
     std::function<void(const LockState&)>                onLockState;
+    // Something that is so in a settlement or about a companion (see SettlementFact). On the
+    // host: a guest's wire or switch, or a guest asking for a settler's job.
+    std::function<void(const SettlementFact&)>           onFact;
     // A quest moved on in another player's game (or, on joining, earlier this session:
     // `late`): our game does the same to its own copy (see QuestProgress).
     std::function<void(const QuestProgress&)>            onQuest;
@@ -251,6 +254,10 @@ public:
     void sendOpenState(std::uint32_t ref, bool open);
     // A lock our own game saw opened (or locked again): see LockState.
     void sendLockState(std::uint32_t ref, bool locked);
+    // How something stands in our game's settlements or with our companions (SettlementFact):
+    // told to every guest, and kept for whoever joins later.
+    void sendFact(SettlementFact fact);
+    std::size_t factsKept() const { return facts_.size(); }
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
     // names a shooter we don't simulate is left out.
@@ -371,6 +378,11 @@ private:
     // Which locks were opened or locked again this session, per reference: told to whoever joins later.
     std::unordered_map<std::uint32_t, bool> lockStates_;
     void noteLockState(const LockState& l);
+    // Settlement facts as they stand (SettlementFact), by kind and subject (and by value for
+    // Value): told to whoever joins later and to a guest past a loading screen.
+    std::map<std::tuple<std::uint8_t, PlayerId, std::uint32_t, std::uint32_t>, SettlementFact> facts_;
+    void noteFact(const SettlementFact& f);
+    void dropFactsOf(PlayerId maker, std::uint32_t ref);
     // How far each breakable thing is broken (highest stage heard): told to whoever joins later.
     std::unordered_map<std::uint32_t, std::uint8_t> destruction_;
     // False when the stage is no news (we already had it or a higher one).
@@ -459,6 +471,8 @@ public:
     void sendOpenState(std::uint32_t ref, bool open);
     // A lock our own game saw opened (or locked again): see LockState.
     void sendLockState(std::uint32_t ref, bool locked);
+    // A wire we strung, a switch we flipped, or the job we want a settler to have (SettlementFact).
+    void sendFact(SettlementFact fact);
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
     // names a shooter we don't simulate is left out.
