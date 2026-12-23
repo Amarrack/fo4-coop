@@ -122,7 +122,7 @@ desync, and the desync detector logs nothing it could not correct.
 
 - [ ] 🧪 Escape menu, Pip-Boy and other menus keep the world running (PR 8)
 - [ ] ⬜ Alt-tab and loading screens don't pause the session
-- [ ] 🔨 No slow motion: VATS, Jet, Overdrive and kill cams (VATS and its kill cams built in PR 27; Jet and other slow-time chems slow every player's game together instead, built, untested: `fx:` log lines)
+- [ ] 🔨 No slow motion: VATS, Jet, Overdrive and kill cams (VATS and its kill cams built in PR 27; Jet and other slow-time chems don't slow time in a session, clock held at x1, built, untested: `fx:` log lines; Overdrive not yet)
 
 ---
 

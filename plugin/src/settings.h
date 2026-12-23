@@ -226,7 +226,8 @@ struct Settings {
     bool                     syncLight = true;       // a player's Pip-Boy light / headlamp shines at its stand-in on every PC
     std::uint32_t            lightForm = 0x0001ED2D; // ... the light record placed there (the game's own Pip-Boy light)
     bool                     syncChems = true;       // a stand-in takes the chems, drinks and food its player took
-    bool                     syncSlowTime = true;    // time a chem slows (Jet) is slowed in every game, not just the taker's
+    bool                     chemSlowTime = false;   // false: in a session Jet and other slow-time chems don't slow time at all
+    bool                     syncSlowTime = true;    // with chemSlowTime: the slowdown holds in every game, not just the taker's
     bool                     syncGore = true;        // a limb that comes off an actor in one game comes off in every game
     bool                     syncLegendary = true;   // the host's legendary enemies and their mutations are everyone's
     bool                     legendarySwap = true;   // ... a guest shows the host's kind where its own copy is legendary/plain the other way
