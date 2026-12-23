@@ -12,8 +12,20 @@
 namespace wp {
 
 inline constexpr std::uint16_t kProtocolVersion = 33;  // 33: PartyScaling (the host's enemy scaling rules for the party size)
-                                                      // (32 is taken by the Dec 23 sync round)
-                                                      // 31: LockState (a lock opened by a terminal, a pick or a key is open for everyone);
+                                                       // 32: FactionState (bounties and factions turned hostile are the same for the whole party);
+                                                       //     StoryEvent (who talks to whom, what a talk changed in the world, the host's
+                                                       //     scripted scenes, what was made at a crafting station);
+                                                       //     WorldSwitch (traps and mines disarmed or set off, switches and buttons used,
+                                                       //     turrets and robots switched off or turned at a terminal, things a
+                                                       //     terminal switches on or off);
+                                                       //     SettlementFact (settlement ratings and ownership, settler jobs, wires, switches,
+                                                       //     built turrets, companion affinity: the host's are everyone's);
+                                                       //     PlayerFx (a player's light, chems and slowed time), LimbsOff (limbs
+                                                       //     shot off an actor), Mutation (the host's legendary enemy mutated);
+                                                       //     WorldState carries the host's date, its weather region and how long ago it
+                                                       //     saw the sky; TimeSkip (sleeping and waiting pass the time for the whole
+                                                       //     party); MapMarkers (a place one player finds is on everyone's map)
+                                                       // 31: LockState (a lock opened by a terminal, a pick or a key is open for everyone);
                                                        //     Encounter (the host's random encounter runs in every guest's game too);
                                                        //     QuestReward (what a talk or a quest hands one player, every player gets)
                                                        // 30: Thrown (grenades and mines fly, lie and blow up the same for everyone)
@@ -82,7 +94,16 @@ enum class MsgType : std::uint8_t {
     QuestReward = 74,    // fixed number, for the same reason
     LockState = 80,      // fixed number, for the same reason
     Encounter = 81,      // fixed number, for the same reason
-    PartyScaling = 130,  // fixed number, for the same reason
+    FactionState = 96,   // fixed number, for the same reason
+    StoryEvent = 90,     // fixed number, for the same reason
+    WorldSwitch = 92,    // fixed number, for the same reason (90 is taken by another branch of this round)
+    SettlementFact = 100, // fixed number, for the same reason (100-109 kept for settlements and companions)
+    PlayerFx = 110,      // fixed number, far from the other Dec 23 branches' new types (90-99)
+    LimbsOff = 111,      // fixed number, for the same reason
+    Mutation = 112,      // fixed number, for the same reason
+    TimeSkip = 120,      // fixed number, for the same reason
+    MapMarkers = 121,    // fixed number, for the same reason
+    PartyScaling = 170,  // fixed number, for the same reason (130-169 are taken by other open branches)
 };
 
 enum class RejectReason : std::uint8_t {
@@ -369,12 +390,63 @@ struct NpcGear {
 // The host's sky and clock: every guest shows the same weather at the same time of day.
 // `weather` is the weather record now showing on the host (0 = unknown, leave alone);
 // `gameHour` the host's hour of the day, 0..24 (negative = unknown); `timeScale` how many
-// game minutes pass in a real one.
+// game minutes pass in a real one. `daysPassed` is the host's count of game days since
+// its game began (negative = unknown) and `year`/`month`/`day` its date as the game keeps
+// it (year 0 = unknown): with them a guest's calendar is the host's, not only its hour.
+// `region` is the weather region that weather was seen in (0 = none or unknown) and
+// `skyAgeSec` how long ago the host last stood under the open sky (0 = it does now): with
+// them a guest can tell whether the host's weather is the weather of its own place and
+// moment (the Glowing Sea's sky is not Sanctuary's; a storm the host walked indoors from
+// an hour ago is not still raging).
 struct WorldState {
     std::uint32_t weather = 0;
     float         gameHour = -1.f;
     float         timeScale = 0.f;
+    float         daysPassed = -1.f;
+    std::uint16_t year = 0;
+    std::uint8_t  month = 0;
+    std::uint8_t  day = 0;
+    std::uint32_t region = 0;
+    std::uint16_t skyAgeSec = 0;
     bool          operator==(const WorldState&) const = default;
+};
+
+// Sleeping and waiting. A player slept in a bed or waited `hours` in their own game. The
+// game clock is the host's, so that alone passes no time: the player asks (a guest sends
+// Asked to the host; the host tells everyone, with how many players have said yes, `have`
+// of `need`). Lying down is the yes: once every player has slept or waited inside the
+// time limit, the host's clock goes forward by the first asker's hours (Passed) and all
+// clocks follow it. When the limit runs out first, nothing passes (Lapsed).
+enum class TimeSkipPhase : std::uint8_t { Asked = 1, Passed, Lapsed };
+inline constexpr float kMaxTimeSkipHours = 24.f;
+struct TimeSkip {
+    PlayerId      player = kNoPlayer;   // who asked first (the host fills it in for guests)
+    TimeSkipPhase phase = TimeSkipPhase::Asked;
+    float         hours = 0.f;
+    std::uint8_t  have = 0, need = 0;   // Asked: players who said yes, players in the session
+    bool          operator==(const TimeSkip&) const = default;
+};
+inline bool validTimeSkip(const TimeSkip& t) {
+    return t.phase >= TimeSkipPhase::Asked && t.phase <= TimeSkipPhase::Lapsed && t.hours == t.hours && t.hours >= 0.f &&
+           t.hours <= kMaxTimeSkipHours;
+}
+
+// Places on the map. A map marker became known in one player's game (kMarkerVisible: it
+// shows on the map) or can be fast travelled to (kMarkerCanTravel): every other game marks
+// its own the same way, so a place one player finds is on everyone's map. The host keeps
+// what the party knows, for whoever joins later. `player`: whose game saw it (the host
+// fills it in for guests); kNoPlayer marks what was known before, told to a late joiner.
+inline constexpr std::uint8_t kMarkerVisible = 0x1, kMarkerCanTravel = 0x2;
+inline constexpr std::size_t  kMaxMarkersPerMessage = 200;
+struct MarkerState {
+    std::uint32_t ref = 0;    // the map marker's reference
+    std::uint8_t  flags = 0;  // kMarkerVisible | kMarkerCanTravel
+    bool          operator==(const MarkerState&) const = default;
+};
+struct MapMarkers {
+    PlayerId                 player = kNoPlayer;
+    std::vector<MarkerState> markers;
+    bool                     operator==(const MapMarkers&) const = default;
 };
 
 // Dying in co-op. A player whose character runs out of health goes down and stays down
@@ -498,6 +570,130 @@ struct LockState {
     std::uint32_t ref = 0;         // the locked thing's reference
     bool          locked = false;
     bool          operator==(const LockState&) const = default;
+};
+// How a faction stands towards the party, or towards another faction, changed in one
+// player's game: a bounty (crime gold) with a town's guards, a faction made the player's
+// enemy or expelling them, two factions set at war or at peace by a quest. The party
+// shares one standing, so every other game sets the same. `other` is 0 for the stance
+// towards the players (flags, bounty); otherwise it is the second faction and `reaction`
+// is how `faction` treats it. `player` is whose game saw it (the host fills it in for
+// guests); kNoPlayer marks how things stand in the host's game, told to who joins later.
+struct FactionState {
+    static constexpr std::uint8_t kExpelled = 1, kEnemy = 2;   // flags
+    PlayerId      player = kNoPlayer;
+    std::uint32_t faction = 0;
+    std::uint32_t other = 0;
+    std::uint8_t  flags = 0;        // other == 0: kExpelled | kEnemy
+    std::uint32_t violent = 0;      // other == 0: bounty for violent crimes
+    std::uint32_t nonViolent = 0;   // other == 0: bounty for theft, trespass, pickpocketing
+    std::uint8_t  reaction = 0;     // other != 0: 0 neutral, 1 enemy, 2 ally, 3 friend
+    bool          operator==(const FactionState&) const = default;
+};
+// Talks, scripted scenes and crafting: small pieces of news that every game should hear.
+//  - TalkBegan / TalkEnded: `player` talks to an NPC (a = the NPC's reference by the host's
+//    id, 0 when not known; b = the NPC's record). Sent again every few seconds while the
+//    talk lasts, so a talk whose end was never told runs out by itself on the others.
+//  - WorldValue: one of the game's global variables (a = its form) got the value `value`
+//    in `player`'s game during a talk or a scene: every game sets its own the same. The
+//    host remembers the last value of each, for whoever joins later.
+//  - Scene: the host's game plays (value 1) or ended (value 0) the scripted scene a, now
+//    in phase b. Only the host tells these; a guest's game starts or ends the same scene.
+//  - Made: `player` made b of the item a at a crafting station (value 0), or changed the
+//    parts of its item a there (value 1). For the others' screens.
+enum class StoryKind : std::uint8_t { TalkBegan = 1, TalkEnded = 2, WorldValue = 3, Scene = 4, Made = 5 };
+struct StoryEvent {
+    PlayerId      player = kNoPlayer;
+    StoryKind     kind = StoryKind::TalkBegan;
+    std::uint32_t a = 0;
+    std::uint32_t b = 0;
+    float         value = 0.f;
+    bool          operator==(const StoryEvent&) const = default;
+};
+inline bool validStoryEvent(const StoryEvent& e) {
+    if (e.kind < StoryKind::TalkBegan || e.kind > StoryKind::Made) return false;
+    if (e.value != e.value) return false;  // NaN
+    switch (e.kind) {
+        case StoryKind::WorldValue:
+        case StoryKind::Scene: return e.a != 0;
+        case StoryKind::Made: return e.a != 0 && e.b != 0;
+        default: return true;
+    }
+}
+// Something of the world was switched in one player's game, and every other game does the
+// same to its own (switches.h). One message for the small things that only have a few
+// states:
+//  - Used: a player's character used a switch, a button, a lever, a valve or a piece of a
+//    trap (disarming a tripwire or a pressure plate). The others' games have that player's
+//    stand-in use theirs. An event: not told again to who joins later.
+//  - MineDisarmed / MineExploded: a mine lying in the world is gone, picked up or blown up.
+//  - Enabled: a fixture of the world (a laser grid, a force field, a light, a wall) was
+//    switched on (value 1) or off (0) by a terminal or a script.
+//  - ActorOff: a turret, a robot or anyone else was switched off (value 1, "unconscious")
+//    or on again (0). ActorAggression: how it treats others (value 0-3; 3 = attacks
+//    everyone, what "change targeting" at a turret terminal does). ActorKilled: it died by
+//    a terminal's self-destruct in that player's game.
+// `ref` is the reference in the host's game (an actor the host's game created has another
+// id on a guest; the plugin translates). `player` is whose game saw it (the host fills it
+// in for guests); kNoPlayer marks how things stand from before, told to someone who joins
+// later or comes out of a loading screen.
+enum class SwitchKind : std::uint8_t {
+    Used = 1,
+    MineDisarmed = 2,
+    MineExploded = 3,
+    Enabled = 4,
+    ActorOff = 5,
+    ActorAggression = 6,
+    ActorKilled = 7,
+};
+struct WorldSwitch {
+    PlayerId      player = kNoPlayer;
+    std::uint32_t ref = 0;
+    std::uint32_t base = 0;        // its record, so a different thing with the same id is left alone (0 = not checked)
+    SwitchKind    kind = SwitchKind::Used;
+    std::uint8_t  value = 0;
+    bool          operator==(const WorldSwitch&) const = default;
+};
+inline bool validWorldSwitch(const WorldSwitch& s) {
+    return s.ref && s.kind >= SwitchKind::Used && s.kind <= SwitchKind::ActorKilled;
+}
+// What the host remembers a switch under: the two ways a mine goes are one fact, a use is
+// none (0).
+inline std::uint8_t switchSlot(SwitchKind k) {
+    switch (k) {
+        case SwitchKind::Used: return 0;
+        case SwitchKind::MineDisarmed:
+        case SwitchKind::MineExploded: return 2;
+        default: return static_cast<std::uint8_t>(k);
+    }
+}
+// One thing that is so in a settlement (or about a companion), with the host's game as the
+// truth: the host tells it, remembers it for whoever joins later and for a guest past a
+// loading screen, and every guest makes its own game the same. A guest tells a wire it
+// strung and a switch it flipped (passed on to everyone) and asks for a settler's job
+// (only the host hears that; its game does it and then tells everyone how it stands).
+//
+// The subject is a reference named like in WorkshopChange: something built is (maker, ref
+// in the maker's game); a reference of the world itself or an actor is (kNoPlayer, id in
+// the host's game).
+enum class FactKind : std::uint8_t {
+    Value = 1,   // subject's actor value `a` is `value` (a workbench's ratings and ownership, a companion's affinity)
+    Wire = 2,    // subject is a wire of record `a`, strung between x and y
+    Open = 3,    // subject (a switch, a powered door, a gate that was built) is open/on when value != 0
+    Assign = 4,  // subject (a bed, a crop, a guard post, a shop) belongs to actor x (x.ref 0: to nobody)
+    Link = 5,    // subject, an actor a guest's game built (a turret), is actor x in the host's game
+};
+struct FactRef {
+    PlayerId      maker = kNoPlayer;
+    std::uint32_t ref = 0;
+    bool          operator==(const FactRef&) const = default;
+};
+struct SettlementFact {
+    PlayerId      player = kNoPlayer;  // whose game says so (the host fills it in for guests); kNoPlayer: from before
+    FactKind      kind = FactKind::Value;
+    FactRef       subject, x, y;
+    std::uint32_t a = 0;
+    float         value = 0.f;
+    bool          operator==(const SettlementFact&) const = default;
 };
 // A guest's character walked into a trigger box of the world (the invisible boxes that
 // start an ambush, wake creatures that burrow out of the ground, spawn an encounter or
@@ -721,13 +917,61 @@ struct Thrown {
 };
 inline bool validThrowPhase(ThrowPhase p) { return p >= ThrowPhase::Flying && p <= ThrowPhase::Gone; }
 
+// What shows on a player's character besides how it moves: its light (the Pip-Boy light, a
+// power armor headlamp, a mining helmet), the chems and food at work in it, and the slowed
+// time it is in (Jet). Its own game says so whenever one of them changes; the host fills in
+// `player` for guests, passes it on and tells it to whoever joins later.
+//  - `light`: on. The others light their stand-in of this player.
+//  - `chems`: the records (ALCH) whose effects are running on the character now, sorted.
+//    The others' stand-in takes the same, so it resists and looks as its player does.
+//  - `slow`: how fast this player's world runs while a chem slows time for it (Jet: well
+//    under 1); 1 = not slowed. Time is the party's: every game runs at the slowest player's
+//    speed while it lasts, so nobody's game falls behind the others'.
+inline constexpr std::size_t kMaxFxChems = 16;
+inline constexpr float       kMinSlow = 0.05f;
+struct PlayerFx {
+    PlayerId                   player = kNoPlayer;
+    bool                       light = false;
+    float                      slow = 1.0f;
+    std::vector<std::uint32_t> chems;
+    bool                       operator==(const PlayerFx&) const = default;
+};
+
+// Limbs shot, cut or blown off an actor in one player's game (the head of a raider, the leg
+// of a ghoul, the arm of a robot): every other game takes the same limbs off its own, so
+// nobody looks at a whole body where the others see a headless one. `actor` is the HOST's
+// reference id of it (as KillXp); `limbs` has one bit per body part, numbered as the game
+// numbers them (0 torso, 1 head ... see the plugin's gore.h). Limbs only ever come off, so
+// the host keeps the sum per actor, passes on only what is news, and tells it to whoever
+// joins later or comes out of a loading screen (`player` = kNoPlayer then). The host fills
+// in `player` for guests.
+struct LimbsOff {
+    PlayerId      player = kNoPlayer;
+    std::uint32_t actor = 0;
+    std::uint32_t limbs = 0;
+    bool          operator==(const LimbsOff&) const = default;
+};
+inline constexpr std::uint32_t kLimbBits = (1u << 26) - 1;  // the game has 26 body parts
+
+// Host -> guests: the host's legendary enemy `actor` (the host's reference id) mutated: it
+// healed and got stronger. Which enemy is legendary is the host's word already (NpcSpawn
+// names the record each of its actors is made from); when one mutates is the host's word
+// too, since every game would otherwise roll that on its own copy. `spell` is the record of
+// what it cast on itself (0 = not known). Kept for whoever joins later.
+struct Mutation {
+    std::uint32_t actor = 0;
+    std::uint32_t spell = 0;
+    bool          operator==(const Mutation&) const = default;
+};
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat, ActorSnapshot,
                              OwnershipChange, InteractRequest, InteractResult, HitEvent, Chat, Appearance,
                              Equipment, Ping, Pong, AnimEvent, NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves,
                              ObjectRest, ObjectGone, Shots, WorldState, PlayerLife, StimpakRequest,
                              StimpakUsed, RespawnRequest, PartyRespawn, PlayerArea, ContainerChange,
                              ContainerContents, Collected, OpenState, TriggerEnter, Destruction, QuestProgress,
-                             RadioLine, KillXp, CatchUp, NpcGear, WorkshopChange, Thrown, QuestReward, LockState, Encounter,
+                             RadioLine, KillXp, CatchUp, NpcGear, WorkshopChange, Thrown, QuestReward, LockState, Encounter, FactionState,
+                             StoryEvent, WorldSwitch, SettlementFact, PlayerFx, LimbsOff, Mutation, TimeSkip, MapMarkers,
                              PartyScaling>;
 
 std::vector<std::uint8_t> encode(const Message& msg);

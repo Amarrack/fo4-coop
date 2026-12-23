@@ -10,7 +10,18 @@
 #include "wp/scaling.h"
 #include "containers.h"
 #include "doors.h"
+#include "crimes.h"
 #include "locks.h"
+#include "vendors.h"
+#include "crafting.h"
+#include "scenes.h"
+#include "talks.h"
+#include "switches.h"
+#include "settlements.h"
+#include "fx.h"
+#include "gore.h"
+#include "legendary.h"
+#include "map_markers.h"
 #include "workshop.h"
 #include "xp.h"
 #include "triggers.h"
@@ -141,10 +152,21 @@ void CoopService::configure(const Settings& s) {
     rewards::configure(s);
     doors::configure(s);
     locks::configure(s);
+    vendors::configure(s);
+    crimes::configure(s);
+    talks::configure(s);
+    scenes::configure(s);
+    crafting::configure(s);
+    switches::configure(s);
+    fx::configure(s);
+    gore::configure(s);
+    legendary::configure(s);
+    map_markers::configure(s);
     xp::configure(s);
     destruction::configure(s);
     throwables::configure(s);
     workshop::configure(s);
+    settlements::configure(s);
     radio::configure(s);
     furniture::configure(s);
     difficulty::configure(s);
@@ -178,10 +200,21 @@ void CoopService::start(const Settings& s) {
     rewards::configure(s);
     doors::configure(s);
     locks::configure(s);
+    vendors::configure(s);
+    crimes::configure(s);
+    talks::configure(s);
+    scenes::configure(s);
+    crafting::configure(s);
+    switches::configure(s);
+    fx::configure(s);
+    gore::configure(s);
+    legendary::configure(s);
+    map_markers::configure(s);
     xp::configure(s);
     destruction::configure(s);
     throwables::configure(s);
     workshop::configure(s);
+    settlements::configure(s);
     radio::configure(s);
     furniture::configure(s);
     difficulty::configure(s);
@@ -612,6 +645,7 @@ void CoopService::Impl::run(std::stop_token stop) {
     cfg.playerName = settings.name;
     cfg.snapshotRepeat = std::clamp(settings.snapshotRepeat, 0, 3);
     cfg.eventRepeat = std::clamp(settings.eventRepeat, 0, 3);
+    cfg.timeSkipNeedsAll = settings.partySleep != 0;
     {
         // How far in the past the others are shown: the INI gives milliseconds.
         const double tickMs = 1000.0 / kTickRate;
@@ -661,6 +695,7 @@ void CoopService::Impl::run(std::stop_token stop) {
     };
     cb.onPlayerLeft = [this, &areas](PlayerId id) {
         areas.erase(id);
+        main_thread::postKeep([id] { fx::playerLeft(id); });
         LOG_I(Net, "player {} left", static_cast<int>(id));
         owner.addChatLine(std::format("* player {} left", static_cast<int>(id)));
     };
@@ -746,6 +781,41 @@ void CoopService::Impl::run(std::stop_token stop) {
                                           rules.healthStep, rules.damageStep));
     };
     cb.onLockState = [](const LockState& l) { main_thread::postKeep([l] { locks::apply(l); }); };
+    cb.onFactionState = [](const FactionState& f) { main_thread::postKeep([f] { crimes::apply(f); }); };
+    // Talks, scripted scenes and crafting (talks.h, scenes.h, crafting.h).
+    cb.onStory = [&names](const StoryEvent& e) {
+        std::string who;
+        if (e.player != kNoPlayer) {
+            const auto it = names.find(e.player);
+            who = it != names.end() ? it->second : std::format("Player {}", static_cast<int>(e.player));
+        }
+        main_thread::postKeep([e, who] {
+            if (e.kind == StoryKind::Scene) scenes::apply(e);
+            else if (e.kind == StoryKind::Made) crafting::apply(e, who.empty() ? std::string("Another player") : who);
+            else talks::apply(e, who);
+        });
+    };
+    // A trap, a mine, a switch, a turret or a fixture switched in another player's game (switches.h).
+    cb.onWorldSwitch = [](const WorldSwitch& w) { main_thread::postKeep([w] { switches::apply(w); }); };
+    // Another player's light, chems and slowed time; limbs off; the host's legendary mutated.
+    cb.onPlayerFx = [](const PlayerFx& f) { main_thread::postKeep([f] { fx::apply(f); }); };
+    cb.onLimbsOff = [](const LimbsOff& l) { main_thread::postKeep([l] { gore::apply(l); }); };
+    cb.onMutation = [](const Mutation& m) { main_thread::postKeep([m] { legendary::apply(m); }); };
+    // Places on another player's map: on ours too (see map_markers.h).
+    cb.onMapMarkers = [&names](const MapMarkers& m) {
+        std::string who;
+        if (m.player != kNoPlayer) {
+            const auto it = names.find(m.player);
+            who = it != names.end() ? it->second : std::format("Player {}", static_cast<int>(m.player));
+        }
+        main_thread::postKeep([m, who] { map_markers::apply(m, who); });
+    };
+    // Sleeping and waiting: asked for, passed for the party, or run out (see world_sync.h).
+    cb.onTimeSkip = [&names, &ownPlayer](const TimeSkip& t) {
+        const auto it = names.find(t.player);
+        const std::string who = it != names.end() ? it->second : std::format("Player {}", static_cast<int>(t.player));
+        main_thread::postKeep([t, who, ours = t.player == ownPlayer] { world_sync::onTimeSkip(t, who, ours); });
+    };
     // A quest moved on in another player's game: ours does the same (see quests.h).
     cb.onQuest = [&names](const QuestProgress& q) {
         std::string who;
@@ -779,6 +849,7 @@ void CoopService::Impl::run(std::stop_token stop) {
     cb.onThrown = [](const Thrown& t) { main_thread::postKeep([t] { throwables::apply(t); }); };
     // Something another player built, moved, scrapped or stored in a settlement (see workshop.h).
     cb.onWorkshop = [](const WorkshopChange& w) { main_thread::postKeep([w] { workshop::apply(w); }); };
+    cb.onFact = [](const SettlementFact& f) { main_thread::postKeep([f] { settlements::apply(f); }); };
     // Guest: a radio line started in the host's game; ours plays the same, in step (radio.h).
     cb.onRadio = [](const RadioLine& r) { main_thread::post([r] { radio::apply(r); }); };
     // Another player's game paid kill XP: ours pays the same unless it already did (xp.h).
@@ -1022,6 +1093,7 @@ void CoopService::Impl::run(std::stop_token stop) {
             main_thread::post([isHost = host.has_value()] { world_sync::sessionStarted(isHost); });
         }
         if (host && inSession && world_sync::enabled()) {
+            if (world_sync::takeSendNow()) nextWorldRead = tick;  // the sky or the clock jumped
             if (tick >= nextWorldRead) {
                 nextWorldRead = tick + static_cast<Tick>(5 * kTickRate);
                 main_thread::post([box = worldBox] {
@@ -1145,16 +1217,60 @@ void CoopService::Impl::run(std::stop_token stop) {
                 if (host) host->sendKillXp(k.actor, k.xp);
                 else guest->sendKillXp(k.actor, k.xp);
             }
+            // Bounties and faction stances our game saw change (the host's whole table at first).
+            crimes::setHost(host.has_value());
+            for (const auto& f : crimes::take()) {
+                if (host) host->sendFactionState(f);
+                else guest->sendFactionState(f);
+            }
+            // Our own light, chems and slowed time, when they changed (fx.h).
+            if (const auto own = fx::take()) {
+                if (host) host->sendPlayerFx(own->light, own->slow, own->chems);
+                else guest->sendPlayerFx(own->light, own->slow, own->chems);
+            }
+            // Limbs our game saw come off (gore.h), and our legendary enemies that mutated.
+            gore::setHost(host.has_value());
+            legendary::setHost(host.has_value());
+            for (const auto& l : gore::take()) {
+                if (host) host->sendLimbsOff(l.actor, l.limbs);
+                else guest->sendLimbsOff(l.actor, l.limbs);
+            }
+            for (const auto& m : legendary::take())
+                if (host) host->sendMutation(m.actor, m.spell);
             // Locks our game saw opened or locked again (before the doors: a gate is unlocked
             // before it swings open).
             for (const auto& l : locks::take()) {
                 if (host) host->sendLockState(l.ref, l.locked);
                 else guest->sendLockState(l.ref, l.locked);
             }
+            // Our own talks and what they changed, the host's scenes, what we made at a station.
+            talks::setHost(host.has_value());
+            scenes::setHost(host.has_value());
+            for (const auto& list : {talks::take(), scenes::take(), crafting::take()})
+                for (const auto& e : list) {
+                    if (host) host->sendStory(e.kind, e.a, e.b, e.value);
+                    else guest->sendStory(e.kind, e.a, e.b, e.value);
+                }
+            // Places our own game has on its map that the party did not have.
+            if (auto places = map_markers::take(); !places.empty()) {
+                if (host) host->sendMapMarkers(places);
+                else guest->sendMapMarkers(std::move(places));
+            }
+            // Our own character slept in a bed or waited: the party is asked (see world_sync.h).
+            for (const float hours : world_sync::takeSkips()) {
+                if (host) host->askTimeSkip(hours);
+                else guest->sendTimeSkip(hours);
+            }
             // Doors, fridges and lids our own character opened or closed.
             for (const auto& d : doors::take()) {
                 if (host) host->sendOpenState(d.ref, d.open);
                 else guest->sendOpenState(d.ref, d.open);
+            }
+            // Traps and mines, switches, turrets and what terminals switch (switches.h).
+            switches::setHost(host.has_value());
+            for (const auto& w : switches::take()) {
+                if (host) host->sendWorldSwitch(w);
+                else guest->sendWorldSwitch(w);
             }
         }
         // Trigger boxes our character walked into: the host's game runs them (triggers.h).
@@ -1194,6 +1310,12 @@ void CoopService::Impl::run(std::stop_token stop) {
             for (const auto& w : workshop::take(ownPlayer, host.has_value())) {
                 if (host) host->sendWorkshop(w);
                 else guest->sendWorkshop(w);
+            }
+            // How our settlements stand (as the host: ratings, jobs, wires, switches, our
+            // companions' affinity), or the wire, switch or job our own game changed.
+            for (const auto& f : settlements::take(ownPlayer, host.has_value())) {
+                if (host) host->sendFact(f);
+                else guest->sendFact(f);
             }
         }
         if (objects::enabled() && inSession && ownPlayer != kNoPlayer) {
@@ -1486,12 +1608,22 @@ void CoopService::Impl::run(std::stop_token stop) {
         rewards::clear();
         doors::clear();
         locks::clear();
+        crimes::clear();
+        talks::clear();
+        scenes::clear();
+        crafting::clear();
+        switches::clear();
+        fx::clear();
+        gore::clear();
+        legendary::clear();
+        map_markers::clear();
         xp::clear();
         triggers::clear();
         encounters::clear();
         destruction::clear();
         throwables::clear();
         workshop::clear();
+        settlements::clear();
         radio::clear();
         world_sync::sessionEnded();
         difficulty::sessionEnded();

@@ -31,5 +31,8 @@ namespace wp::plugin::vats {
 
 void configure(const Settings& s);  // once, before the first frame
 void onFrame();                     // game thread, every frame
+// The game's own slow-time numbers (what a chem like Jet sets): the world's and the
+// player's. Both -1 when they can't be read. Game thread. (For the fx.h log lines.)
+void magicSlowdown(float& world, float& player);
 
 }  // namespace wp::plugin::vats

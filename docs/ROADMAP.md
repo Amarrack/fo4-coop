@@ -86,7 +86,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] 🧪 Threat rules: who each enemy attacks (damage, distance, sight, taunt, stealth)
 - [ ] 🔨 Guest world suppression: guest-only spawns are hidden and ambush triggers run on the host (PR 6); guest AI and quest scripts still run (what a guest's quest scripts change is shared with the party, PR 28)
 - [ ] 🔨 Random encounters rolled by the host only (`encounter_sync`) and run in every guest's game too (`encounter_mirror`, protocol 31): a guest's game never rolls its own; the host tells which quest it rolled from which box and who fills its roles, the guest's story manager starts that quest and no other, and the guest's own actors of the same roles show the host's (so they keep their lines and trade). Built, untested. Not yet: encounter things (mines, chests) acting the same on both PCs beyond being there
-- [ ] 🔨 Host-rolled loot: containers show the host's contents; leveled and legendary spawns are not rolled by the host yet
+- [ ] 🔨 Host-rolled loot: containers show the host's contents; which enemy is legendary and when it mutates is the host's word (built, untested: `legendary:` log lines); other leveled spawns are not rolled by the host yet
 - [ ] 🔨 Weapon fire seen by everyone: a shot probe logs projectiles; shots are not sent yet
 - [ ] 🔨 Grenades and explosions: burning and exploding barrels and cars (PR 9); thrown grenades, molotovs and laid mines fly and blow up the same for everyone (thrower's game flies them, untested); missiles not yet
 - [ ] ⬜ NPC combat state: stagger, knockdown, crippled limbs, fleeing
@@ -107,7 +107,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] 🧪 Doors, fridges and lids open and close for everyone (PR 3)
 - [ ] 🧪 Magazines and bobbleheads shared by the whole party, late joiners too (PR 2; the design table puts this in Phase 3); the world copy someone picked up is switched off in every game, an extra copy picked up anyway is taken back (protocol 26)
 - [x] ✅ Weather from the host
-- [ ] 🔨 Time of day from the host: sent, but the host's time scale read 0 once; needs a check
+- [ ] 🧪 Time of day from the host: hour, date and days passed, sent at once when the host's clock jumps (PR 84)
 
 ### Dying and healing
 
@@ -122,7 +122,7 @@ desync, and the desync detector logs nothing it could not correct.
 
 - [ ] 🧪 Escape menu, Pip-Boy and other menus keep the world running (PR 8)
 - [ ] ⬜ Alt-tab and loading screens don't pause the session
-- [ ] 🔨 No slow motion: VATS, Jet, Overdrive and kill cams (VATS and its kill cams built in PR 27; Jet and Overdrive not yet)
+- [ ] 🔨 No slow motion: VATS, Jet, Overdrive and kill cams (VATS and its kill cams built in PR 27; Jet and other slow-time chems don't slow time in a session, clock held at x1, built, untested: `fx:` log lines; Overdrive not yet)
 
 ---
 
@@ -154,10 +154,10 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] ⬜ NPC ownership handoff for split-up players
 - [ ] ⬜ Party fast travel with a ready check (not on Survival)
 - [ ] ⬜ Shared map discovery and fast travel points
-- [ ] ⬜ Shared map markers and pings, ping wheel
+- [ ] 🔨 Shared map markers and pings, ping wheel: found places and fast travel unlocks are shared, late joiners included (PR 84, untested); pings not built
 - [ ] ⬜ Teleport to party (cooldown; not in combat or Survival)
-- [ ] ⬜ Exact time and weather for everyone (one clock, one sky)
-- [ ] ⬜ Party sleep and wait: lying in a bed is the yes
+- [ ] 🧪 Exact time and weather for everyone (one clock, one sky): whole calendar from the host; a harmful or out-of-region host weather is not forced on a guest (PR 84)
+- [ ] 🧪 Party sleep and wait: lying in a bed is the yes; the first sleeper's hours pass once everyone has slept or waited, two-minute limit, INI `party_sleep` (PR 84)
 - [ ] 🧪 Quest stage and objective mirroring: a stage, objective or completion in any player's game is done in every game, and each game pays its own player the quest's XP and rewards; late joiners catch up (PR 28); no longer lost while a game is paused in the Pip-Boy or loading (quest, item and world events are never dropped from the game-thread queue); what a talk hands one player (Preston's caps and fusion cells in Concord) is given to every player
 - [ ] 🧪 Synced radio: same song at the same moment: host picks each radio line, guests play it and start the scene over to be in step (PR 33, protocol 24); only stations someone hears are synced, no more restarting unheard stations or cutting songs (protocol 25)
 
@@ -169,10 +169,10 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] 🔨 Friendly fire toggle (host). Players can't hurt each other or stand-ins with friendly_fire = 0: party bullets land on nothing, other hits are given back (this branch); the toggle is still an INI key, not a host setting
 - [ ] ⬜ Legendary drops rolled for each player
 - [ ] ⬜ Synced weapon effects, limb damage and ragdolls
-- [ ] ⬜ Placed mines, tripwires, traps and turrets
-- [ ] ⬜ Active effects: chems, poison, fire, radiation on every actor
+- [ ] 🧪 Placed mines, tripwires, traps and turrets (protocol 32, `switches:` log lines): a mine of the world picked up in one game is gone in every game, one that goes off goes off everywhere (`sync_mines`); a tripwire, pressure plate or other trap piece a player disarms is disarmed in every game by that player's stand-in (`sync_uses`); a turret or robot switched off, set to attack everyone or self-destructed at a terminal is so in every game (`sync_actor_switches`). Built, untested. Not yet: a trap going off in one game only when the games disagree about who stepped on it; faction changes of a hacked robot
+- [ ] 🔨 Active effects: chems, poison, fire, radiation on every actor (a stand-in takes the chems, drinks and food its player took, and carries its player's Pip-Boy light; limbs shot off an actor come off in every game: built, untested, `fx:` and `gore:` log lines; poison, fire and radiation not yet)
 - [ ] ⬜ Chems, food and water used on a teammate
-- [ ] ⬜ Crime, bounties and hostility from guest actions
+- [ ] 🧪 Crime, bounties and hostility: a bounty any player earns, a faction that turns on the players and factions a quest sets at war are the same in every game; the host's game decides how things stand at the start (`sync_crimes`, protocol 32). Built, untested. Not yet: which factions each player's character is a member of
 - [ ] ⬜ Cell resets, respawn timers and corpse cleanup on the host's clock
 
 ### Objects and furniture
@@ -181,9 +181,9 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] 🧪 Destructibles: burning and exploding barrels and cars (PR 9)
 - [ ] 🧪 Crafting stations, chairs and beds: one player at a time, stand-ins use them too (PR 10)
 - [ ] 🧪 The host's NPCs at chairs, beds, guard posts and stations: guests put their copies into the same furniture (PR 59)
-- [ ] ⬜ Activators: switches, buttons, elevators, lights, alarms
+- [ ] 🧪 Activators: switches, buttons, levers and valves a player uses are used in every game by that player's stand-in (`sync_uses`, protocol 32). Built, untested
 - [ ] 🧪 Locks: one opened in any game (terminal, lockpick, key, quest) is open in every game (PR 66)
-- [ ] ⬜ Terminals and removed objects
+- [ ] 🧪 Terminals: what a terminal (or a script) switches on or off in one game (laser grid, force field, light) is on or off in every game (`sync_fixtures`), its turrets and robots too (`sync_actor_switches`); locks and doors it opens were already shared. Built, untested. Not yet: removed objects
 - [ ] ⬜ Busy indicator for pickpocketing, hacking and lockpicking
 - [ ] ⬜ Player-to-player trading
 - [ ] 🧪 Power armor basics: getting in and out, suit shown on the stand-in, one player per suit (PR 44)
@@ -196,14 +196,17 @@ desync, and the desync detector logs nothing it could not correct.
 **Gate:** the group completes the main quest through Diamond City without console commands.
 
 - [ ] 🔨 Host quest sync, guests credited for quest objectives: stages, objectives, completions and rewards shared (PR 28); still missing: reward only for players nearby, quest failure, major-choice vote, holding guests' own quest scripts
-- [ ] ⬜ Dialogue lock: one talker at a time, major-choice vote (host breaks a tie)
+- [ ] 🔨 Talks shared (`sync_talks`, protocol 32): the others are told who talks to which NPC (a line on screen), that NPC can't be talked to by anyone else meanwhile (`talk_lock`), the host keeps it standing while a guest talks to it (`talk_hold`), and global variables a talk sets are set in every game (`talk_world_values`). Built, untested
+- [ ] ⬜ Major-choice vote (host breaks a tie)
+- [ ] 🔨 Scripted scenes follow the host (`sync_scenes`, protocol 32): a scene the host's game starts that a guest's did not start by itself is started there; one the host has ended is ended on a guest after `scene_stop_after` seconds. Radio, talks with a player and random encounters left out. Built, untested
 - [ ] ⬜ NPC voice lines heard by nearby players
 - [ ] ⬜ Shared quest log: partners' tracked quests and markers, quest-item carrier
 - [ ] ⬜ Shared kill credit for quests and bounties
 - [ ] ⬜ Scripted scenes: offer to teleport to the player who was moved
 - [ ] ⬜ Companions: host only, off by default; companion commands for the owner
-- [ ] ⬜ Shared faction and companion reputation
-- [ ] ⬜ Simultaneous vendor trading, synced vendor stock and caps
+- [ ] 🔨 Companion affinity: the host's companions' affinity is set in every guest's game, with "liked that" shown there; built, untested. A guest's own deeds don't move it yet
+- [ ] 🔨 Shared faction reputation: faction standing is shared (`sync_crimes`)
+- [ ] 🧪 Simultaneous vendor trading, synced vendor stock and caps: each buy and sale is done to the vendor's chest in every game, and the host's chest is the truth, restocks included (`sync_vendors`). Built, untested. Not yet: vendors whose shop was assigned while playing (settlement stores), a barter screen that is already open does not refresh when someone else buys, legendary effects on sold items
 - [ ] ⬜ Full Survival rules and Survival alerts on party frames
 - [ ] ⬜ Radiation, chems and addictions on party frames
 - [ ] ⬜ Holotape and terminal sharing
@@ -217,10 +220,10 @@ desync, and the desync detector logs nothing it could not correct.
 **Gate:** public beta on Nexus Mods.
 
 - [ ] 🔨 Co-op VATS without slow motion (Fallout 76 style): step 1 built, untested (PR 27): no slowdown while picking targets, full damage taken in VATS, game clock held at x1 during shot playback, `vats:` log probe. Still to do: fire on the trigger without the cinematic playback camera; AP drain while locked on
-- [ ] 🔨 Shared settlements and Workshop mode: building, moving, scrapping and storing shared, host's settlement as the truth, guest building pays from the host's workbench; built, untested. Still to do: wires and power, built turrets, settlement ratings for objects another player built, shared build limit
-- [ ] ⬜ Settlement simulation: settlers, happiness, supply lines, production, power
-- [ ] ⬜ Workshop attack and defense alerts for everyone
-- [ ] ⬜ Co-op crafting with shared workbench junk
+- [ ] 🔨 Shared settlements and Workshop mode: building, moving, scrapping and storing shared, host's settlement as the truth, guest building pays from the host's workbench; built, untested. Wires, switches, a guest's turrets and counting a guest's objects in the host's settlement are built, untested. Still to do: power through snapped connectors without a wire, shared build limit
+- [ ] 🔨 Settlement simulation: the host's ratings (people, food, water, power, defence, beds, happiness) and ownership shown in every game, settler jobs with the host's game deciding; built, untested. Still to do: supply lines on a guest's map, ratings of settlements nobody stands in
+- [ ] 🔨 Settlement attacks and Minutemen radiant quests rolled by the host's game only, an attack started at the same settlement in a guest's game; built, untested
+- [ ] 🔨 Crafting shared (`sync_crafting`, protocol 32): what a player makes or modifies at a station is told to the others; a guest's crafting takes its components out of the host's workbench (`workshop_materials`). Built, untested
 - [ ] ⬜ Party stash: a supply crate in every owned settlement
 - [ ] ⬜ Power armor: damage, fusion cores, paint and mods
 - [ ] ⬜ Shared Vertibird and vehicle rides (one on the minigun)

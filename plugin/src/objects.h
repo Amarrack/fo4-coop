@@ -78,9 +78,20 @@ void clear();
 // `meters` of our own character or of another player's stand-in. Game thread. Works with
 // object sync switched off too. (For containers.h.)
 std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyContainers(float meters);
+// Game thread. Living actors (not players or stand-ins) loaded within `meters` of any
+// player, also those the game created while playing. (For vendors.h.)
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyLiving(float meters);
 // Game thread. Dead actors (not players or stand-ins) within `meters` of any player, also
 // those the game created while playing: what their bodies hold is looted like a container.
 std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyBodies(float meters);
+// Game thread. Every actor but the players' own characters and their stand-ins, alive or
+// dead, loaded within `meters` of our own character; those the game created while playing
+// too. (For gore.h and legendary.h.)
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyActors(float meters);
+// Game thread. The references the game created while playing (FF ids) that are instances of
+// record `baseForm`, loaded within `meters` of our own character. (For fx.h: the lights we
+// place for stand-ins, to find one a save kept.)
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyMadeOf(std::uint32_t baseForm, float meters);
 // The references of the world that carry a lock (doors, gates, safes, containers,
 // terminals; locked or not) loaded within `meters` of our own character. Game thread.
 // (For locks.h.)
@@ -88,6 +99,19 @@ std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyLocks(float meters);
 // The things of the world that break in stages (explosive barrels, cars, gas pumps, fusion
 // boxes...) loaded within `meters` of our own character. Game thread. (For destruction.h.)
 std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyBreakables(float meters);
+// For switches.h: what is loaded within `meters` of our own character, in its cell and the
+// cells other players and moving actors are in. `what` picks (kWatch... added up):
+//  - mines lying in the world (placed by the game's files; enabled, with 3D),
+//  - fixtures a terminal or a script switches on and off (activators, statics, movable
+//    statics, lights, doors, terminals of the game's files), switched off ones too,
+//  - living actors that are not players (those the game created while playing too).
+inline constexpr unsigned kWatchMines = 1, kWatchFixtures = 2, kWatchActors = 4;
+struct Watched {
+    RE::NiPointer<RE::TESObjectREFR> ref;
+    unsigned                         what = 0;       // one of kWatch...
+    bool                             disabled = false;
+};
+std::vector<Watched> nearbyWatched(float meters, unsigned what);
 // Settlement building (workshop.h). The references the game created while playing (FF ids)
 // that are not actors, loaded within `meters` of our own character or of another player's
 // stand-in: what was built is among them. Game thread.
