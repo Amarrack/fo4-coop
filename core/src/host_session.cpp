@@ -152,6 +152,19 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         return;
     }
 
+    if (auto* again = std::get_if<Hello>(&*msg)) {
+        // A Hello from a player we hold as connected: its game lost us and came back over the
+        // same link before we noticed (Steam names a link by the player, so there is no new
+        // connection to tell us). It left and is back in one step.
+        const ConnId conn = peer.conn;
+        const Hello hello = *again;
+        log(LogLevel::Info, std::format("host: player {} says Hello again on connection {}: it lost us and is back",
+                                        static_cast<int>(peer.id), conn));
+        onLeave(conn);
+        peers_[conn] = Peer{conn, kNoPlayer, {}, kInvalidNetId, now_, LinkMeter{}, {}};
+        onHello(peers_[conn], hello);
+        return;
+    }
     if (auto* ping = std::get_if<Ping>(&*msg)) {
         sendTo(peer, Pong{ping->seq, ping->sentMs});
         return;

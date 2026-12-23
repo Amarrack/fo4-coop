@@ -1674,9 +1674,11 @@ void CoopService::Impl::run(std::stop_token stop) {
         }
         // No answer at all, or the connection closed before one came.
         if (guest && rejectText.empty() && !guest->failure().empty()) {
-            rejectText = std::format("Could not join: {}. Check that your friend is hosting and that you both have the same "
-                                     "version of the mod.",
-                                     guest->failure());
+            rejectText = guest->welcomes() > 0
+                             ? std::format("The session is over for you: {}.", guest->failure())
+                             : std::format("Could not join: {}. Check that your friend is hosting and that you both have "
+                                           "the same version of the mod.",
+                                           guest->failure());
             LOG_W(Net, "joining failed: {}; shown to the player as: {}", guest->failure(), rejectText);
             sayOnScreen(rejectText);
         }

@@ -580,3 +580,50 @@ TEST_CASE("a host that leaves with nobody to take over, or with handover switche
         CHECK(a.session->state() == S::Disconnected);
     }
 }
+
+TEST_CASE("a second Hello over a connection the host still holds is the same player coming back") {
+    World w;
+    auto& b = w.addGuest("B");
+    w.host->sendContainer(0x1000, 0xF, -3);
+    w.pump();
+    // A game talking to the host over one link that never closes on the host's side.
+    auto raw = makeLoopbackTransport(w.hub);
+    const ConnId conn = raw->connect("host");
+    auto hear = [&](std::optional<Welcome>& welcome) {
+        TransportEvent ev;
+        while (raw->poll(ev)) {
+            if (ev.type != TransportEvent::Type::Data) continue;
+            if (auto m = decode(ev.data))
+                if (auto* x = std::get_if<Welcome>(&*m)) welcome = *x;
+        }
+    };
+    Hello h;
+    h.gameVersion = SessionConfig{}.gameVersion;
+    h.modVersion = SessionConfig{}.modVersion;
+    h.loadOrderHash = 7;
+    h.name = "C";
+    raw->send(conn, encode(h), Channel::Reliable);
+    w.pump();
+    std::optional<Welcome> first, second;
+    hear(first);
+    REQUIRE(first);
+    CHECK(first->yourId == 2);
+    CHECK_FALSE(first->resumed);
+    b.heard.clear();
+
+    h.session = first->session;
+    h.key = first->key;
+    h.was = first->yourId;
+    h.resume = true;
+    raw->send(conn, encode(h), Channel::Reliable);
+    w.pump();
+    hear(second);
+    REQUIRE(second);
+    CHECK(second->yourId == 2);
+    CHECK(second->resumed);
+    CHECK(second->yourAvatar != first->yourAvatar);
+    CHECK(w.host->players().size() == 3);
+    // The other guest saw it go and come back.
+    CHECK(b.heard.left == std::vector<PlayerId>{2});
+    CHECK(b.heard.joined == std::vector<PlayerId>{2});
+}
