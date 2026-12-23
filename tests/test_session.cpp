@@ -2265,15 +2265,13 @@ TEST_CASE("thrown: a grenade one player throws flies, lies and blows up for ever
     CHECK(!decode(bytes).has_value());
 }
 
-TEST_CASE("the host's date, place and sky age travel with its clock") {
+TEST_CASE("the host's date, weather region and sky age travel with its clock") {
     WorldState s{0x001C3D5Eu, 23.9f, 20.f};
     s.daysPassed = 41.996f;
     s.year = 2287;
     s.month = 12;
     s.day = 3;
-    s.worldspace = 0x0000003C;
-    s.x = -80000.f;
-    s.y = 91000.f;
+    s.region = 0x000E2C6D;
     s.skyAgeSec = 700;
     const auto back = decode(encode(s));
     REQUIRE(back.has_value());

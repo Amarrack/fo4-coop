@@ -258,9 +258,7 @@ struct Encoder {
         w.writeU16(m.year);
         w.writeU8(m.month);
         w.writeU8(m.day);
-        w.writeU32(m.worldspace);
-        w.writeFloat(m.x);
-        w.writeFloat(m.y);
+        w.writeU32(m.region);
         w.writeU16(m.skyAgeSec);
     }
     void operator()(const TimeSkip& m) {
@@ -722,13 +720,9 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.year = r.readU16();
             m.month = r.readU8();
             m.day = r.readU8();
-            m.worldspace = r.readU32();
-            m.x = r.readFloat();
-            m.y = r.readFloat();
+            m.region = r.readU32();
             m.skyAgeSec = r.readU16();
-            if (!std::isfinite(m.gameHour) || !std::isfinite(m.timeScale) || !std::isfinite(m.daysPassed) ||
-                !std::isfinite(m.x) || !std::isfinite(m.y))
-                return std::nullopt;
+            if (!std::isfinite(m.gameHour) || !std::isfinite(m.timeScale) || !std::isfinite(m.daysPassed)) return std::nullopt;
             out = m;
             break;
         }

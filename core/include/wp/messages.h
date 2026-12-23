@@ -11,7 +11,7 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 32;  // 32: WorldState carries the host's date, where the host stands and how long ago it
+inline constexpr std::uint16_t kProtocolVersion = 32;  // 32: WorldState carries the host's date, its weather region and how long ago it
                                                        //     saw the sky; TimeSkip (sleeping and waiting pass the time for the whole
                                                        //     party); MapMarkers (a place one player finds is on everyone's map)
                                                        // 31: LockState (a lock opened by a terminal, a pick or a key is open for everyone);
@@ -374,9 +374,11 @@ struct NpcGear {
 // game minutes pass in a real one. `daysPassed` is the host's count of game days since
 // its game began (negative = unknown) and `year`/`month`/`day` its date as the game keeps
 // it (year 0 = unknown): with them a guest's calendar is the host's, not only its hour.
-// Where the host stands (`worldspace`, 0 inside a building or unknown, and `x`/`y` there)
-// and how long ago it last stood under the open sky (`skyAgeSec`, 0 = it does now) let a
-// guest tell whether the host's weather is the weather of its own place and moment.
+// `region` is the weather region that weather was seen in (0 = none or unknown) and
+// `skyAgeSec` how long ago the host last stood under the open sky (0 = it does now): with
+// them a guest can tell whether the host's weather is the weather of its own place and
+// moment (the Glowing Sea's sky is not Sanctuary's; a storm the host walked indoors from
+// an hour ago is not still raging).
 struct WorldState {
     std::uint32_t weather = 0;
     float         gameHour = -1.f;
@@ -385,8 +387,7 @@ struct WorldState {
     std::uint16_t year = 0;
     std::uint8_t  month = 0;
     std::uint8_t  day = 0;
-    std::uint32_t worldspace = 0;
-    float         x = 0.f, y = 0.f;
+    std::uint32_t region = 0;
     std::uint16_t skyAgeSec = 0;
     bool          operator==(const WorldState&) const = default;
 };
