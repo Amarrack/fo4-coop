@@ -237,6 +237,8 @@ struct Settings {
     float                    giveUpSeconds = 3.f;       // s the key is held, while down, to give up and respawn alone
     bool                     syncWeather = true;        // guests show the host's weather
     bool                     syncTime = true;           // guests run on the host's clock
+    int                      partySleep = 1;            // 1 = sleep/wait passes time once every player has; 0 = one player is enough
+    bool                     syncMapMarkers = true;     // a place one player finds is on everyone's map
     bool                     syncWeapons = true;  // weapons too (armor and clothes only when off)
     // For narrowing down a gear crash: form ids never to put on a stand-in, and
     // how many items to put on at most (0 = no limit).

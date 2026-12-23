@@ -271,6 +271,8 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "give_up_seconds") s.giveUpSeconds = std::stof(val);
         else if (key == "sync_weather") s.syncWeather = toBool(val);
         else if (key == "sync_time") s.syncTime = toBool(val);
+        else if (key == "party_sleep") s.partySleep = std::stoi(val);
+        else if (key == "sync_map_markers") s.syncMapMarkers = toBool(val);
         else if (key == "player_damage") s.playerDamage = toBool(val);
         else if (key == "sync_weapons") s.syncWeapons = toBool(val);
         else if (key == "gear_limit") s.gearLimit = std::stoi(val);

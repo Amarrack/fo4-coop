@@ -9,6 +9,7 @@
 #include "containers.h"
 #include "doors.h"
 #include "locks.h"
+#include "map_markers.h"
 #include "workshop.h"
 #include "xp.h"
 #include "triggers.h"
@@ -152,6 +153,10 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::locks::configure(settings);
             wp::plugin::locks::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::locks::onFrame(); });
+            wp::plugin::map_markers::configure(settings);
+            wp::plugin::map_markers::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::map_markers::onFrame(); });
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::world_sync::onFrame(); });
             wp::plugin::xp::configure(settings);
             wp::plugin::xp::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::xp::onFrame(); });
