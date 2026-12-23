@@ -219,6 +219,14 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "collectible_fallback") s.collectibleFallback = toBool(val);
         else if (key == "sync_doors") s.syncDoors = toBool(val);
         else if (key == "sync_locks") s.syncLocks = toBool(val);
+        else if (key == "sync_light") s.syncLight = toBool(val);
+        else if (key == "light_form") s.lightForm = static_cast<std::uint32_t>(std::stoul(val, nullptr, 16));
+        else if (key == "sync_chems") s.syncChems = toBool(val);
+        else if (key == "sync_slow_time") s.syncSlowTime = toBool(val);
+        else if (key == "sync_gore") s.syncGore = toBool(val);
+        else if (key == "sync_legendary") s.syncLegendary = toBool(val);
+        else if (key == "legendary_swap") s.legendarySwap = toBool(val);
+        else if (key == "legendary_hold") s.legendaryHold = toBool(val);
         else if (key == "trigger_sync") s.triggerSync = toBool(val);
         else if (key == "encounter_sync") s.encounterSync = toBool(val);
         else if (key == "encounter_scripts") s.encounterScripts = splitList(val);

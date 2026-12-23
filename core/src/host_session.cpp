@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <format>
 
 #include "wp/session.h"
@@ -244,6 +245,19 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         noteLockState(*lock);
         if (cb_.onLockState) cb_.onLockState(*lock);
         broadcast(*lock, peer.id);
+    } else if (auto* fx = std::get_if<PlayerFx>(&*msg)) {
+        fx->player = peer.id;             // a player speaks for itself only
+        fx->slow = std::isfinite(fx->slow) ? std::clamp(fx->slow, kMinSlow, 1.0f) : 1.0f;
+        fx_[peer.id] = *fx;
+        if (cb_.onPlayerFx) cb_.onPlayerFx(*fx);
+        broadcast(*fx, peer.id);
+    } else if (auto* limbs = std::get_if<LimbsOff>(&*msg)) {
+        limbs->player = peer.id;          // a player speaks for itself only
+        // Limbs another game already reported off are no news.
+        limbs->limbs = noteLimbsOff(*limbs);
+        if (!limbs->limbs) return;
+        if (cb_.onLimbsOff) cb_.onLimbsOff(*limbs);
+        broadcast(*limbs, peer.id);
     } else if (auto* broke = std::get_if<Destruction>(&*msg)) {
         if (!broke->ref || !broke->stage) return;
         broke->player = peer.id;          // a player speaks for itself only
@@ -470,6 +484,12 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
         sendTo(peer, q);
     }
     // Doors, fridges and lids players opened (or closed again) before this player came.
+    // Who has a light on, which chems are at work in whom, whose time is slowed.
+    for (const auto& [id, fx] : fx_)
+        if (id != peer.id) sendTo(peer, fx);
+    // Limbs that came off and legendary enemies that mutated before this player came.
+    for (const auto& [actor, limbs] : limbsOff_) sendTo(peer, LimbsOff{kNoPlayer, actor, limbs});
+    for (const auto& [actor, spell] : mutated_) sendTo(peer, Mutation{actor, spell});
     // Locks first: a gate is unlocked before it swings open.
     for (const auto& [ref, locked] : lockStates_) sendTo(peer, LockState{kNoPlayer, ref, locked});
     for (const auto& [ref, open] : openStates_) sendTo(peer, OpenState{kNoPlayer, ref, open});
@@ -489,6 +509,9 @@ void HostSession::sendCatchUp(Peer& peer) {
     if (world_) sendTo(peer, *world_);
     // Doors and lids as they were left, broken things as far as they are broken, items
     // taken from the world. Each is how it stands now: hearing it twice does no harm.
+    // Limbs that came off and legendary enemies that mutated while it was loading.
+    for (const auto& [actor, limbs] : limbsOff_) sendTo(peer, LimbsOff{kNoPlayer, actor, limbs});
+    for (const auto& [actor, spell] : mutated_) sendTo(peer, Mutation{actor, spell});
     // Locks first: a gate is unlocked before it swings open.
     for (const auto& [ref, locked] : lockStates_) sendTo(peer, LockState{kNoPlayer, ref, locked});
     for (const auto& [ref, open] : openStates_) sendTo(peer, OpenState{kNoPlayer, ref, open});
@@ -621,6 +644,7 @@ void HostSession::onLeave(ConnId conn) {
     broadcast(PlayerLeft{id});
     if (cb_.onPlayerLeft) cb_.onPlayerLeft(id);
     area_.erase(id);
+    fx_.erase(id);
     // The one who left may have been the last one standing.
     down_.erase(id);
     checkWipe();
@@ -903,6 +927,40 @@ void HostSession::noteOpenState(const OpenState& o) {
 
 void HostSession::noteLockState(const LockState& l) {
     if (lockStates_.size() < 20000 || lockStates_.count(l.ref)) lockStates_[l.ref] = l.locked;
+}
+
+std::uint32_t HostSession::noteLimbsOff(const LimbsOff& l) {
+    const std::uint32_t limbs = l.limbs & kLimbBits;
+    if (!l.actor || !limbs) return 0;
+    const auto it = limbsOff_.find(l.actor);
+    if (it == limbsOff_.end()) {
+        if (limbsOff_.size() >= 20000) limbsOff_.clear();  // a very long session: start the list over
+        limbsOff_[l.actor] = limbs;
+        return limbs;
+    }
+    const std::uint32_t news = limbs & ~it->second;
+    it->second |= limbs;
+    return news;
+}
+
+void HostSession::sendPlayerFx(bool light, float slow, std::vector<std::uint32_t> chems) {
+    if (chems.size() > kMaxFxChems) chems.resize(kMaxFxChems);
+    PlayerFx fx{kHostPlayer, light, std::isfinite(slow) ? std::clamp(slow, kMinSlow, 1.0f) : 1.0f, std::move(chems)};
+    fx_[kHostPlayer] = fx;
+    broadcast(fx);
+}
+
+void HostSession::sendLimbsOff(std::uint32_t actor, std::uint32_t limbs) {
+    LimbsOff l{kHostPlayer, actor, limbs & kLimbBits};
+    l.limbs = noteLimbsOff(l);
+    if (l.limbs) broadcast(l);
+}
+
+void HostSession::sendMutation(std::uint32_t actor, std::uint32_t spell) {
+    if (!actor || mutated_.count(actor)) return;
+    if (mutated_.size() >= 5000) mutated_.clear();
+    mutated_[actor] = spell;
+    broadcast(Mutation{actor, spell});
 }
 
 void HostSession::sendLockState(std::uint32_t ref, bool locked) {

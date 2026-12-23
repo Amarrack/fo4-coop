@@ -1,4 +1,5 @@
 #include "vats.h"
+#include "fx.h"
 
 #include <chrono>
 #include <format>
@@ -212,12 +213,14 @@ void onFrame() {
     if (timerKnown()) {
         const float mult = RE::BSTimer::QGlobalTimeMultiplier();
         if (mult < g_lowestMult) g_lowestMult = mult;
-        if (g_timeGuard && mult < 0.99f) {
+        // Time a chem slowed for the whole party (fx.h) stays slowed in VATS too.
+        const float want = fx::partySlow();
+        if (g_timeGuard && mult < want - 0.01f) {
             if (auto* timer = RE::BSTimer::GetSingleton()) {
-                timer->SetGlobalTimeMultiplier(1.f, true);
+                timer->SetGlobalTimeMultiplier(want, true);
                 if (g_guardFixes == 0)
-                    LOG_I(Core, "vats: the world was slowed to x{:.2f} ({}), put back to x1", mult,
-                          playing ? "shots playing" : "picking targets");
+                    LOG_I(Core, "vats: the world was slowed to x{:.2f} ({}), put back to x{:.2f}", mult,
+                          playing ? "shots playing" : "picking targets", want);
                 ++g_guardFixes;
             }
         }
@@ -225,6 +228,14 @@ void onFrame() {
     if (g_probe && now >= g_nextProbe) {
         g_nextProbe = now + std::chrono::seconds(1);
         probe(playing ? "playing shots" : "picking targets", v);
+    }
+}
+
+void magicSlowdown(float& world, float& player) {
+    world = player = -1.f;
+    if (auto* v = vatsSingleton()) {
+        world = v->magicTimeSlowdown;
+        player = v->playerMagicTimeSlowdown;
     }
 }
 

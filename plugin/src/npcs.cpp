@@ -36,6 +36,9 @@
 #include "rewards.h"
 #include "rtti_peek.h"
 #include "xp.h"
+#include "fx.h"
+#include "gore.h"
+#include "legendary.h"
 
 namespace wp::plugin::npcs {
 namespace {
@@ -46,6 +49,7 @@ constexpr float kUnitsPerMeter = 70.f;
 
 // INI
 std::atomic<bool> g_on{true};
+std::atomic<bool> g_legendarySwap{true};  // legendary_swap: a guest shows the host's kind of a legendary/plain enemy
 std::atomic<int>  g_every{2};
 std::atomic<float>       g_range{45.f * kUnitsPerMeter};
 std::atomic<std::size_t> g_max{24};
@@ -252,6 +256,7 @@ bool isCompanion(RE::Actor* actor, std::uint32_t refForm) {
 
 void configure(const Settings& s) {
     g_on = s.syncNpcs;
+    g_legendarySwap = s.syncLegendary && s.legendarySwap;
     g_every = std::clamp(s.npcEvery, 1, 30);
     g_range = std::clamp(s.npcRangeMeters, 5.f, 150.f) * kUnitsPerMeter;
     g_max = static_cast<std::size_t>(std::clamp(s.npcMax, 1, 80));
@@ -1013,6 +1018,10 @@ bool seat(RE::Actor* actor, Mirror& m, const ActorState& s, clock::time_point no
 // the actors only our own game created, which we hid for the session.
 // Both by reference id, with the record the actor was made from.
 std::unordered_map<std::uint32_t, std::uint32_t> g_placed, g_hidden;
+// Our own actors switched off because the host's actor under the same id is of another kind
+// (legendary there, plain here, or the other way round): a copy from the host's record is
+// shown instead. A part of g_hidden; game thread.
+std::unordered_set<std::uint32_t> g_swapped;
 // The host's companions in our game: nobody here can talk to them or command them while the
 // session lasts (BlockActivation), by reference id, with the record.
 std::unordered_map<std::uint32_t, std::uint32_t> g_talkBlocked;
@@ -1293,12 +1302,13 @@ void logGait(RE::Actor* actor, Mirror& m, const ActorState& s, clock::time_point
 // First sight of one of the host's actors: which of our references is it?
 void decide(Mirror& m, const View& v) {
     m.decided = true;
-    if (v.refForm < 0xFF000000u) {
+    if (v.refForm < 0xFF000000u && !g_swapped.count(v.refForm)) {
         m.localRef = v.refForm;
         return;
     }
-    // Created while playing on the host, and already shown here before (a body the host tells
-    // us about again, or one that came back into range): the same copy of ours, not a new one.
+    // Created while playing on the host (or of another kind than ours, see g_swapped), and
+    // already shown here before (a body the host tells us about again, or one that came back
+    // into range): the same copy of ours, not a new one.
     if (const auto known = g_ourIdOfHost.find(v.refForm); known != g_ourIdOfHost.end() && known->second != v.refForm) {
         auto* had = RE::TESForm::GetFormByID(known->second);
         auto* hadActor = had ? had->As<RE::Actor>() : nullptr;
@@ -1308,6 +1318,8 @@ void decide(Mirror& m, const View& v) {
             return;
         }
     }
+    // Ours under that id is switched off for the session: a copy is placed from the host's record.
+    if (v.refForm < 0xFF000000u) return;
     // Created while playing on the host. A save both PCs loaded holds such actors under the
     // same id, so the same id with the same record behind it is the same actor.
     auto* form = RE::TESForm::GetFormByID(v.refForm);
@@ -1704,6 +1716,29 @@ void apply(const std::vector<View>& views) {
         }
         m.fetchTries = 0;
         m.fetchAt = {};
+        // Legendary on one PC, plain on the other: every game rolls that for itself when it fills
+        // a leveled spot. The host's kind is the one everyone fights: ours is switched off for
+        // the session and a copy from the host's record takes its place (legendary.h).
+        if (!m.met && !m.placed && g_legendarySwap && g_spawned && g_place && v.refForm < 0xFF000000u && m.localRef == v.refForm &&
+            !m.hostDead && !isDead(actor) && !g_paired.count(m.localRef)) {
+            const auto ownBase = placeableBase(actor);
+            if (legendary::shouldSwap(ownBase, v.baseForm)) {
+                letGo(m);
+                const bool sent = scriptEnable(actor, false);
+                g_hidden[m.localRef] = ownBase;
+                g_swapped.insert(m.localRef);
+                saveLeftOvers();
+                g_ourIdOfHost.erase(m.refForm);
+                g_hostIdOfOurs.erase(m.localRef);
+                LOG_I(Sync, "npc {:08X} ({}): the host's is {} (record {:08X}), ours is {} (record {:08X}); ours is switched off for "
+                            "the session ({}) and a copy of the host's kind is placed",
+                      v.refForm, nameOf(actor), legendary::isLegendaryRecord(v.baseForm) ? "LEGENDARY" : "not legendary", v.baseForm,
+                      legendary::isLegendaryRecord(ownBase) ? "LEGENDARY" : "not legendary", ownBase, sent ? "call sent" : "call REFUSED");
+                m.localRef = 0;
+                m.haveTarget = false;
+                continue;
+            }
+        }
         const auto own = actor->GetPosition();
         const float gap = distance(s.pos, own) / kUnitsPerMeter;
         if (!m.met || m.missingWhy) {
@@ -2068,6 +2103,7 @@ void applyHit(std::uint32_t refForm, float fraction, NetId attacker) {
     actor->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, *avs->health, -points);
     const float after = actor->GetActorValue(*avs->health);
     aggro::noteHit(refForm, attacker, (std::min)(fraction, 1.2f));  // threat for the one who did it
+    legendary::guestHit(refForm);  // a legendary under half health mutates, also by a guest's hit
     // A guest's shot that left it with a sliver (under 1% or half a point) killed it in the
     // guest's game: it dies here too, now, not on the guest's next hit (Dec 21 test: "30 -> 0"
     // stood for a second until the guest's "rest of its health" hit came).
@@ -2146,6 +2182,7 @@ void clear() {
     const bool changed = !g_hidden.empty() || !g_placed.empty() || !g_talkBlocked.empty();
     g_talkBlocked.clear();
     g_hidden.clear();
+    g_swapped.clear();
     g_placed.clear();  // what is left are bodies, which stay
     g_localSeen.clear();
     if (changed) saveLeftOvers();
@@ -2228,6 +2265,9 @@ std::vector<std::string> debugLines() {
     for (auto& line : objects::debugLines()) lines.push_back(std::move(line));
     for (auto& line : throwables::debugLines()) lines.push_back(std::move(line));
     for (auto& line : triggers::debugLines()) lines.push_back(std::move(line));
+    for (auto& line : fx::debugLines()) lines.push_back(std::move(line));
+    for (auto& line : gore::debugLines()) lines.push_back(std::move(line));
+    for (auto& line : legendary::debugLines()) lines.push_back(std::move(line));
     return lines;
 }
 

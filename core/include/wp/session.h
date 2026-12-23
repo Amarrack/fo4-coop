@@ -84,6 +84,13 @@ struct SessionCallbacks {
     std::function<void(const OpenState&)>                onOpenState;
     // A lock was opened or locked again in another player's game (see LockState).
     std::function<void(const LockState&)>                onLockState;
+    // Another player's light, chems or slowed time changed (or, on joining, how they stand).
+    std::function<void(const PlayerFx&)>                 onPlayerFx;
+    // Limbs came off an actor in another player's game (or had, before we joined): only the
+    // limbs that are news to us are named.
+    std::function<void(const LimbsOff&)>                 onLimbsOff;
+    // Guest: the host's legendary enemy mutated (see Mutation).
+    std::function<void(const Mutation&)>                 onMutation;
     // A quest moved on in another player's game (or, on joining, earlier this session:
     // `late`): our game does the same to its own copy (see QuestProgress).
     std::function<void(const QuestProgress&)>            onQuest;
@@ -251,6 +258,12 @@ public:
     void sendOpenState(std::uint32_t ref, bool open);
     // A lock our own game saw opened (or locked again): see LockState.
     void sendLockState(std::uint32_t ref, bool locked);
+    // Our own character's light, chems and slowed time, whenever they change: see PlayerFx.
+    void sendPlayerFx(bool light, float slow, std::vector<std::uint32_t> chems);
+    // Limbs our own game saw come off an actor (the host's id of it): see LimbsOff.
+    void sendLimbsOff(std::uint32_t actor, std::uint32_t limbs);
+    // One of our legendary enemies mutated: see Mutation.
+    void sendMutation(std::uint32_t actor, std::uint32_t spell);
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
     // names a shooter we don't simulate is left out.
@@ -371,6 +384,14 @@ private:
     // Which locks were opened or locked again this session, per reference: told to whoever joins later.
     std::unordered_map<std::uint32_t, bool> lockStates_;
     void noteLockState(const LockState& l);
+    // Each player's light, chems and slowed time as last told: for whoever joins later.
+    std::map<PlayerId, PlayerFx> fx_;
+    // The limbs each actor has lost (the sum of what every game reported), and the legendary
+    // enemies that mutated: for whoever joins later or comes out of a loading screen.
+    std::unordered_map<std::uint32_t, std::uint32_t> limbsOff_;
+    std::unordered_map<std::uint32_t, std::uint32_t> mutated_;
+    // The limbs of `l` that are news; 0 = none.
+    std::uint32_t noteLimbsOff(const LimbsOff& l);
     // How far each breakable thing is broken (highest stage heard): told to whoever joins later.
     std::unordered_map<std::uint32_t, std::uint8_t> destruction_;
     // False when the stage is no news (we already had it or a higher one).
@@ -459,6 +480,10 @@ public:
     void sendOpenState(std::uint32_t ref, bool open);
     // A lock our own game saw opened (or locked again): see LockState.
     void sendLockState(std::uint32_t ref, bool locked);
+    // Our own character's light, chems and slowed time, whenever they change: see PlayerFx.
+    void sendPlayerFx(bool light, float slow, std::vector<std::uint32_t> chems);
+    // Limbs our own game saw come off an actor (the host's id of it): see LimbsOff.
+    void sendLimbsOff(std::uint32_t actor, std::uint32_t limbs);
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
     // names a shooter we don't simulate is left out.

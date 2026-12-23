@@ -2264,3 +2264,103 @@ TEST_CASE("thrown: a grenade one player throws flies, lies and blows up for ever
     bytes[4] = 9;                            // no such phase
     CHECK(!decode(bytes).has_value());
 }
+
+TEST_CASE("fx, limbs, mutations: a player's light and chems, limbs shot off and a mutated legendary reach everyone") {
+    std::vector<PlayerFx> hostFx, aFx, bFx, cFx;
+    std::vector<LimbsOff> hostLimbs, aLimbs, bLimbs, cLimbs;
+    std::vector<Mutation> aMut, bMut, cMut;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb, cCb;
+    hostCb.onPlayerFx = [&](const PlayerFx& f) { hostFx.push_back(f); };
+    aCb.onPlayerFx = [&](const PlayerFx& f) { aFx.push_back(f); };
+    bCb.onPlayerFx = [&](const PlayerFx& f) { bFx.push_back(f); };
+    cCb.onPlayerFx = [&](const PlayerFx& f) { cFx.push_back(f); };
+    hostCb.onLimbsOff = [&](const LimbsOff& l) { hostLimbs.push_back(l); };
+    aCb.onLimbsOff = [&](const LimbsOff& l) { aLimbs.push_back(l); };
+    bCb.onLimbsOff = [&](const LimbsOff& l) { bLimbs.push_back(l); };
+    cCb.onLimbsOff = [&](const LimbsOff& l) { cLimbs.push_back(l); };
+    aCb.onMutation = [&](const Mutation& m) { aMut.push_back(m); };
+    bCb.onMutation = [&](const Mutation& m) { bMut.push_back(m); };
+    cCb.onMutation = [&](const Mutation& m) { cMut.push_back(m); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb), c(*cNet, cfg("C", 7), cCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    const std::uint32_t jet = 0x000366C5, psycho = 0x0003377D, raider = 0x0001E2E2, ghoul = 0xFF001234;
+    // A guest switches its light on and takes Jet: the host and the other guest hear it, as that guest's.
+    a.sendPlayerFx(true, 0.5f, {jet});
+    pump();
+    REQUIRE(hostFx.size() == 1);
+    CHECK((hostFx[0] == PlayerFx{a.playerId(), true, 0.5f, {jet}}));
+    CHECK(aFx.empty());
+    REQUIRE(bFx.size() == 1);
+    CHECK((bFx[0] == PlayerFx{a.playerId(), true, 0.5f, {jet}}));
+    // The host's own; a slowdown out of bounds is brought back in.
+    host.sendPlayerFx(false, 0.0f, {psycho});
+    pump();
+    REQUIRE(aFx.size() == 1);
+    CHECK((aFx[0] == PlayerFx{kHostPlayer, false, kMinSlow, {psycho}}));
+
+    // Limbs: the head (bit 1) comes off in a guest's game; then the host's game sees head and
+    // left arm (bit 6) off: only the arm is news. The same head again is no news at all.
+    a.sendLimbsOff(raider, 1u << 1);
+    pump();
+    REQUIRE(hostLimbs.size() == 1);
+    CHECK((hostLimbs[0] == LimbsOff{a.playerId(), raider, 1u << 1}));
+    REQUIRE(bLimbs.size() == 1);
+    CHECK(aLimbs.empty());
+    host.sendLimbsOff(raider, (1u << 1) | (1u << 6));
+    b.sendLimbsOff(raider, 1u << 1);
+    b.sendLimbsOff(ghoul, 0);
+    pump();
+    CHECK(hostLimbs.size() == 1);
+    REQUIRE(aLimbs.size() == 1);
+    CHECK((aLimbs[0] == LimbsOff{kHostPlayer, raider, 1u << 6}));
+    CHECK(bLimbs.size() == 2);
+
+    // The host's legendary mutates: told once.
+    host.sendMutation(ghoul, 0x001FA245);
+    host.sendMutation(ghoul, 0x001FA245);
+    pump();
+    REQUIRE(aMut.size() == 1);
+    CHECK((aMut[0] == Mutation{ghoul, 0x001FA245}));
+    CHECK(bMut.size() == 1);
+
+    // Who joins later hears how things stand: both players' effects, the limbs' sum, the mutation.
+    c.join("host");
+    pump();
+    REQUIRE(cFx.size() == 2);
+    CHECK(std::any_of(cFx.begin(), cFx.end(), [&](const PlayerFx& f) { return f == PlayerFx{a.playerId(), true, 0.5f, {jet}}; }));
+    CHECK(std::any_of(cFx.begin(), cFx.end(), [&](const PlayerFx& f) { return f.player == kHostPlayer && !f.light; }));
+    REQUIRE(cLimbs.size() == 1);
+    CHECK((cLimbs[0] == LimbsOff{kNoPlayer, raider, (1u << 1) | (1u << 6)}));
+    REQUIRE(cMut.size() == 1);
+
+    const auto fx = decode(encode(PlayerFx{2, true, 0.25f, {jet, psycho}}));
+    REQUIRE(fx.has_value());
+    CHECK((std::get<PlayerFx>(*fx) == PlayerFx{2, true, 0.25f, {jet, psycho}}));
+    const auto limbs = decode(encode(LimbsOff{1, ghoul, 0x42}));
+    REQUIRE(limbs.has_value());
+    CHECK((std::get<LimbsOff>(*limbs) == LimbsOff{1, ghoul, 0x42}));
+    const auto mut = decode(encode(Mutation{ghoul, 7}));
+    REQUIRE(mut.has_value());
+    CHECK((std::get<Mutation>(*mut) == Mutation{ghoul, 7}));
+    CHECK(isReliable(PlayerFx{}));
+    CHECK(isReliable(LimbsOff{}));
+    CHECK(isReliable(Mutation{}));
+}

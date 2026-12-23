@@ -11,7 +11,9 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 31;  // 31: LockState (a lock opened by a terminal, a pick or a key is open for everyone);
+inline constexpr std::uint16_t kProtocolVersion = 32;  // 32: PlayerFx (a player's light, chems and slowed time), LimbsOff (limbs
+                                                       //     shot off an actor), Mutation (the host's legendary enemy mutated)
+                                                       // 31: LockState (a lock opened by a terminal, a pick or a key is open for everyone);
                                                        //     Encounter (the host's random encounter runs in every guest's game too);
                                                        //     QuestReward (what a talk or a quest hands one player, every player gets)
                                                        // 30: Thrown (grenades and mines fly, lie and blow up the same for everyone)
@@ -80,6 +82,9 @@ enum class MsgType : std::uint8_t {
     QuestReward = 74,    // fixed number, for the same reason
     LockState = 80,      // fixed number, for the same reason
     Encounter = 81,      // fixed number, for the same reason
+    PlayerFx = 90,       // fixed number, for the same reason
+    LimbsOff = 91,       // fixed number, for the same reason
+    Mutation = 92,       // fixed number, for the same reason
 };
 
 enum class RejectReason : std::uint8_t {
@@ -707,13 +712,61 @@ struct Thrown {
 };
 inline bool validThrowPhase(ThrowPhase p) { return p >= ThrowPhase::Flying && p <= ThrowPhase::Gone; }
 
+// What shows on a player's character besides how it moves: its light (the Pip-Boy light, a
+// power armor headlamp, a mining helmet), the chems and food at work in it, and the slowed
+// time it is in (Jet). Its own game says so whenever one of them changes; the host fills in
+// `player` for guests, passes it on and tells it to whoever joins later.
+//  - `light`: on. The others light their stand-in of this player.
+//  - `chems`: the records (ALCH) whose effects are running on the character now, sorted.
+//    The others' stand-in takes the same, so it resists and looks as its player does.
+//  - `slow`: how fast this player's world runs while a chem slows time for it (Jet: well
+//    under 1); 1 = not slowed. Time is the party's: every game runs at the slowest player's
+//    speed while it lasts, so nobody's game falls behind the others'.
+inline constexpr std::size_t kMaxFxChems = 16;
+inline constexpr float       kMinSlow = 0.05f;
+struct PlayerFx {
+    PlayerId                   player = kNoPlayer;
+    bool                       light = false;
+    float                      slow = 1.0f;
+    std::vector<std::uint32_t> chems;
+    bool                       operator==(const PlayerFx&) const = default;
+};
+
+// Limbs shot, cut or blown off an actor in one player's game (the head of a raider, the leg
+// of a ghoul, the arm of a robot): every other game takes the same limbs off its own, so
+// nobody looks at a whole body where the others see a headless one. `actor` is the HOST's
+// reference id of it (as KillXp); `limbs` has one bit per body part, numbered as the game
+// numbers them (0 torso, 1 head ... see the plugin's gore.h). Limbs only ever come off, so
+// the host keeps the sum per actor, passes on only what is news, and tells it to whoever
+// joins later or comes out of a loading screen (`player` = kNoPlayer then). The host fills
+// in `player` for guests.
+struct LimbsOff {
+    PlayerId      player = kNoPlayer;
+    std::uint32_t actor = 0;
+    std::uint32_t limbs = 0;
+    bool          operator==(const LimbsOff&) const = default;
+};
+inline constexpr std::uint32_t kLimbBits = (1u << 26) - 1;  // the game has 26 body parts
+
+// Host -> guests: the host's legendary enemy `actor` (the host's reference id) mutated: it
+// healed and got stronger. Which enemy is legendary is the host's word already (NpcSpawn
+// names the record each of its actors is made from); when one mutates is the host's word
+// too, since every game would otherwise roll that on its own copy. `spell` is the record of
+// what it cast on itself (0 = not known). Kept for whoever joins later.
+struct Mutation {
+    std::uint32_t actor = 0;
+    std::uint32_t spell = 0;
+    bool          operator==(const Mutation&) const = default;
+};
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat, ActorSnapshot,
                              OwnershipChange, InteractRequest, InteractResult, HitEvent, Chat, Appearance,
                              Equipment, Ping, Pong, AnimEvent, NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves,
                              ObjectRest, ObjectGone, Shots, WorldState, PlayerLife, StimpakRequest,
                              StimpakUsed, RespawnRequest, PartyRespawn, PlayerArea, ContainerChange,
                              ContainerContents, Collected, OpenState, TriggerEnter, Destruction, QuestProgress,
-                             RadioLine, KillXp, CatchUp, NpcGear, WorkshopChange, Thrown, QuestReward, LockState, Encounter>;
+                             RadioLine, KillXp, CatchUp, NpcGear, WorkshopChange, Thrown, QuestReward, LockState, Encounter,
+                             PlayerFx, LimbsOff, Mutation>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.
