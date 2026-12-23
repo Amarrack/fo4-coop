@@ -261,6 +261,7 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "sync_light") s.syncLight = toBool(val);
         else if (key == "light_form") s.lightForm = static_cast<std::uint32_t>(std::stoul(val, nullptr, 16));
         else if (key == "sync_chems") s.syncChems = toBool(val);
+        else if (key == "chem_slow_time") s.chemSlowTime = toBool(val);
         else if (key == "sync_slow_time") s.syncSlowTime = toBool(val);
         else if (key == "sync_gore") s.syncGore = toBool(val);
         else if (key == "sync_legendary") s.syncLegendary = toBool(val);

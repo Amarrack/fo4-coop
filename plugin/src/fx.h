@@ -15,11 +15,14 @@
 //    hits it there is what its player is hurt by) and whatever the game shows on a body that
 //    took it. Items that slow time or do harm are left out: time is handled below, and harm
 //    done to a stand-in would be passed on to its player a second time.
-//  - Slowed time (INI sync_slow_time). Jet slows one game to 30%: that player's game would
-//    fall behind everyone else's. So time is the party's: while a slow-time effect runs on
-//    any player, every game runs at that speed (the slowest, if several). The taker's own
-//    game is slowed by the game itself; the others set the game's time multiplier and put
-//    it back when the effect ends.
+//  - Slowed time (INI chem_slow_time, sync_slow_time). Jet slows one game to 30%: that
+//    player's game would fall behind everyone else's. Nick (Dec 23): "We need to make sure
+//    jet doesn't slow down time". So in a session a chem never slows time (chem_slow_time
+//    = 0, the default): while a slow-time effect runs on our own character the game clock is
+//    put back to x1 every frame, like the VATS time guard does; the chem's other effects
+//    stay. With chem_slow_time = 1 time is slowed as in single player, and with
+//    sync_slow_time for the whole party: every game runs at the slowest player's speed
+//    while it lasts.
 //
 // Log lines start "fx:".
 #include <optional>
