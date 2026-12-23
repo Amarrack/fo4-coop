@@ -82,9 +82,9 @@ enum class MsgType : std::uint8_t {
     QuestReward = 74,    // fixed number, for the same reason
     LockState = 80,      // fixed number, for the same reason
     Encounter = 81,      // fixed number, for the same reason
-    PlayerFx = 90,       // fixed number, for the same reason
-    LimbsOff = 91,       // fixed number, for the same reason
-    Mutation = 92,       // fixed number, for the same reason
+    PlayerFx = 110,      // fixed number, far from the other Dec 23 branches' new types (90-99)
+    LimbsOff = 111,      // fixed number, for the same reason
+    Mutation = 112,      // fixed number, for the same reason
 };
 
 enum class RejectReason : std::uint8_t {
