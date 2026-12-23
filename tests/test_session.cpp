@@ -2264,3 +2264,132 @@ TEST_CASE("thrown: a grenade one player throws flies, lies and blows up for ever
     bytes[4] = 9;                            // no such phase
     CHECK(!decode(bytes).has_value());
 }
+
+TEST_CASE("party vote: a guest asks, everyone hears each step, the host breaks the tie, a late joiner can answer") {
+    std::vector<PartyVote> hostHeard, aHeard, bHeard, cHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb, cCb;
+    hostCb.onVote = [&](const PartyVote& v) { hostHeard.push_back(v); };
+    aCb.onVote = [&](const PartyVote& v) { aHeard.push_back(v); };
+    bCb.onVote = [&](const PartyVote& v) { bHeard.push_back(v); };
+    cCb.onVote = [&](const PartyVote& v) { cHeard.push_back(v); };
+    auto hostCfg = cfg("Host");
+    hostCfg.voteLimit = 600;
+    HostSession host(*hostNet, hostCfg, hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb), c(*cNet, cfg("C", 7), cCb);
+    Tick now = 0;
+    auto pump = [&](int rounds = 3) {
+        for (int i = 0; i < rounds; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    a.join("host");
+    pump();
+
+    const std::uint32_t massFusion = 0x0015BD39;
+    a.askVote(massFusion, 30);          // the guest steps into the relay
+    pump();
+    REQUIRE(hostHeard.size() == 1);
+    REQUIRE(aHeard.size() == 1);
+    CHECK((hostHeard[0].step == VoteStep::Open));
+    CHECK(hostHeard[0].player == a.playerId());
+    CHECK(hostHeard[0].quest == massFusion);
+    CHECK(hostHeard[0].stage == 30);
+    CHECK(hostHeard[0].yes == 1);
+    CHECK((aHeard[0] == hostHeard[0]));
+    const auto id = hostHeard[0].id;
+
+    b.join("host");                     // joins while the vote is open
+    pump();
+    REQUIRE(bHeard.size() == 1);
+    CHECK((bHeard[0].step == VoteStep::Open));
+    CHECK(bHeard[0].id == id);
+    b.castVote(id, false);
+    pump();
+    CHECK((hostHeard.back().step == VoteStep::Cast));
+    CHECK(hostHeard.back().player == b.playerId());
+    CHECK(hostHeard.back().no == 1);
+
+    host.castVote(id, false);           // 1 yes, 2 no
+    pump();
+    REQUIRE((hostHeard.back().step == VoteStep::Closed));
+    CHECK(hostHeard.back().value == 0);
+    CHECK_FALSE(hostHeard.back().tie);
+    CHECK((aHeard.back() == hostHeard.back()));
+    CHECK((bHeard.back() == hostHeard.back()));
+
+    // Asked again: this time nobody but the host answers; 1 yes (the asker) against the
+    // host's no is a tie, which the host's vote decides.
+    a.askVote(massFusion, 30);
+    pump();
+    const auto id2 = hostHeard.back().id;
+    CHECK(id2 != id);
+    host.castVote(id2, false);
+    pump();
+    CHECK((hostHeard.back().step == VoteStep::Cast));
+    pump(600);                          // the time runs out; B never answered
+    REQUIRE((aHeard.back().step == VoteStep::Closed));
+    CHECK(aHeard.back().value == 0);
+    CHECK(aHeard.back().tie);
+
+    // A guest cannot close a vote by itself: a forged "closed, yes" from a modified client
+    // goes nowhere, and the vote runs on until everyone has answered.
+    a.askVote(massFusion, 30);
+    pump();
+    const auto id3 = hostHeard.back().id;
+    auto raw = makeLoopbackTransport(hub);
+    ConnId rc = raw->connect("host");
+    raw->send(rc, encode(Hello{kProtocolVersion, "1.11.240", "0.1.0", 7, "Cheater"}), Channel::Reliable);
+    pump();
+    PartyVote forged;
+    forged.player = kHostPlayer;
+    forged.step = VoteStep::Closed;
+    forged.id = id3;
+    forged.quest = massFusion;
+    forged.stage = 30;
+    forged.value = 1;
+    const auto heardBefore = bHeard.size();
+    raw->send(rc, encode(forged), Channel::Reliable);
+    pump();
+    CHECK(bHeard.size() == heardBefore);
+    raw->disconnect(rc);
+    pump();
+    host.castVote(id3, true);
+    b.castVote(id3, true);
+    pump();
+    REQUIRE((bHeard.back().step == VoteStep::Closed));
+    CHECK(bHeard.back().value == 1);
+    CHECK(bHeard.back().yes == 3);
+
+    // What the party said yes to stays said: the host's own game asking is answered at once.
+    host.askVote(massFusion, 30);
+    REQUIRE((hostHeard.back().step == VoteStep::Closed));
+    CHECK(hostHeard.back().value == 1);
+    CHECK(hostHeard.back().player == kHostPlayer);
+
+    PartyVote sample;
+    sample.player = 2;
+    sample.step = VoteStep::Closed;
+    sample.id = 7;
+    sample.quest = massFusion;
+    sample.stage = 30;
+    sample.value = 1;
+    sample.yes = 2;
+    sample.no = 1;
+    sample.seconds = 60;
+    sample.tie = true;
+    const auto back = decode(encode(sample));
+    REQUIRE(back.has_value());
+    CHECK((std::get<PartyVote>(*back) == sample));
+    CHECK(isReliable(PartyVote{}));
+    auto bad = encode(sample);
+    bad[2] = 9;                          // not a step
+    CHECK_FALSE(decode(bad).has_value());
+}

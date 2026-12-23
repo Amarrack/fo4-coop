@@ -9,6 +9,7 @@
 #include "containers.h"
 #include "doors.h"
 #include "locks.h"
+#include "votes.h"
 #include "workshop.h"
 #include "xp.h"
 #include "triggers.h"
@@ -139,6 +140,7 @@ void CoopService::configure(const Settings& s) {
     rewards::configure(s);
     doors::configure(s);
     locks::configure(s);
+    votes::configure(s);
     xp::configure(s);
     destruction::configure(s);
     throwables::configure(s);
@@ -175,6 +177,7 @@ void CoopService::start(const Settings& s) {
     rewards::configure(s);
     doors::configure(s);
     locks::configure(s);
+    votes::configure(s);
     xp::configure(s);
     destruction::configure(s);
     throwables::configure(s);
@@ -606,6 +609,7 @@ void CoopService::Impl::run(std::stop_token stop) {
     }
     SessionConfig cfg;
     cfg.playerName = settings.name;
+    cfg.voteLimit = static_cast<Tick>(std::clamp(settings.voteSeconds, 10, 600)) * kTickRate;
     cfg.snapshotRepeat = std::clamp(settings.snapshotRepeat, 0, 3);
     cfg.eventRepeat = std::clamp(settings.eventRepeat, 0, 3);
     {
@@ -734,6 +738,11 @@ void CoopService::Impl::run(std::stop_token stop) {
     };
     cb.onOpenState = [](const OpenState& o) { main_thread::postKeep([o] { doors::apply(o); }); };
     cb.onLockState = [](const LockState& l) { main_thread::postKeep([l] { locks::apply(l); }); };
+    // A party vote on a story choice opened, got an answer or closed (see votes.h).
+    cb.onVote = [&names](const PartyVote& v) {
+        const auto it = names.find(v.player);
+        votes::apply(v, it != names.end() ? it->second : std::format("Player {}", static_cast<int>(v.player)));
+    };
     // A quest moved on in another player's game: ours does the same (see quests.h).
     cb.onQuest = [&names](const QuestProgress& q) {
         std::string who;
@@ -1127,6 +1136,19 @@ void CoopService::Impl::run(std::stop_token stop) {
                 if (host) host->sendKillXp(k.actor, k.xp);
                 else guest->sendKillXp(k.actor, k.xp);
             }
+            // Story choices our game holds back until the party has voted, and our own answers.
+            votes::setSession(host.has_value(), ownPlayer, static_cast<int>(names.size()));
+            {
+                const auto out = votes::take();
+                for (const auto& ask : out.asks) {
+                    if (host) host->askVote(ask.quest, ask.stage);
+                    else guest->askVote(ask.quest, ask.stage);
+                }
+                for (const auto& cast : out.casts) {
+                    if (host) host->castVote(cast.id, cast.yes);
+                    else guest->castVote(cast.id, cast.yes);
+                }
+            }
             // Locks our game saw opened or locked again (before the doors: a gate is unlocked
             // before it swings open).
             for (const auto& l : locks::take()) {
@@ -1468,6 +1490,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         rewards::clear();
         doors::clear();
         locks::clear();
+        votes::clear();
         xp::clear();
         triggers::clear();
         encounters::clear();

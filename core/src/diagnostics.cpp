@@ -69,6 +69,7 @@ std::string msgTypeName(std::uint8_t type) {
         case MsgType::Collected: return "Collected";
         case MsgType::OpenState: return "OpenState";
         case MsgType::LockState: return "LockState";
+        case MsgType::PartyVote: return "PartyVote";
         case MsgType::TriggerEnter: return "TriggerEnter";
         case MsgType::Destruction: return "Destruction";
         case MsgType::QuestProgress: return "QuestProgress";

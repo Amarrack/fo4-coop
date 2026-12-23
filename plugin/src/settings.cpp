@@ -219,6 +219,13 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "collectible_fallback") s.collectibleFallback = toBool(val);
         else if (key == "sync_doors") s.syncDoors = toBool(val);
         else if (key == "sync_locks") s.syncLocks = toBool(val);
+        else if (key == "party_vote") s.partyVote = toBool(val);
+        else if (key == "vote_seconds") s.voteSeconds = std::stoi(val);
+        else if (key == "vote_retry_seconds") s.voteRetrySeconds = std::stoi(val);
+        else if (key == "vote_key_yes") s.voteKeyYes = static_cast<int>(std::stoul(val, nullptr, 16));
+        else if (key == "vote_key_no") s.voteKeyNo = static_cast<int>(std::stoul(val, nullptr, 16));
+        else if (key == "vote_choices") s.voteChoices = splitList(val);
+        else if (key == "vote_grants") s.voteGrants = splitList(val);
         else if (key == "trigger_sync") s.triggerSync = toBool(val);
         else if (key == "encounter_sync") s.encounterSync = toBool(val);
         else if (key == "encounter_scripts") s.encounterScripts = splitList(val);

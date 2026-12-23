@@ -18,6 +18,7 @@
 #include "encounters.h"
 #include "intro_skip.h"
 #include "triggers.h"
+#include "votes.h"
 
 namespace wp::plugin::quests {
 namespace {
@@ -315,6 +316,7 @@ void run(const Todo& t) {
                 return;
             }
             expect(p.quest, QuestChange::Stage, p.value);
+            votes::allow(p.quest, p.value);  // the party's record: never held for a vote
             intro_skip::runConsole(std::format("setstage {} {}", consoleId(q), p.value));
             done = std::format("stage {} (ours was {})", p.value, ours);
             break;

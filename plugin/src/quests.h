@@ -23,7 +23,7 @@
 // What a talk hands a player (not a stage's script) is shared by rewards.h.
 //
 // Not covered yet: the design's "only players near enough get the reward" (everyone in
-// the session gets it); quest failure as a whole; a major-choice vote. A guest's own
+// the session gets it); quest failure as a whole. A guest's own
 // quest scripts still run in its game; what they change is reported like anything else.
 #include <chrono>
 #include <cstdint>

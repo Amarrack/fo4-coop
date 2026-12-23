@@ -11,7 +11,8 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 31;  // 31: LockState (a lock opened by a terminal, a pick or a key is open for everyone);
+inline constexpr std::uint16_t kProtocolVersion = 33;  // 33: PartyVote (a party vote before a story choice that shuts a faction out for good); 32 is taken by
+                                                       // the Dec 23 sync round; 31: LockState (a lock opened by a terminal, a pick or a key is open for everyone);
                                                        //     Encounter (the host's random encounter runs in every guest's game too);
                                                        //     QuestReward (what a talk or a quest hands one player, every player gets)
                                                        // 30: Thrown (grenades and mines fly, lie and blow up the same for everyone)
@@ -80,6 +81,7 @@ enum class MsgType : std::uint8_t {
     QuestReward = 74,    // fixed number, for the same reason
     LockState = 80,      // fixed number, for the same reason
     Encounter = 81,      // fixed number, for the same reason
+    PartyVote = 138,     // fixed number, far from the Dec 23 branches' new types (90-121)
 };
 
 enum class RejectReason : std::uint8_t {
@@ -707,13 +709,38 @@ struct Thrown {
 };
 inline bool validThrowPhase(ThrowPhase p) { return p >= ThrowPhase::Flying && p <= ThrowPhase::Gone; }
 
+// A party vote before a story choice that cannot be undone (siding with one faction against
+// another). A player's game holds the quest stage that commits the choice and asks; the
+// host opens the vote, counts and closes it (see wp/vote.h): most votes win, the host
+// breaks a tie, and whoever has not answered when the time is up is not counted.
+//   Ask    guest -> host   `player` wants (`quest`, `stage`) to happen.
+//   Open   host -> all     vote `id` is open for `seconds`; `player` asked.
+//   Cast   player -> host -> all   `player` answered `value` (1 yes, 0 no); host adds the count.
+//   Closed host -> all     `value` 1 = the party said yes (the asker's game lets the stage
+//                          through), 0 = no; `tie`: the host's vote decided.
+enum class VoteStep : std::uint8_t { Ask = 1, Open, Cast, Closed };
+struct PartyVote {
+    PlayerId      player = kNoPlayer;
+    VoteStep      step = VoteStep::Ask;
+    std::uint32_t id = 0;          // the vote's number (the host's; 0 in Ask)
+    std::uint32_t quest = 0;       // the quest's record
+    std::uint16_t stage = 0;
+    std::uint8_t  value = 0;
+    std::uint8_t  yes = 0, no = 0; // the count so far (Open, Cast, Closed)
+    std::uint16_t seconds = 0;     // Open: how long the vote stays open from now
+    bool          tie = false;
+    bool          operator==(const PartyVote&) const = default;
+};
+inline bool validVoteStep(VoteStep s) { return s >= VoteStep::Ask && s <= VoteStep::Closed; }
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat, ActorSnapshot,
                              OwnershipChange, InteractRequest, InteractResult, HitEvent, Chat, Appearance,
                              Equipment, Ping, Pong, AnimEvent, NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves,
                              ObjectRest, ObjectGone, Shots, WorldState, PlayerLife, StimpakRequest,
                              StimpakUsed, RespawnRequest, PartyRespawn, PlayerArea, ContainerChange,
                              ContainerContents, Collected, OpenState, TriggerEnter, Destruction, QuestProgress,
-                             RadioLine, KillXp, CatchUp, NpcGear, WorkshopChange, Thrown, QuestReward, LockState, Encounter>;
+                             RadioLine, KillXp, CatchUp, NpcGear, WorkshopChange, Thrown, QuestReward, LockState, Encounter,
+                             PartyVote>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

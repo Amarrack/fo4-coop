@@ -192,6 +192,14 @@ struct Settings {
     bool                     questCatchUp = true;    // ... and a late joiner's game catches up on this session's changes
     std::vector<std::string> questSkip = {"MQ101*", "COM*", "Followers"};  // editor IDs never shared; * = starts with
     bool                     syncDoors = true;       // doors, fridges and lids a player opens or closes do the same on every PC
+    bool                     partyVote = true;       // a story choice that shuts a faction out is held until the party has voted (votes.h)
+    int                      voteSeconds = 60;       // host: how long a vote stays open
+    int                      voteRetrySeconds = 120; // after a no, how long until the game may ask for the same choice again
+    int                      voteKeyYes = 0x76;      // virtual-key codes; F7 and F8
+    int                      voteKeyNo = 0x77;
+    std::vector<std::string> voteChoices = {"InstMassFusion:30:brotherhood", "BoS303:20:institute", "BoS302B:30:railroad",
+                                            "RRKickOut:100:railroad",       "RR201:780:institute", "MinDestBoS:300:brotherhood"};
+    std::vector<std::string> voteGrants = {"RRDeaconBetrayal:100:railroad"};  // set by the game when the fight is on already: no vote after it
     bool                     syncLocks = true;       // a lock opened in one game (terminal, lockpick, key) is open in every game
     bool                     syncThrows = true;           // a thrown grenade or laid mine flies, lies and blows up the same in every game
     bool                     standinGrenadeDefuse = true; // the grenade our game launches for a stand-in loses its explosion and is removed

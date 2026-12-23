@@ -74,6 +74,8 @@ void HostSession::update(Tick now) {
         lastHeartbeat_ = now_;
         broadcast(Heartbeat{now_});
     }
+    votes_.setLimit(cfg_.voteLimit);
+    tellVotes(votes_.update(now_, votersNow()));
 
     // Round trips and loss, per guest.
     const auto ms = nowMs();
@@ -238,6 +240,15 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         noteOpenState(*door);
         if (cb_.onOpenState) cb_.onOpenState(*door);
         broadcast(*door, peer.id);
+    } else if (auto* vote = std::get_if<PartyVote>(&*msg)) {
+        // A player speaks for itself only; opening and closing a vote is the host's.
+        if (vote->step == VoteStep::Ask) {
+            log(LogLevel::Info, std::format("host: player {} asks for a party vote on quest {:08X} stage {}",
+                                            static_cast<int>(peer.id), vote->quest, vote->stage));
+            tellVotes(votes_.ask(peer.id, vote->quest, vote->stage, now_, votersNow()));
+        } else if (vote->step == VoteStep::Cast) {
+            tellVotes(votes_.cast(peer.id, vote->id, vote->value != 0, now_, votersNow()));
+        }
     } else if (auto* lock = std::get_if<LockState>(&*msg)) {
         if (!lock->ref) return;
         lock->player = peer.id;           // a player speaks for itself only
@@ -469,6 +480,8 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
         q.late = true;
         sendTo(peer, q);
     }
+    // A vote that is open right now: the newcomer may answer too.
+    if (auto open = votes_.open(now_)) sendTo(peer, *open);
     // Doors, fridges and lids players opened (or closed again) before this player came.
     // Locks first: a gate is unlocked before it swings open.
     for (const auto& [ref, locked] : lockStates_) sendTo(peer, LockState{kNoPlayer, ref, locked});
@@ -620,6 +633,7 @@ void HostSession::onLeave(ConnId conn) {
     }
     broadcast(PlayerLeft{id});
     if (cb_.onPlayerLeft) cb_.onPlayerLeft(id);
+    tellVotes(votes_.left(id, now_, votersNow()));
     area_.erase(id);
     // The one who left may have been the last one standing.
     down_.erase(id);
@@ -899,6 +913,38 @@ void HostSession::noteContainer(const ContainerChange& c) {
 
 void HostSession::noteOpenState(const OpenState& o) {
     if (openStates_.size() < 20000 || openStates_.count(o.ref)) openStates_[o.ref] = o.open;
+}
+
+std::vector<PlayerId> HostSession::votersNow() const {
+    std::vector<PlayerId> out{kHostPlayer};
+    for (const auto& [conn, p] : peers_)
+        if (p.id != kNoPlayer) out.push_back(p.id);
+    return out;
+}
+
+void HostSession::tellVotes(const std::vector<PartyVote>& steps) {
+    for (const auto& v : steps) {
+        if (v.step == VoteStep::Open)
+            log(LogLevel::Info, std::format("host: party vote {} opened by player {} on quest {:08X} stage {}, {} s",
+                                            v.id, static_cast<int>(v.player), v.quest, v.stage, v.seconds));
+        else if (v.step == VoteStep::Cast)
+            log(LogLevel::Info, std::format("host: party vote {}: player {} says {} ({} yes, {} no)", v.id,
+                                            static_cast<int>(v.player), v.value ? "yes" : "no", v.yes, v.no));
+        else if (v.step == VoteStep::Closed)
+            log(LogLevel::Info, std::format("host: party vote {} on quest {:08X} stage {} closed: {} ({} yes, {} no{})",
+                                            v.id, v.quest, v.stage, v.value ? "yes" : "no", v.yes, v.no,
+                                            v.tie ? ", the host broke the tie" : ""));
+        broadcast(v);
+        if (cb_.onVote) cb_.onVote(v);
+    }
+}
+
+void HostSession::askVote(std::uint32_t quest, std::uint16_t stage) {
+    tellVotes(votes_.ask(kHostPlayer, quest, stage, now_, votersNow()));
+}
+
+void HostSession::castVote(std::uint32_t id, bool yes) {
+    tellVotes(votes_.cast(kHostPlayer, id, yes, now_, votersNow()));
 }
 
 void HostSession::noteLockState(const LockState& l) {

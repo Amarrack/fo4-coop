@@ -178,6 +178,8 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (quest->player != id_ && quest->quest && cb_.onQuest) cb_.onQuest(*quest);
     } else if (auto* door = std::get_if<OpenState>(&*msg)) {
         if (door->player != id_ && cb_.onOpenState) cb_.onOpenState(*door);
+    } else if (auto* vote = std::get_if<PartyVote>(&*msg)) {
+        if (vote->step != VoteStep::Ask && cb_.onVote) cb_.onVote(*vote);
     } else if (auto* lock = std::get_if<LockState>(&*msg)) {
         if (lock->player != id_ && lock->ref && cb_.onLockState) cb_.onLockState(*lock);
     } else if (auto* thrown = std::get_if<Thrown>(&*msg)) {
@@ -360,6 +362,24 @@ void ClientSession::sendWorkshop(WorkshopChange change) {
     if (state_ != State::InSession || change.what == BuildChange::AllTold || !change.ref) return;
     change.player = id_;
     send(change);
+}
+void ClientSession::askVote(std::uint32_t quest, std::uint16_t stage) {
+    if (state_ != State::InSession || !quest) return;
+    PartyVote v;
+    v.player = id_;
+    v.step = VoteStep::Ask;
+    v.quest = quest;
+    v.stage = stage;
+    send(v);
+}
+void ClientSession::castVote(std::uint32_t id, bool yes) {
+    if (state_ != State::InSession || !id) return;
+    PartyVote v;
+    v.player = id_;
+    v.step = VoteStep::Cast;
+    v.id = id;
+    v.value = yes ? 1 : 0;
+    send(v);
 }
 void ClientSession::sendLockState(std::uint32_t ref, bool locked) {
     if (state_ == State::InSession && ref) send(LockState{id_, ref, locked});
