@@ -8,7 +8,10 @@
 #include "rewards.h"
 #include "containers.h"
 #include "doors.h"
+#include "crafting.h"
 #include "locks.h"
+#include "scenes.h"
+#include "talks.h"
 #include "workshop.h"
 #include "xp.h"
 #include "triggers.h"
@@ -152,6 +155,15 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::locks::configure(settings);
             wp::plugin::locks::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::locks::onFrame(); });
+            wp::plugin::talks::configure(settings);
+            wp::plugin::talks::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::talks::onFrame(); });
+            wp::plugin::scenes::configure(settings);
+            wp::plugin::scenes::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::scenes::onFrame(); });
+            wp::plugin::crafting::configure(settings);
+            wp::plugin::crafting::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::crafting::onFrame(); });
             wp::plugin::xp::configure(settings);
             wp::plugin::xp::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::xp::onFrame(); });
@@ -189,6 +201,7 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             }
             wp::plugin::screen_fx::onGameLoaded(msg->type == F4SE::MessagingInterface::kNewGame);
             wp::plugin::npcs::afterLoad();  // undo what a save kept from an earlier session
+            wp::plugin::talks::afterLoad();  // ... and NPCs it kept standing for a talk
             wp::plugin::main_thread::post([] { wp::plugin::furniture::afterLoad(); });  // ... and furniture it kept blocked
             if (msg->type == F4SE::MessagingInterface::kPostLoadGame)
                 wp::plugin::main_thread::post([] {

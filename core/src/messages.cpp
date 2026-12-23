@@ -406,6 +406,14 @@ struct Encoder {
         w.writeU32(m.ref);
         w.writeU8(m.locked ? 1 : 0);
     }
+    void operator()(const StoryEvent& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::StoryEvent));
+        w.writeU8(m.player);
+        w.writeU8(static_cast<std::uint8_t>(m.kind));
+        w.writeU32(m.a);
+        w.writeU32(m.b);
+        w.writeFloat(m.value);
+    }
     void operator()(const TriggerEnter& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::TriggerEnter));
         w.writeU8(m.player);
@@ -896,6 +904,17 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.player = r.readU8();
             m.ref = r.readU32();
             m.locked = r.readU8() != 0;
+            out = m;
+            break;
+        }
+        case MsgType::StoryEvent: {
+            StoryEvent m;
+            m.player = r.readU8();
+            m.kind = static_cast<StoryKind>(r.readU8());
+            m.a = r.readU32();
+            m.b = r.readU32();
+            m.value = r.readFloat();
+            if (!validStoryEvent(m)) return std::nullopt;
             out = m;
             break;
         }

@@ -2202,6 +2202,8 @@ bool pair(std::uint32_t hostRef, std::uint32_t ourRef) {
     return true;
 }
 
+bool companionBlocked(std::uint32_t ref) { return g_talkBlocked.count(ref) != 0; }
+
 std::uint32_t hostIdOf(std::uint32_t ours, bool weHost) {
     if (weHost) return ours;
     if (const auto it = g_hostIdOfOurs.find(ours); it != g_hostIdOfOurs.end()) return it->second;

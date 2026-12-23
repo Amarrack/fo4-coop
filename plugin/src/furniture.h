@@ -120,6 +120,10 @@ struct User {
     std::string   name;       // their character's name, for "X is using this"
 };
 void setUsers(const std::vector<User>& users);
+// Game thread (talks.h): NPCs of ours another player is talking to right now, with that
+// player's name. Each is blocked like furniture someone is on ("X is talking to them")
+// from the next setUsers on, and freed when it is no longer in the list.
+void setTalkers(const std::vector<User>& talkers);
 
 // Game thread. A frame of ours switched off (hidden = true) while its player wears the
 // suit and its stand-in here would not get into it, so that no empty suit stands where

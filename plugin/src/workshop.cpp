@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "containers.h"
+#include "crafting.h"
 #include "crash_log.h"
 #include "objects.h"
 #include "puppets.h"
@@ -676,7 +677,9 @@ void refresh(clock::time_point now) {
 // Guest: what our own building and scrapping did to the workbench's contents goes to the
 // host as a change of that container; the host's contents are what counts.
 void materials(clock::time_point now) {
-    if (g_weHost || !g_materials || !g_menuOpen || !g_lastBench) {
+    // Crafting counts too: a chem bench, a stove or a weapon bench in a settlement takes
+    // what it needs out of the same workbench (crafting.h).
+    if (g_weHost || !g_materials || !(g_menuOpen || crafting::menuOpen()) || !g_lastBench) {
         g_matBench = 0;
         return;
     }
@@ -714,7 +717,8 @@ void materials(clock::time_point now) {
     for (const auto& [item, n] : g_matHeld)
         if (!held.count(item)) tell(item, -n);
     if (told && logNow())
-        LOG_I(Sync, "workshop: our building changed what workbench {:08X} holds ({}{}); the host is told", g_matBench, what,
+        LOG_I(Sync, "workshop: our {} changed what workbench {:08X} holds ({}{}); the host is told",
+              g_menuOpen ? "building" : "crafting", g_matBench, what,
               told > 6 ? ", ..." : "");
     g_matHeld = std::move(held);
 }

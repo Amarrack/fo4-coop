@@ -11,7 +11,9 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 31;  // 31: LockState (a lock opened by a terminal, a pick or a key is open for everyone);
+inline constexpr std::uint16_t kProtocolVersion = 32;  // 32: StoryEvent (who talks to whom, what a talk changed in the world, the host's
+                                                       //     scripted scenes, what was made at a crafting station)
+                                                       // 31: LockState (a lock opened by a terminal, a pick or a key is open for everyone);
                                                        //     Encounter (the host's random encounter runs in every guest's game too);
                                                        //     QuestReward (what a talk or a quest hands one player, every player gets)
                                                        // 30: Thrown (grenades and mines fly, lie and blow up the same for everyone)
@@ -80,6 +82,7 @@ enum class MsgType : std::uint8_t {
     QuestReward = 74,    // fixed number, for the same reason
     LockState = 80,      // fixed number, for the same reason
     Encounter = 81,      // fixed number, for the same reason
+    StoryEvent = 90,     // fixed number, for the same reason
 };
 
 enum class RejectReason : std::uint8_t {
@@ -496,6 +499,36 @@ struct LockState {
     bool          locked = false;
     bool          operator==(const LockState&) const = default;
 };
+// Talks, scripted scenes and crafting: small pieces of news that every game should hear.
+//  - TalkBegan / TalkEnded: `player` talks to an NPC (a = the NPC's reference by the host's
+//    id, 0 when not known; b = the NPC's record). Sent again every few seconds while the
+//    talk lasts, so a talk whose end was never told runs out by itself on the others.
+//  - WorldValue: one of the game's global variables (a = its form) got the value `value`
+//    in `player`'s game during a talk or a scene: every game sets its own the same. The
+//    host remembers the last value of each, for whoever joins later.
+//  - Scene: the host's game plays (value 1) or ended (value 0) the scripted scene a, now
+//    in phase b. Only the host tells these; a guest's game starts or ends the same scene.
+//  - Made: `player` made b of the item a at a crafting station (value 0), or changed the
+//    parts of its item a there (value 1). For the others' screens.
+enum class StoryKind : std::uint8_t { TalkBegan = 1, TalkEnded = 2, WorldValue = 3, Scene = 4, Made = 5 };
+struct StoryEvent {
+    PlayerId      player = kNoPlayer;
+    StoryKind     kind = StoryKind::TalkBegan;
+    std::uint32_t a = 0;
+    std::uint32_t b = 0;
+    float         value = 0.f;
+    bool          operator==(const StoryEvent&) const = default;
+};
+inline bool validStoryEvent(const StoryEvent& e) {
+    if (e.kind < StoryKind::TalkBegan || e.kind > StoryKind::Made) return false;
+    if (e.value != e.value) return false;  // NaN
+    switch (e.kind) {
+        case StoryKind::WorldValue:
+        case StoryKind::Scene: return e.a != 0;
+        case StoryKind::Made: return e.a != 0 && e.b != 0;
+        default: return true;
+    }
+}
 // A guest's character walked into a trigger box of the world (the invisible boxes that
 // start an ambush, wake creatures that burrow out of the ground, spawn an encounter or
 // move a quest on). The guest's own game does NOT run it: it is sent to the host, whose
@@ -713,7 +746,7 @@ using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, H
                              ObjectRest, ObjectGone, Shots, WorldState, PlayerLife, StimpakRequest,
                              StimpakUsed, RespawnRequest, PartyRespawn, PlayerArea, ContainerChange,
                              ContainerContents, Collected, OpenState, TriggerEnter, Destruction, QuestProgress,
-                             RadioLine, KillXp, CatchUp, NpcGear, WorkshopChange, Thrown, QuestReward, LockState, Encounter>;
+                             RadioLine, KillXp, CatchUp, NpcGear, WorkshopChange, Thrown, QuestReward, LockState, Encounter, StoryEvent>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

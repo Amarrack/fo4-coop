@@ -84,6 +84,10 @@ struct SessionCallbacks {
     std::function<void(const OpenState&)>                onOpenState;
     // A lock was opened or locked again in another player's game (see LockState).
     std::function<void(const LockState&)>                onLockState;
+    // Another player talks to an NPC, a talk changed one of the game's global variables,
+    // the host's game plays a scripted scene, something was made at a crafting station
+    // (see StoryEvent).
+    std::function<void(const StoryEvent&)>               onStory;
     // A quest moved on in another player's game (or, on joining, earlier this session:
     // `late`): our game does the same to its own copy (see QuestProgress).
     std::function<void(const QuestProgress&)>            onQuest;
@@ -251,6 +255,8 @@ public:
     void sendOpenState(std::uint32_t ref, bool open);
     // A lock our own game saw opened (or locked again): see LockState.
     void sendLockState(std::uint32_t ref, bool locked);
+    // News of our own game for every other game: see StoryEvent.
+    void sendStory(StoryKind kind, std::uint32_t a, std::uint32_t b, float value);
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
     // names a shooter we don't simulate is left out.
@@ -371,6 +377,10 @@ private:
     // Which locks were opened or locked again this session, per reference: told to whoever joins later.
     std::unordered_map<std::uint32_t, bool> lockStates_;
     void noteLockState(const LockState& l);
+    // The last value a talk or a scene gave each global variable this session: told to whoever joins later.
+    std::unordered_map<std::uint32_t, float> worldValues_;
+    // False when a StoryEvent is not to be passed on.
+    bool noteStory(const StoryEvent& e);
     // How far each breakable thing is broken (highest stage heard): told to whoever joins later.
     std::unordered_map<std::uint32_t, std::uint8_t> destruction_;
     // False when the stage is no news (we already had it or a higher one).
@@ -459,6 +469,8 @@ public:
     void sendOpenState(std::uint32_t ref, bool open);
     // A lock our own game saw opened (or locked again): see LockState.
     void sendLockState(std::uint32_t ref, bool locked);
+    // News of our own game for every other game: see StoryEvent.
+    void sendStory(StoryKind kind, std::uint32_t a, std::uint32_t b, float value);
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
     // names a shooter we don't simulate is left out.

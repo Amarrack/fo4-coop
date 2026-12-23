@@ -196,7 +196,9 @@ desync, and the desync detector logs nothing it could not correct.
 **Gate:** the group completes the main quest through Diamond City without console commands.
 
 - [ ] 🔨 Host quest sync, guests credited for quest objectives: stages, objectives, completions and rewards shared (PR 28); still missing: reward only for players nearby, quest failure, major-choice vote, holding guests' own quest scripts
-- [ ] ⬜ Dialogue lock: one talker at a time, major-choice vote (host breaks a tie)
+- [ ] 🔨 Talks shared (`sync_talks`, protocol 32): the others are told who talks to which NPC (a line on screen), that NPC can't be talked to by anyone else meanwhile (`talk_lock`), the host keeps it standing while a guest talks to it (`talk_hold`), and global variables a talk sets are set in every game (`talk_world_values`). Built, untested
+- [ ] ⬜ Major-choice vote (host breaks a tie)
+- [ ] 🔨 Scripted scenes follow the host (`sync_scenes`, protocol 32): a scene the host's game starts that a guest's did not start by itself is started there; one the host has ended is ended on a guest after `scene_stop_after` seconds. Radio, talks with a player and random encounters left out. Built, untested
 - [ ] ⬜ NPC voice lines heard by nearby players
 - [ ] ⬜ Shared quest log: partners' tracked quests and markers, quest-item carrier
 - [ ] ⬜ Shared kill credit for quests and bounties
@@ -220,7 +222,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] 🔨 Shared settlements and Workshop mode: building, moving, scrapping and storing shared, host's settlement as the truth, guest building pays from the host's workbench; built, untested. Still to do: wires and power, built turrets, settlement ratings for objects another player built, shared build limit
 - [ ] ⬜ Settlement simulation: settlers, happiness, supply lines, production, power
 - [ ] ⬜ Workshop attack and defense alerts for everyone
-- [ ] ⬜ Co-op crafting with shared workbench junk
+- [ ] 🔨 Crafting shared (`sync_crafting`, protocol 32): what a player makes or modifies at a station is told to the others; a guest's crafting takes its components out of the host's workbench (`workshop_materials`). Built, untested
 - [ ] ⬜ Party stash: a supply crate in every owned settlement
 - [ ] ⬜ Power armor: damage, fusion cores, paint and mods
 - [ ] ⬜ Shared Vertibird and vehicle rides (one on the minigun)

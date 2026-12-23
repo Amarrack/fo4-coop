@@ -8,7 +8,10 @@
 #include "rewards.h"
 #include "containers.h"
 #include "doors.h"
+#include "crafting.h"
 #include "locks.h"
+#include "scenes.h"
+#include "talks.h"
 #include "workshop.h"
 #include "xp.h"
 #include "triggers.h"
@@ -139,6 +142,9 @@ void CoopService::configure(const Settings& s) {
     rewards::configure(s);
     doors::configure(s);
     locks::configure(s);
+    talks::configure(s);
+    scenes::configure(s);
+    crafting::configure(s);
     xp::configure(s);
     destruction::configure(s);
     throwables::configure(s);
@@ -175,6 +181,9 @@ void CoopService::start(const Settings& s) {
     rewards::configure(s);
     doors::configure(s);
     locks::configure(s);
+    talks::configure(s);
+    scenes::configure(s);
+    crafting::configure(s);
     xp::configure(s);
     destruction::configure(s);
     throwables::configure(s);
@@ -734,6 +743,19 @@ void CoopService::Impl::run(std::stop_token stop) {
     };
     cb.onOpenState = [](const OpenState& o) { main_thread::postKeep([o] { doors::apply(o); }); };
     cb.onLockState = [](const LockState& l) { main_thread::postKeep([l] { locks::apply(l); }); };
+    // Talks, scripted scenes and crafting (talks.h, scenes.h, crafting.h).
+    cb.onStory = [&names](const StoryEvent& e) {
+        std::string who;
+        if (e.player != kNoPlayer) {
+            const auto it = names.find(e.player);
+            who = it != names.end() ? it->second : std::format("Player {}", static_cast<int>(e.player));
+        }
+        main_thread::postKeep([e, who] {
+            if (e.kind == StoryKind::Scene) scenes::apply(e);
+            else if (e.kind == StoryKind::Made) crafting::apply(e, who.empty() ? std::string("Another player") : who);
+            else talks::apply(e, who);
+        });
+    };
     // A quest moved on in another player's game: ours does the same (see quests.h).
     cb.onQuest = [&names](const QuestProgress& q) {
         std::string who;
@@ -1133,6 +1155,14 @@ void CoopService::Impl::run(std::stop_token stop) {
                 if (host) host->sendLockState(l.ref, l.locked);
                 else guest->sendLockState(l.ref, l.locked);
             }
+            // Our own talks and what they changed, the host's scenes, what we made at a station.
+            talks::setHost(host.has_value());
+            scenes::setHost(host.has_value());
+            for (const auto& list : {talks::take(), scenes::take(), crafting::take()})
+                for (const auto& e : list) {
+                    if (host) host->sendStory(e.kind, e.a, e.b, e.value);
+                    else guest->sendStory(e.kind, e.a, e.b, e.value);
+                }
             // Doors, fridges and lids our own character opened or closed.
             for (const auto& d : doors::take()) {
                 if (host) host->sendOpenState(d.ref, d.open);
@@ -1468,6 +1498,9 @@ void CoopService::Impl::run(std::stop_token stop) {
         rewards::clear();
         doors::clear();
         locks::clear();
+        talks::clear();
+        scenes::clear();
+        crafting::clear();
         xp::clear();
         triggers::clear();
         encounters::clear();
