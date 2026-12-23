@@ -82,8 +82,8 @@ enum class MsgType : std::uint8_t {
     QuestReward = 74,    // fixed number, for the same reason
     LockState = 80,      // fixed number, for the same reason
     Encounter = 81,      // fixed number, for the same reason
-    StateCheck = 130,    // fixed number, far from the other Dec 23 branches' new types (90-121)
-    StateFix = 131,      // fixed number, for the same reason
+    StateCheck = 160,    // fixed number, clear of the other Dec 23 branches' new types (90-152)
+    StateFix = 161,      // fixed number, for the same reason
 };
 
 enum class RejectReason : std::uint8_t {
