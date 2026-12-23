@@ -98,6 +98,8 @@ struct SessionCallbacks {
     std::function<void(const QuestReward&)>              onQuestReward;
     // Guest: what one of the host's actors wears and holds (NpcGear).
     std::function<void(const NpcGear&)>                  onNpcGear;
+    // Guest: which co-op game this is, or that the host's game was just saved (CampaignMark).
+    std::function<void(const CampaignMark&)>             onCampaign;
     // Guest: a random encounter the host's game runs, and who fills its roles (Encounter).
     std::function<void(const Encounter&)>                onEncounter;
     // Host: a guest's character walked into a trigger box of the world; the host's game
@@ -238,6 +240,9 @@ public:
     void sendQuestReward(std::uint32_t item, std::uint32_t count, std::uint32_t quest);
     // What one of our actors wears and holds, to every guest.
     void sendNpcGear(const NpcGear& gear);
+    // Which co-op game this session is (see CampaignMark): told to every guest, also to
+    // those who join later. `saved` = our game just wrote a save.
+    void sendCampaign(std::uint64_t campaign, const std::string& hostName, bool saved);
     // A random encounter our game runs (or stopped running), to every guest.
     void sendEncounter(const Encounter& encounter);
     // Our own character opened (`open`) or closed a door, a fridge, a box lid...
@@ -370,6 +375,7 @@ private:
     void noteOpenState(const OpenState& o);
     // Which locks were opened or locked again this session, per reference: told to whoever joins later.
     std::unordered_map<std::uint32_t, bool> lockStates_;
+    CampaignMark campaign_;  // campaign 0 = not told yet
     void noteLockState(const LockState& l);
     // How far each breakable thing is broken (highest stage heard): told to whoever joins later.
     std::unordered_map<std::uint32_t, std::uint8_t> destruction_;

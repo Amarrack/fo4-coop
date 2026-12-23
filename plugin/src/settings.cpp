@@ -219,6 +219,12 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "collectible_fallback") s.collectibleFallback = toBool(val);
         else if (key == "sync_doors") s.syncDoors = toBool(val);
         else if (key == "sync_locks") s.syncLocks = toBool(val);
+        else if (key == "coop_saves") s.coopSaves = toBool(val);
+        else if (key == "coop_save_minutes") s.coopSaveMinutes = std::clamp(std::stoi(val), 0, 240);
+        else if (key == "coop_save_with_host") s.coopSaveWithHost = toBool(val);
+        else if (key == "coop_save_on_leave") s.coopSaveOnLeave = toBool(val);
+        else if (key == "save_backup") s.saveBackup = toBool(val);
+        else if (key == "save_backup_keep") s.saveBackupKeep = std::clamp(std::stoi(val), 1, 20);
         else if (key == "trigger_sync") s.triggerSync = toBool(val);
         else if (key == "encounter_sync") s.encounterSync = toBool(val);
         else if (key == "encounter_scripts") s.encounterScripts = splitList(val);

@@ -166,6 +166,8 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (got->player != id_ && got->item && cb_.onCollected) cb_.onCollected(*got);
     } else if (auto* gear = std::get_if<NpcGear>(&*msg)) {
         if (gear->npc != kInvalidNetId && cb_.onNpcGear) cb_.onNpcGear(*gear);
+    } else if (auto* mark = std::get_if<CampaignMark>(&*msg)) {
+        if (mark->campaign && cb_.onCampaign) cb_.onCampaign(*mark);
     } else if (auto* enc = std::get_if<Encounter>(&*msg)) {
         if (enc->quest && cb_.onEncounter) cb_.onEncounter(*enc);
     } else if (auto* radio = std::get_if<RadioLine>(&*msg)) {

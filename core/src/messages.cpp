@@ -400,6 +400,13 @@ struct Encoder {
         w.writeU32(m.ref);
         w.writeU8(m.open ? 1 : 0);
     }
+    void operator()(const CampaignMark& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::CampaignMark));
+        w.writeU64(m.campaign);
+        w.writeU32(m.serial);
+        w.writeU8(m.saved ? 1 : 0);
+        w.writeString(std::string_view(m.hostName).substr(0, 32));
+    }
     void operator()(const LockState& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::LockState));
         w.writeU8(m.player);
@@ -888,6 +895,16 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.player = r.readU8();
             m.ref = r.readU32();
             m.open = r.readU8() != 0;
+            out = m;
+            break;
+        }
+        case MsgType::CampaignMark: {
+            CampaignMark m;
+            m.campaign = r.readU64();
+            m.serial = r.readU32();
+            m.saved = r.readU8() != 0;
+            m.hostName = r.readString();
+            if (m.hostName.size() > 32) return std::nullopt;
             out = m;
             break;
         }

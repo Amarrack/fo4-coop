@@ -9,6 +9,7 @@
 #include "containers.h"
 #include "doors.h"
 #include "locks.h"
+#include "saves.h"
 #include "workshop.h"
 #include "xp.h"
 #include "triggers.h"
@@ -734,6 +735,8 @@ void CoopService::Impl::run(std::stop_token stop) {
     };
     cb.onOpenState = [](const OpenState& o) { main_thread::postKeep([o] { doors::apply(o); }); };
     cb.onLockState = [](const LockState& l) { main_thread::postKeep([l] { locks::apply(l); }); };
+    // Guest: which co-op game the host's is, and when the host's game saves (saves.h).
+    cb.onCampaign = [](const CampaignMark& m) { saves::onCampaign(m); };
     // A quest moved on in another player's game: ours does the same (see quests.h).
     cb.onQuest = [&names](const QuestProgress& q) {
         std::string who;
@@ -894,6 +897,8 @@ void CoopService::Impl::run(std::stop_token stop) {
     const auto worldBox = std::make_shared<WorldBox>();
     Tick nextWorldRead = 0, nextLifeLook = 0;
     bool worldSessionTold = false;
+    Tick nextCampaignLook = 0;
+    std::uint64_t campaignTold = 0;
     bool ownCollectionAsked = false;
     bool npcSending = false, npcViewsPosted = false;
     std::uint64_t npcEventsSent = 0, npcSnapshotsSent = 0, npcPacketsSent = 0;
@@ -1006,8 +1011,20 @@ void CoopService::Impl::run(std::stop_token stop) {
         const bool inSession = host ? host->connectionCount() > 0 : guest->state() == ClientSession::State::InSession;
         // The host's sky and clock go to the guests every five seconds (see world_sync.h).
         if (inSession && !worldSessionTold) {
+            saves::sessionStarted(host.has_value(), settings.name);
             worldSessionTold = true;
             main_thread::post([isHost = host.has_value()] { world_sync::sessionStarted(isHost); });
+        }
+        // The host names its co-op game (again when a save of another one was loaded) and
+        // says when its game saved: the guests' games save then too (saves.h).
+        if (host && tick >= nextCampaignLook) {
+            nextCampaignLook = tick + kTickRate;
+            const auto campaign = saves::hostCampaign();
+            const bool saved = saves::takeHostSaved();
+            if (campaign != campaignTold || saved) {
+                campaignTold = campaign;
+                host->sendCampaign(campaign, settings.name, saved);
+            }
         }
         if (host && inSession && world_sync::enabled()) {
             if (tick >= nextWorldRead) {
@@ -1454,6 +1471,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         std::this_thread::sleep_until(next);
     }
     if (guest) guest->leave();
+    saves::sessionEnded();
     diag::publishNet({});
     Puppets::get().measureDamage(false);
     main_thread::post([] {

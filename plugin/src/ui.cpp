@@ -17,6 +17,7 @@
 #include "npcs.h"
 #include "party_life.h"
 #include "puppets.h"
+#include "saves.h"
 #include "main_thread.h"
 #include "nameplates.h"
 #include "screen_fx.h"
@@ -285,6 +286,13 @@ void drawCoopWindow(const CoopStatus& st, float scale) {
                 ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.3f, 1.f), "Your save is on %s.",
                                    difficultyName(st.ownDifficulty));
         }
+    }
+
+    // What keeps this session's progress: the co-op saves the mod writes (saves.h).
+    if (active) {
+        if (const auto join = saves::joinLine(); !join.empty()) ImGui::TextWrapped("%s", join.c_str());
+        if (const auto line = saves::statusLine(); !line.empty()) ImGui::TextDisabled("%s", line.c_str());
+        if (st.party.size() > 1 && theme::button("SAVE NOW", 180 * scale)) saves::saveNow();
     }
 
     if (active) {

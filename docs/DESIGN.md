@@ -233,6 +233,15 @@ The save only loads cleanly if the guest has the same mods as the host. The join
 
 Phase 1. It replaces "guests keep their own world" and is what makes join-in-progress work.
 
+#### Saves as built today
+
+The save transfer above is not built. Today every player runs their own game with their own save, and the session keeps the worlds alike while it runs. What a guest earns (gear, XP, caps, quest progress) is in the guest's own game, so it lasts only if that game is saved. Until the transfer exists, this is what keeps progress and saves safe:
+
+- **Co-op saves.** During a session the mod saves each player's game itself, under names of its own (`Coop_<host>_<player>_<number>_1` and `..._2`, written in turn so a crash during one leaves the other). It saves after 10 minutes without any save, on a guest's PC whenever the host's game saves (so the host's world and the guest's character are from the same moment), and once more when the session is over, after the stand-ins are gone. The Co-op window shows the last one and has a SAVE NOW button. To carry on next time, a guest loads their newest `Coop_` save and joins.
+- **Copies of the rotating saves.** When a session starts, the quicksave, the autosaves and the exit save are copied to `Documents\My Games\Fallout4\F4SE\WastelandParty\save-backups\before-<time>` (the newest three sets are kept). A session's own quicksave or autosave overwrites those slots; the copies are how to get the earlier ones back.
+- **Which co-op game a save belongs to.** The first time a save hosts, it gets a number (its "campaign") that every later save of that playthrough carries, and a guest's save remembers the campaign it last joined. On joining, the guest is told what joining means for the save that is loaded: carrying on with this host, a first session, or a save that belongs to another host's game or hosts one of its own (joining with it mixes two worlds), with the name of the save last used with this host.
+- **Saves made during a session** are noted as such. They still hold the other players' stand-ins; those are removed right after such a save is loaded. Taking them out before the save is written is not built.
+
 ### Areas only one player has loaded
 
 Nick asked whether the host can be in charge of an area by loading the area a guest is in. **It can't, but the host can still be in charge of what happens there.** Fallout 4 only runs the world right around the player: a small grid of outdoor cells, or the one interior the player is in. It has no way to run a second, distant place at the same time, and forcing it to load more cells (a larger uGridsToLoad) slows it down and makes it unstable, without helping interiors at all. Every multiplayer mod for Bethesda games runs into the same limit.

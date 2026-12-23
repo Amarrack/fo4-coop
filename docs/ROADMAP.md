@@ -59,7 +59,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] 🧪 Host's difficulty applied to guests and locked, Survival rules included (PR 12)
 - [ ] ⬜ Host's save sent to joining guests, with a progress bar
 - [ ] ⬜ Character transplant onto the host's world
-- [ ] 🔨 Save hygiene: copies the session made are undone after a load; stand-ins and session flags can still reach a save
+- [ ] 🔨 Save hygiene: copies the session made are undone after a load; the quicksave, autosaves and exit save are copied aside when a session starts; saves made in a session are noted; stand-ins and session flags can still reach a save
 - [x] ✅ Intro skip for new games
 - [ ] 🧪 Frame rate: every PC runs High FPS Physics Fix, co-op refuses to start without it
 - [ ] 🧪 Load-screen watchdog: a stuck loading screen is logged with a dump (PR 12)
@@ -136,7 +136,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] ⬜ Four players
 - [ ] ⬜ Reconnect after a disconnect
 - [ ] ⬜ Join-in-progress catch-up for late joiners
-- [ ] ⬜ Drop-in, drop-out guest saves
+- [ ] 🧪 Drop-in, drop-out guest saves: the mod writes co-op saves during and after a session, a guest's with the host's; joining tells whether the loaded save has played with this host (the character file that works with any world waits for the save transfer)
 - [ ] ⬜ Kick, ban and invite-only lobby
 - [ ] ⬜ Player profile: level, SPECIAL, perks
 - [ ] ⬜ Party frames: downed, activity, distance
