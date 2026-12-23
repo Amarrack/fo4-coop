@@ -29,6 +29,7 @@
 #include "shots.h"
 #include "triggers.h"
 #include "encounters.h"
+#include "settlements.h"
 #include "wp/anim_filter.h"
 #include "wp/fling.h"
 #include "wp/interpolation.h"
