@@ -28,7 +28,8 @@ constexpr float kLightUp = 95.f;       // units above the stand-in's feet (chest
 constexpr float kLightAhead = 20.f;    // units in front of it, so its own body doesn't swallow the light
 constexpr float kSweepMeters = 150.f;  // how far around us left-over lights are looked for
 
-std::atomic<bool>          g_light{true}, g_chems{true}, g_slow{true};
+std::atomic<bool>          g_light{true}, g_chems{true}, g_slow{false};  // g_slow: slowed time is shared (chem_slow_time and sync_slow_time)
+std::atomic<bool>          g_noSlow{true};                              // chem_slow_time = 0: no chem slows time in a session
 std::atomic<std::uint32_t> g_lightForm{0x0001ED2D};  // defaultPipboyLight
 std::atomic<bool>          g_installed{false}, g_active{false};
 std::atomic<bool>          g_canLight{false}, g_canTime{false};
@@ -54,6 +55,9 @@ clock::time_point g_readAt{}, g_sweepAt{}, g_debugAt{};
 bool              g_haveOwn = false;       // the first reading was taken (and told)
 float             g_imposed = 1.f;         // the speed we last put our game at for the party; 1 = none
 float             g_ownSlow = 1.f;
+float             g_ownEffect = 1.f;       // the speed a slow-time effect on our own character asks for; 1 = none
+bool              g_holding = false;       // we are keeping the clock at x1 against such an effect
+std::uint64_t     g_holds = 0;
 std::uint64_t     g_lightsPlaced = 0, g_lightsRemoved = 0, g_chemsGiven = 0, g_chemsRefused = 0, g_timeSets = 0,
                   g_strays = 0;
 int               g_logs = 0;
@@ -96,7 +100,7 @@ PlayerFx readOwn(RE::PlayerCharacter* player) {
             const auto* e = held.get();
             if (!e || !e->spell || (static_cast<std::uint32_t>(e->flags.underlying()) & kGone)) continue;
             const auto* setting = e->effect ? e->effect->effectSetting : nullptr;
-            if (g_slow && isSlowTime(setting) &&
+            if (isSlowTime(setting) &&
                 e->magnitude > 0.f && e->magnitude < 1.f)
                 fx.slow = std::min(fx.slow, std::max(e->magnitude, kMinSlow));
             if (g_chems && e->spell->Is(RE::ENUM_FORM_ID::kALCH) && e->spell->GetFormID() < 0xFF000000u)
@@ -212,8 +216,41 @@ void giveChems(Other& o, RE::Actor* body) {
     std::erase_if(o.given, [&](std::uint32_t c) { return std::find(o.fx.chems.begin(), o.fx.chems.end(), c) == o.fx.chems.end(); });
 }
 
+// chem_slow_time = 0: a chem on our own character must not slow our game.
+void holdTime() {
+    if (!g_canTime) return;
+    auto* timer = RE::BSTimer::GetSingleton();
+    if (!timer) return;
+    if (g_ownEffect > 0.995f) {
+        if (g_holding) {
+            g_holding = false;
+            LOG_I(Sync, "fx: the slow-time chem on our character is over; the clock was put back to x1 {} times while it ran", g_holds);
+        }
+        return;
+    }
+    const float mult = RE::BSTimer::QGlobalTimeMultiplier();
+    if (!g_holding) {
+        g_holding = true;
+        g_holds = 0;
+        float world = -1.f, mine = -1.f;
+        vats::magicSlowdown(world, mine);
+        LOG_I(Sync, "fx: a chem on our character asks for time at x{:.2f}; in a session time is not slowed (chem_slow_time = 0): "
+                    "the clock (now x{:.2f}; the game's own slow-time numbers: world {:.2f}, player {:.2f}) is held at x1",
+              g_ownEffect, mult, world, mine);
+    }
+    if (mult < 0.99f) {
+        timer->SetGlobalTimeMultiplier(1.f, true);
+        ++g_holds;
+        ++g_timeSets;
+    }
+}
+
 // Time is the party's: our game runs at the slowest speed any other player's chem set.
 void shareTime() {
+    if (g_noSlow) {
+        holdTime();
+        return;
+    }
     float want = 1.f;
     PlayerId whose = kNoPlayer;
     if (g_slow)
@@ -272,9 +309,9 @@ void refreshDebug() {
     for (const auto& [id, o] : g_others)
         others += std::format(" [player {}: light {}{}, slow x{:.2f}, chems {}]", static_cast<int>(id), o.fx.light ? "on" : "off",
                               o.lightRef ? std::format(" ({:08X})", o.lightRef) : std::string(), o.fx.slow, o.fx.chems.size());
-    lines.push_back(std::format("fx: sync_light {}, sync_chems {}, sync_slow_time {}; ours: light {}, slow x{:.2f}, chems {}; "
+    lines.push_back(std::format("fx: sync_light {}, sync_chems {}, slow time {}; ours: light {}, slow x{:.2f}, chems {}; "
                                 "others:{}",
-                                g_light.load(), g_chems.load(), g_slow.load(), g_own.light ? "on" : "off", g_ownSlow, g_own.chems.size(),
+                                g_light.load(), g_chems.load(), g_noSlow.load() ? "off" : g_slow.load() ? "shared" : "own", g_own.light ? "on" : "off", g_ownSlow, g_own.chems.size(),
                                 others.empty() ? " none" : others));
     lines.push_back(std::format("fx: lights placed {}, removed {}, left-overs removed {}; chems given to stand-ins {}, refused {}; "
                                 "time set {} times, party speed now x{:.2f}",
@@ -288,7 +325,8 @@ void refreshDebug() {
 void configure(const Settings& s) {
     g_light = s.syncLight;
     g_chems = s.syncChems;
-    g_slow = s.syncSlowTime;
+    g_noSlow = !s.chemSlowTime;
+    g_slow = s.chemSlowTime && s.syncSlowTime;
     g_lightForm = s.lightForm;
 }
 
@@ -300,10 +338,11 @@ void install() {
                 crash_log::knowsId(RE::ID::BSTimer::SetGlobalTimeMultiplier.id());
     auto* light = RE::TESForm::GetFormByID(g_lightForm.load());
     LOG_I(Sync, "fx: light {} (sync_light = {}, our own light can{} be read, stand-ins get record {:08X}{}); chems {} (sync_chems); "
-                "slowed time {} (sync_slow_time, the game clock can{} be set)",
+                "a chem's slowed time: {} (chem_slow_time, sync_slow_time; the game clock can{} be set)",
           g_light.load() ? "shown" : "not shown", g_light.load(), g_canLight.load() ? "" : " NOT", g_lightForm.load(),
           light && light->Is(RE::ENUM_FORM_ID::kLIGH) ? "" : ", which is NOT a light in this game", g_chems.load() ? "shared" : "not shared",
-          g_slow.load() ? "shared" : "not shared", g_canTime.load() ? "" : " NOT");
+          g_noSlow.load() ? "none in a session, the clock is held at x1" : g_slow.load() ? "shared by the party" : "the taker's game only",
+          g_canTime.load() ? "" : " NOT");
 }
 
 std::optional<PlayerFx> take() {
@@ -361,7 +400,10 @@ void onFrame() {
     if (now - g_readAt >= std::chrono::milliseconds(250)) {
         g_readAt = now;
         auto fx = readOwn(player);
-        g_ownSlow = fx.slow;
+        g_ownEffect = fx.slow;
+        // What the others hear: only a slowdown that is shared.
+        if (!g_slow) fx.slow = 1.f;
+        g_ownSlow = g_noSlow ? 1.f : g_ownEffect;
         std::scoped_lock lock(g_mtx);
         if (!g_haveOwn || fx.light != g_own.light || fx.slow != g_own.slow || fx.chems != g_own.chems) {
             if (g_logs < 400) {
@@ -416,6 +458,8 @@ void clear() {
         LOG_I(Sync, "fx: session over; the party's slowed time no longer holds our game back");
     }
     g_imposed = 1.f;
+    g_ownEffect = 1.f;
+    g_holding = false;
     g_haveOwn = false;
     std::scoped_lock lock(g_mtx);
     g_own = {};
