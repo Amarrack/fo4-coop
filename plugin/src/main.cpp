@@ -31,6 +31,7 @@
 #include "load_watch.h"
 #include "coop_service.h"
 #include "diag.h"
+#include "dlc.h"
 #include "crash_log.h"
 #include "frame_pace.h"
 #include "nameplates.h"
@@ -91,6 +92,7 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
         case F4SE::MessagingInterface::kGameDataReady: {
             LOG_I(Core, "game data ready");
             wp::plugin::diag::writeLoadOrder();
+            wp::plugin::dlc::dataLoaded();
             auto settings = wp::plugin::loadSettings(kIniPath);
             wp::plugin::crash_log::setDumpMode(settings.crashDump);
             wp::plugin::intro_skip::configure(settings);

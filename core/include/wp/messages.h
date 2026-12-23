@@ -11,7 +11,9 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 32;  // 32: FactionState (bounties and factions turned hostile are the same for the whole party);
+inline constexpr std::uint16_t kProtocolVersion = 33;  // 33: Hello.dlc, Welcome.dlc/dlcRule/plugins (who owns which DLC is checked on joining; ids
+                                                       //     are matched by plugin name, see load_order.h); RejectReason::DlcMismatch
+                                                       // 32: FactionState (bounties and factions turned hostile are the same for the whole party);
                                                        //     StoryEvent (who talks to whom, what a talk changed in the world, the host's
                                                        //     scripted scenes, what was made at a crafting station);
                                                        //     WorldSwitch (traps and mines disarmed or set off, switches and buttons used,
@@ -112,6 +114,7 @@ enum class RejectReason : std::uint8_t {
     SessionFull,
     Banned,
     Malformed,
+    DlcMismatch,   // the players own different DLC and the host's rule (dlc_rule) doesn't allow that
 };
 
 enum class InteractAction : std::uint8_t {
@@ -130,6 +133,18 @@ struct Hello {
     std::string   modVersion;      // e.g. "0.1.0"
     std::uint64_t loadOrderHash = 0;
     std::string   name;
+    std::uint8_t  dlc = 0;         // which official DLC this game has loaded (one bit per wp::Dlc, load_order.h)
+};
+
+// One plugin of a load order: the number the game gave it (full plugins 00..FD, light
+// ones their own 000..FFF behind FE) and its file name.
+inline constexpr std::size_t kMaxPlugins = 4500;
+inline constexpr std::size_t kMaxPluginName = 160;
+struct PluginEntry {
+    std::uint16_t index = 0;
+    bool          light = false;
+    std::string   name;
+    bool          operator==(const PluginEntry&) const = default;
 };
 
 struct PlayerInfo {
@@ -149,6 +164,11 @@ struct Welcome {
     // session: guests are switched to it and kept there until they leave.
     std::uint8_t            difficulty = kDifficultyNormal;
     std::vector<PlayerInfo> players;  // everyone already in the session
+    // The host's DLC (as Hello::dlc), its rule for guests with other DLC (wp::DlcRule) and
+    // its whole load order: the guest matches record ids to its own by plugin name.
+    std::uint8_t             dlc = 0;
+    std::uint8_t             dlcRule = 0;
+    std::vector<PluginEntry> plugins;
 };
 
 struct Reject {
@@ -379,6 +399,11 @@ struct Equipment {
 // Host -> guests: what one of the host's actors wears and holds (weapon and armour, each
 // with its parts), so a guest's copy of a raider carries the same gun and armour as the
 // host's (Dec 21 test: each PC rolled its own). Sent when it changes and every few seconds.
+//
+// An entry whose `form` is kActorPartsForm is not an item: its `mods` are the parts built
+// into the actor itself, as an Automatron robot's head, arms, legs and weapons are (each
+// game would otherwise roll or keep its own).
+inline constexpr std::uint32_t kActorPartsForm = 0x00000007;   // the player's own record, which nothing wears
 struct NpcGear {
     NetId                     npc = kInvalidNetId;
     std::vector<EquippedItem> items;

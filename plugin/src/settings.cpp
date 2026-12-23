@@ -214,6 +214,7 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "npc_damage") s.npcDamage = toBool(val);
         else if (key == "npc_spawned") s.npcSpawned = toBool(val);
         else if (key == "npc_gear") s.npcGear = toBool(val);
+        else if (key == "robot_parts") s.robotParts = toBool(val);
         else if (key == "npc_suppress_local") s.npcSuppressLocal = toBool(val);
         else if (key == "npc_restrain") s.npcRestrain = toBool(val);
         else if (key == "npc_fling_guard") s.npcFlingGuard = toBool(val);
@@ -317,6 +318,8 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "revive_health") s.reviveHealth = std::stof(val);
         else if (key == "revive_range") s.reviveRange = std::stof(val);
         else if (key == "wipe_caps") s.wipeCaps = std::stof(val);
+        else if (key == "dlc_rule") s.dlcRule = std::clamp(std::stoi(val), 0, 2);
+        else if (key == "dlc_respawn") s.dlcRespawn = toBool(val);
         else if (key == "give_up_seconds") s.giveUpSeconds = std::stof(val);
         else if (key == "sync_weather") s.syncWeather = toBool(val);
         else if (key == "sync_time") s.syncTime = toBool(val);

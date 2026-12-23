@@ -17,6 +17,7 @@
 #include "wp/diagnostics.h"
 #include "wp/entity_registry.h"
 #include "wp/interpolation.h"
+#include "wp/load_order.h"
 #include "wp/messages.h"
 #include "wp/transport.h"
 
@@ -31,6 +32,12 @@ struct SessionConfig {
     std::string   gameVersion = "1.11.240";
     std::string   modVersion = "0.1.0";
     std::uint64_t loadOrderHash = 0;
+    // Our game's plugins (load_order.h). The host sends its list to every guest, which
+    // matches record ids by plugin name; which DLC are loaded is read from it. Empty =
+    // not known: nothing is matched or checked.
+    LoadOrder     loadOrder;
+    // Host only: who may join when the DLC differ.
+    DlcRule       dlcRule = DlcRule::Same;
     std::string   playerName = "Host";
     // Host only: the difficulty every guest is forced onto (see Welcome::difficulty).
     std::uint8_t  difficulty = kDifficultyNormal;
@@ -607,6 +614,13 @@ public:
     const std::string& failure() const { return failure_; }
     // The host's difficulty, known once welcomed. The plugin applies it and keeps it locked.
     std::uint8_t hostDifficulty() const { return hostDifficulty_; }
+    // The host's DLC and ours (one bit per wp::Dlc), once welcomed.
+    std::uint8_t hostDlc() const { return hostDlc_; }
+    std::uint8_t ownDlc() const { return dlcMask(cfg_.loadOrder); }
+    // Messages not delivered or not sent because their record is of a plugin the other
+    // game doesn't have.
+    std::uint64_t formsLostIn() const { return lostIn_; }
+    std::uint64_t formsLostOut() const { return lostOut_; }
     PlayerId playerId() const { return id_; }
     NetId avatar() const { return avatar_; }
     const EntityRegistry& registry() const { return registry_; }
@@ -619,6 +633,7 @@ public:
 private:
     void onData(const std::vector<std::uint8_t>& bytes);
     void send(const Message& msg);
+    void sendEncoded(const Message& msg);
     void log(LogLevel l, const std::string& text) const {
         if (cb_.onLog) cb_.onLog(l, text);
     }
@@ -636,6 +651,9 @@ private:
     PlayerId         id_ = kNoPlayer;
     NetId            avatar_ = kInvalidNetId;
     std::uint8_t     hostDifficulty_ = kDifficultyNormal;
+    std::uint8_t     hostDlc_ = 0;
+    FormMap          toLocal_, toHost_;   // the host's record ids <-> ours (identity until welcomed)
+    std::uint64_t    lostIn_ = 0, lostOut_ = 0;
     Tick             now_ = 0;
     Tick             lastHeartbeat_ = 0;
     std::uint16_t    nextRequest_ = 1;

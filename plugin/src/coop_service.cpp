@@ -45,6 +45,7 @@
 #include <utility>
 
 #include "diag.h"
+#include "dlc.h"
 #include "frame_pace.h"
 #include "looks.h"
 #include "main_thread.h"
@@ -658,6 +659,14 @@ void CoopService::Impl::run(std::stop_token stop) {
     // Later: fill gameVersion from REL::Module and loadOrderHash from the data handler.
 
     cfg.loadOrderHash = 0;  // the join check doesn't compare load orders (diag logs the hash)
+    // Our plugins: the host sends its list to every guest, which matches record ids by
+    // plugin name. The official DLC are compared on joining (dlc_rule).
+    cfg.loadOrder = dlc::loadOrder();
+    cfg.dlcRule = static_cast<DlcRule>(std::clamp(settings.dlcRule, 0, 2));
+    LOG_I(Net, "dlc: ours: {}; as a host, dlc_rule = {} ({})", dlcList(dlc::mask()), settings.dlcRule,
+          cfg.dlcRule == DlcRule::Same ? "guests need the same DLC"
+          : cfg.dlcRule == DlcRule::HostsDlc ? "guests need every DLC we have and may have more"
+                                             : "anyone may join");
     LOG_I(Net, "transport: {}; our load order hash {:016X} (logged, not enforced)",
           steam::netAvailable() ? "Steam relay + direct IP" : "direct IP only", diag::loadOrderHash());
 
@@ -710,6 +719,11 @@ void CoopService::Impl::run(std::stop_token stop) {
                                          "need the same version; update the mod with the launcher.",
                                          r.detail);
                 break;
+            case RejectReason::DlcMismatch:
+                rejectText = std::format("Could not join: {}. Both players need the same DLC installed, or the host can "
+                                         "allow it with dlc_rule in WastelandParty.ini.",
+                                         r.detail);
+                break;
             default:
                 rejectText = std::format("Could not join: {}{}{}.", toString(r.reason), r.detail.empty() ? "" : ": ", r.detail);
                 break;
@@ -721,7 +735,11 @@ void CoopService::Impl::run(std::stop_token stop) {
     cb.onRefused = [sayOnScreen](const std::string& name, const Reject& r) {
         const std::string who = name.empty() ? "A player" : name;
         const bool version = r.reason == RejectReason::ProtocolMismatch || r.reason == RejectReason::ModVersionMismatch;
-        const auto text = version ? std::format("{} could not join: they run another version of WastelandParty ({}). Both "
+        const auto text = r.reason == RejectReason::DlcMismatch
+                              ? std::format("{} could not join: they don't have the same DLC as you (told them: {}). "
+                                            "dlc_rule in WastelandParty.ini decides who may join.",
+                                            who, r.detail)
+                          : version ? std::format("{} could not join: they run another version of WastelandParty ({}). Both "
                                                 "players need the same version.",
                                                 who, r.detail)
                                   : std::format("{} could not join: {}{}{}.", who, toString(r.reason),
@@ -998,6 +1016,12 @@ void CoopService::Impl::run(std::stop_token stop) {
         if (guest && guest->state() == ClientSession::State::InSession && ownD != 255) {
             const auto hostD = guest->hostDifficulty();
             if (!difficultyWarned) {
+                // Let in with other DLC than the host's: say once what that means.
+                if (const auto warn = dlcWarning(guest->hostDlc(), guest->ownDlc()); !warn.empty()) {
+                    LOG_W(Net, "dlc: host has {}, we have {}; shown to the player: {}", dlcList(guest->hostDlc()),
+                          dlcList(guest->ownDlc()), warn);
+                    sayOnScreen(warn);
+                }
                 difficultyWarned = true;
                 LOG_I(Core, "host difficulty {} ({}), ours {} ({})", hostD, difficultyName(hostD), ownD,
                       difficultyName(ownD));
@@ -1559,8 +1583,10 @@ void CoopService::Impl::run(std::stop_token stop) {
                 if (id == me) continue;
                 PartyMember m{id, n, 1.0f, id == kHostPlayer, false, false};
                 m.down = party_life::isDown(id);
-                if (const auto a = areas.find(id); a != areas.end())
+                if (const auto a = areas.find(id); a != areas.end()) {
                     m.elsewhere = a->second != 0 && areaSent != 0 && a->second != areaSent;
+                    if (m.elsewhere) m.where = dlc::areaLabel(a->second);
+                }
                 if (auto it = byOwner.find(id); it != byOwner.end()) {
                     m.health = it->second.health;
                     m.sneaking = (it->second.flags & ActorFlags::kSneaking) != 0;

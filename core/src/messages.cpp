@@ -128,6 +128,7 @@ struct Encoder {
         w.writeString(m.modVersion);
         w.writeU64(m.loadOrderHash);
         w.writeString(m.name);
+        w.writeU8(m.dlc);
     }
     void operator()(const Welcome& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::Welcome));
@@ -137,6 +138,14 @@ struct Encoder {
         w.writeBits(m.difficulty, 3);
         w.writeU8(static_cast<std::uint8_t>(m.players.size()));
         for (const auto& p : m.players) put(w, p);
+        w.writeU8(m.dlc);
+        w.writeBits(m.dlcRule, 2);
+        w.writeU16(static_cast<std::uint16_t>(m.plugins.size()));
+        for (const auto& p : m.plugins) {
+            w.writeBits(p.light ? 1 : 0, 1);
+            w.writeBits(p.index, 12);
+            w.writeString(p.name);
+        }
     }
     void operator()(const Reject& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::Reject));
@@ -619,6 +628,7 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.modVersion = r.readString();
             m.loadOrderHash = r.readU64();
             m.name = r.readString();
+            m.dlc = r.readU8();
             out = m;
             break;
         }
@@ -632,6 +642,19 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             const auto n = r.readU8();
             if (n > kMaxPlayers) return std::nullopt;
             for (int i = 0; i < n; ++i) m.players.push_back(getPlayerInfo(r));
+            m.dlc = r.readU8();
+            m.dlcRule = static_cast<std::uint8_t>(r.readBits(2));
+            if (m.dlcRule > 2) return std::nullopt;
+            const auto plugins = r.readU16();
+            if (plugins > kMaxPlugins) return std::nullopt;
+            for (int i = 0; i < plugins && !r.overflowed(); ++i) {
+                PluginEntry p;
+                p.light = r.readBits(1) != 0;
+                p.index = static_cast<std::uint16_t>(r.readBits(12));
+                p.name = r.readString();
+                if (p.name.size() > kMaxPluginName || (!p.light && p.index > 0xFD)) return std::nullopt;
+                m.plugins.push_back(std::move(p));
+            }
             out = m;
             break;
         }

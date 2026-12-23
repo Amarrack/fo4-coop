@@ -158,6 +158,7 @@ struct Settings {
     bool                     npcDeaths = true;       // guest: an actor dead on the host dies here too
     bool                     npcDamage = true;       // guest: its own hits are sent to the host and applied there
     bool                     xpShare = true;         // kill XP goes to every player, whoever in the party made the kill
+    bool                     robotParts = true;      // ...and a robot's built-in parts (Automatron) follow the host's
     bool                     npcGear = true;         // guests' copies of the host's actors wear and hold what the host's do
     bool                     npcSpawned = true;      // actors the host's game created while playing are sent, guests place copies
     bool                     npcSuppressLocal = true;  // guest: actors only its own game created are hidden for the session
@@ -272,6 +273,11 @@ struct Settings {
     int                      reviveKey = 0x48;          // virtual-key code; 0x48 = H
     float                    reviveHealth = 30.f;       // % of full health after a revive; also what a partner's stimpak heals
     float                    reviveRange = 3.f;         // m to the partner for the key
+    // DLC (dlc.h). dlcRule: who may join the host when the players own different DLC
+    // (0 the same DLC, 1 a guest needs every DLC the host has, 2 anyone). dlcRespawn: a party
+    // that falls in Far Harbor or Nuka-World regroups there, not in the Commonwealth.
+    int                      dlcRule = 0;
+    bool                     dlcRespawn = true;
     float                    wipeCaps = 10.f;           // % of our caps left where we fell when we respawn
     float                    giveUpSeconds = 3.f;       // s the key is held, while down, to give up and respawn alone
     bool                     syncWeather = true;        // guests show the host's weather
