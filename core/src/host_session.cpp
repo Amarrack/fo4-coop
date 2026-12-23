@@ -250,6 +250,13 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         noteFactionState(*fac);
         if (cb_.onFactionState) cb_.onFactionState(*fac);
         broadcast(*fac, peer.id);
+    } else if (auto* story = std::get_if<StoryEvent>(&*msg)) {
+        // Which scenes play is the host's word alone.
+        if (!validStoryEvent(*story) || story->kind == StoryKind::Scene) return;
+        story->player = peer.id;          // a player speaks for itself only
+        if (!noteStory(*story)) return;
+        if (cb_.onStory) cb_.onStory(*story);
+        broadcast(*story, peer.id);
     } else if (auto* broke = std::get_if<Destruction>(&*msg)) {
         if (!broke->ref || !broke->stage) return;
         broke->player = peer.id;          // a player speaks for itself only
@@ -482,6 +489,7 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
     }
     // Doors, fridges and lids players opened (or closed again) before this player came.
     // Locks first: a gate is unlocked before it swings open.
+    for (const auto& [form, value] : worldValues_) sendTo(peer, StoryEvent{kNoPlayer, StoryKind::WorldValue, form, 0, value});
     for (const auto& [ref, locked] : lockStates_) sendTo(peer, LockState{kNoPlayer, ref, locked});
     for (const auto& [ref, open] : openStates_) sendTo(peer, OpenState{kNoPlayer, ref, open});
     // Barrels, cars... that burnt or blew up before this player came.
@@ -501,6 +509,7 @@ void HostSession::sendCatchUp(Peer& peer) {
     // Doors and lids as they were left, broken things as far as they are broken, items
     // taken from the world. Each is how it stands now: hearing it twice does no harm.
     // Locks first: a gate is unlocked before it swings open.
+    for (const auto& [form, value] : worldValues_) sendTo(peer, StoryEvent{kNoPlayer, StoryKind::WorldValue, form, 0, value});
     for (const auto& [ref, locked] : lockStates_) sendTo(peer, LockState{kNoPlayer, ref, locked});
     for (const auto& [ref, open] : openStates_) sendTo(peer, OpenState{kNoPlayer, ref, open});
     for (const auto& [ref, stage] : destruction_) sendTo(peer, Destruction{kNoPlayer, ref, stage});
@@ -926,6 +935,24 @@ void HostSession::sendFactionState(FactionState f) {
     f.player = kHostPlayer;
     noteFactionState(f);
     broadcast(f);
+}
+bool HostSession::noteStory(const StoryEvent& e) {
+    if (e.kind != StoryKind::WorldValue) return true;
+    const auto it = worldValues_.find(e.a);
+    if (it != worldValues_.end()) {
+        if (it->second == e.value) return false;  // two games saw the same talk set it: no news
+        it->second = e.value;
+        return true;
+    }
+    if (worldValues_.size() >= 4000) return false;
+    worldValues_.emplace(e.a, e.value);
+    return true;
+}
+
+void HostSession::sendStory(StoryKind kind, std::uint32_t a, std::uint32_t b, float value) {
+    const StoryEvent e{kHostPlayer, kind, a, b, value};
+    if (!validStoryEvent(e) || !noteStory(e)) return;
+    broadcast(e);
 }
 
 void HostSession::sendLockState(std::uint32_t ref, bool locked) {

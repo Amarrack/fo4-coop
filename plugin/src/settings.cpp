@@ -221,6 +221,17 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "sync_locks") s.syncLocks = toBool(val);
         else if (key == "sync_vendors") s.syncVendors = toBool(val);
         else if (key == "sync_crimes") s.syncCrimes = toBool(val);
+        else if (key == "sync_talks") s.syncTalks = toBool(val);
+        else if (key == "talk_lock") s.talkLock = toBool(val);
+        else if (key == "talk_hold") s.talkHold = toBool(val);
+        else if (key == "talk_notice") s.talkNotice = toBool(val);
+        else if (key == "talk_world_values") s.talkWorldValues = toBool(val);
+        else if (key == "talk_value_skip") s.talkValueSkip = splitList(val);
+        else if (key == "sync_scenes") s.syncScenes = toBool(val);
+        else if (key == "scene_stop_after") s.sceneStopAfter = std::clamp(std::stoi(val), 0, 600);
+        else if (key == "scene_skip") s.sceneSkip = splitList(val);
+        else if (key == "sync_crafting") s.syncCrafting = toBool(val);
+        else if (key == "craft_notice") s.craftNotice = toBool(val);
         else if (key == "trigger_sync") s.triggerSync = toBool(val);
         else if (key == "encounter_sync") s.encounterSync = toBool(val);
         else if (key == "encounter_scripts") s.encounterScripts = splitList(val);

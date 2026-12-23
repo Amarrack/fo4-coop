@@ -182,6 +182,8 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (lock->player != id_ && lock->ref && cb_.onLockState) cb_.onLockState(*lock);
     } else if (auto* fac = std::get_if<FactionState>(&*msg)) {
         if (fac->player != id_ && fac->faction && fac->reaction <= 3 && cb_.onFactionState) cb_.onFactionState(*fac);
+    } else if (auto* story = std::get_if<StoryEvent>(&*msg)) {
+        if (story->player != id_ && cb_.onStory) cb_.onStory(*story);
     } else if (auto* thrown = std::get_if<Thrown>(&*msg)) {
         if (thrown->player != id_ && cb_.onThrown) cb_.onThrown(*thrown);
     } else if (auto* built = std::get_if<WorkshopChange>(&*msg)) {
@@ -370,6 +372,12 @@ void ClientSession::sendFactionState(FactionState f) {
 }
 void ClientSession::sendLockState(std::uint32_t ref, bool locked) {
     if (state_ == State::InSession && ref) send(LockState{id_, ref, locked});
+}
+
+void ClientSession::sendStory(StoryKind kind, std::uint32_t a, std::uint32_t b, float value) {
+    const StoryEvent e{id_, kind, a, b, value};
+    // Which scenes play is the host's word alone.
+    if (state_ == State::InSession && kind != StoryKind::Scene && validStoryEvent(e)) send(e);
 }
 
 void ClientSession::sendOpenState(std::uint32_t ref, bool open) {

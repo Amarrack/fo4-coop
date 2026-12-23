@@ -195,6 +195,17 @@ struct Settings {
     bool                     syncLocks = true;       // a lock opened in one game (terminal, lockpick, key) is open in every game
     bool                     syncVendors = true;     // vendor stock, caps and sold items are the same in every game (vendors.h)
     bool                     syncCrimes = true;      // bounties and factions turned hostile are shared by the party (crimes.h)
+    bool                     syncTalks = true;       // who talks to which NPC is told to the others (talks.h)
+    bool                     talkLock = true;        // ... and an NPC someone talks to can't be talked to by the others
+    bool                     talkHold = true;        // ... and the host keeps it standing while a guest talks to it
+    bool                     talkNotice = true;      // ... with a line on screen saying who talks to whom
+    bool                     talkWorldValues = true; // global variables a talk sets are set in every game
+    std::vector<std::string> talkValueSkip = {"GameHour", "GameDay", "GameMonth", "GameYear", "GameDaysPassed", "TimeScale"};
+    bool                     syncScenes = true;      // the host's scripted scenes start and end in every guest's game (scenes.h)
+    int                      sceneStopAfter = 20;    // seconds a guest's scene may outlast the host's; 0 = never ended here
+    std::vector<std::string> sceneSkip = {"MQ101*"}; // quests (editor IDs) whose scenes are left alone; * = starts with
+    bool                     syncCrafting = true;    // what is made or modified at a station is told to the others (crafting.h)
+    bool                     craftNotice = true;     // ... with a line on screen
     bool                     syncThrows = true;           // a thrown grenade or laid mine flies, lies and blows up the same in every game
     bool                     standinGrenadeDefuse = true; // the grenade our game launches for a stand-in loses its explosion and is removed
     bool                     syncDestruction = true; // barrels, cars... that burn or blow up in one game do so in every game

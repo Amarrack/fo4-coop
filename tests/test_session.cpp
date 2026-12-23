@@ -1620,6 +1620,72 @@ TEST_CASE("doors and fridges: what one player opens or closes reaches everyone e
     CHECK(isReliable(OpenState{}));
 }
 
+TEST_CASE("story: talks, world values, scenes and crafting news reach every other game") {
+    std::vector<StoryEvent> hostHeard, aHeard, bHeard, cHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb, cCb;
+    hostCb.onStory = [&](const StoryEvent& e) { hostHeard.push_back(e); };
+    aCb.onStory = [&](const StoryEvent& e) { aHeard.push_back(e); };
+    bCb.onStory = [&](const StoryEvent& e) { bHeard.push_back(e); };
+    cCb.onStory = [&](const StoryEvent& e) { cHeard.push_back(e); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb), c(*cNet, cfg("C", 7), cCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    const std::uint32_t preston = 0x0001A4D7, prestonBase = 0x00019FD9, global = 0x000E0C91, scene = 0x000A7D3C;
+    a.sendStory(StoryKind::TalkBegan, preston, prestonBase, 0.f);   // a guest talks to Preston
+    pump();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK((hostHeard[0] == StoryEvent{a.playerId(), StoryKind::TalkBegan, preston, prestonBase, 0.f}));
+    CHECK(aHeard.empty());                   // not back to who did it
+    REQUIRE(bHeard.size() == 1);
+    CHECK((bHeard[0] == hostHeard[0]));
+
+    a.sendStory(StoryKind::WorldValue, global, 0, 2.f);   // the talk set a global variable
+    a.sendStory(StoryKind::Scene, scene, 1, 1.f);         // a guest has no say in which scenes play
+    a.sendStory(StoryKind::Made, 0x00023736, 0, 0.f);     // nothing made: not sent
+    pump();
+    REQUIRE(hostHeard.size() == 2);
+    CHECK((hostHeard[1] == StoryEvent{a.playerId(), StoryKind::WorldValue, global, 0, 2.f}));
+    CHECK(bHeard.size() == 2);
+
+    b.sendStory(StoryKind::WorldValue, global, 0, 2.f);   // another game saw the same: no news
+    host.sendStory(StoryKind::Scene, scene, 3, 1.f);      // the host's scene
+    host.sendStory(StoryKind::Made, 0x00023736, 2, 0.f);  // the host made two stimpaks
+    pump();
+    CHECK(hostHeard.size() == 2);
+    REQUIRE(aHeard.size() == 2);
+    CHECK((aHeard[0] == StoryEvent{kHostPlayer, StoryKind::Scene, scene, 3, 1.f}));
+    CHECK((aHeard[1] == StoryEvent{kHostPlayer, StoryKind::Made, 0x00023736, 2, 0.f}));
+    CHECK(bHeard.size() == 4);
+
+    // Who joins later hears what talks changed in the world, nothing else.
+    c.join("host");
+    pump();
+    REQUIRE(cHeard.size() == 1);
+    CHECK((cHeard[0] == StoryEvent{kNoPlayer, StoryKind::WorldValue, global, 0, 2.f}));
+
+    const auto back = decode(encode(StoryEvent{3, StoryKind::Made, 0x00023736, 4, 1.f}));
+    REQUIRE(back.has_value());
+    CHECK((std::get<StoryEvent>(*back) == StoryEvent{3, StoryKind::Made, 0x00023736, 4, 1.f}));
+    CHECK(isReliable(StoryEvent{}));
+}
+
 TEST_CASE("locks: a lock one player's game opens is open for everyone else, also for who joins later") {
     std::vector<LockState> hostHeard, aHeard, bHeard, cHeard;
     auto hub = makeLoopbackHub();
