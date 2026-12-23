@@ -83,7 +83,7 @@ enum class MsgType : std::uint8_t {
     QuestReward = 74,    // fixed number, for the same reason
     LockState = 80,      // fixed number, for the same reason
     Encounter = 81,      // fixed number, for the same reason
-    WorldSwitch = 90,    // fixed number, for the same reason
+    WorldSwitch = 92,    // fixed number, for the same reason (90 is taken by another branch of this round)
 };
 
 enum class RejectReason : std::uint8_t {
