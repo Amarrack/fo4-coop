@@ -240,7 +240,8 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "collectible_fallback") s.collectibleFallback = toBool(val);
         else if (key == "sync_doors") s.syncDoors = toBool(val);
         else if (key == "sync_locks") s.syncLocks = toBool(val);
-        else if (key == "sync_vendors") s.syncVendors = toBool(val);
+        // A new chain (a key matches one link only): MSVC refuses an else-if chain nested deeper than about 128.
+        if (key == "sync_vendors") s.syncVendors = toBool(val);
         else if (key == "sync_crimes") s.syncCrimes = toBool(val);
         else if (key == "sync_talks") s.syncTalks = toBool(val);
         else if (key == "talk_lock") s.talkLock = toBool(val);
@@ -299,7 +300,8 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "aggro_spread") s.aggroSpread = std::stof(val);
         else if (key == "aggro_range") s.aggroRange = std::stof(val);
         else if (key == "aggro_lost_sight") s.aggroLostSight = std::stof(val);
-        else if (key == "aggro_taunt_hit") s.aggroTauntHit = std::stof(val);
+        // A new chain (a key matches one link only): MSVC refuses an else-if chain nested deeper than about 128.
+        if (key == "aggro_taunt_hit") s.aggroTauntHit = std::stof(val);
         else if (key == "aggro_taunt_time") s.aggroTauntTime = std::stof(val);
         else if (key == "aggro_stealth") s.aggroStealth = std::stof(val);
         else if (key == "aggro_helpers") s.aggroHelpers = std::stof(val);
