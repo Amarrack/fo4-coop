@@ -90,7 +90,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] 🔨 Weapon fire seen by everyone: a shot probe logs projectiles; shots are not sent yet
 - [ ] 🔨 Grenades and explosions: burning and exploding barrels and cars (PR 9); thrown grenades, molotovs and laid mines fly and blow up the same for everyone (thrower's game flies them, untested); missiles not yet
 - [ ] ⬜ NPC combat state: stagger, knockdown, crippled limbs, fleeing
-- [ ] ⬜ Desync detector with auto-correct
+- [ ] 🧪 Desync detector with auto-correct: every few seconds a guest's game is compared with the host's (doors, locks, breakable things, world items, actors alive or dead, quests moved this session) and put right; INI `drift_check` (protocol 33). Not compared yet: containers' contents, settlement objects, where things lie
 - [ ] 🔨 Missing forms: unknown records are logged; skipping them cleanly everywhere is not checked
 - [ ] 🧪 Shared kill XP for the party (PR 4); every kill pays every player, hit or not, near or far (KillXp, protocol 26)
 - [ ] 🧪 Companions: guests can't talk to the host's companions; Dogmeat keeps up (PR 11, in the test build)

@@ -28,6 +28,7 @@
 #include "puppets.h"
 #include "shots.h"
 #include "triggers.h"
+#include "drift_check.h"
 #include "encounters.h"
 #include "wp/anim_filter.h"
 #include "wp/fling.h"
@@ -2202,6 +2203,39 @@ bool pair(std::uint32_t hostRef, std::uint32_t ourRef) {
     return true;
 }
 
+int lifeHere(std::uint32_t ref, bool mustBeLoaded) {
+    auto* form = RE::TESForm::GetFormByID(ref);
+    auto* actor = form ? form->As<RE::Actor>() : nullptr;
+    if (!actor || actor->IsDeleted() || actor == RE::PlayerCharacter::GetSingleton() || anim_drive::standInBaseOf(actor))
+        return -1;
+    if (isDead(actor)) return 0;
+    if (actor->IsDisabled()) return -1;
+    if (mustBeLoaded && (!actor->parentCell || !actor->Get3D())) return -1;
+    return 1;
+}
+
+bool hostSaysLife(std::uint32_t ref, bool alive) {
+    if (!enabled()) return false;
+    const char* why = nullptr;
+    auto* actor = loadedActor(ref, &why);
+    if (!actor || actor == RE::PlayerCharacter::GetSingleton() || anim_drive::standInBaseOf(actor)) return false;
+    const auto now = clock::now();
+    if (!alive) {
+        if (!g_deaths || isDead(actor)) return false;
+        // A chase that gave up earlier gets a fresh start: the check has seen it standing since.
+        if (const auto it = g_deathChase.find(ref); it != g_deathChase.end() && it->second.gaveUp) g_deathChase.erase(it);
+        noteHostDead(ref, ref, nameOf(actor), false, now);
+        chaseDeaths(now);
+        return true;
+    }
+    if (!g_raise || !g_place || !isDead(actor) || objects::bodyInUse(ref)) return false;
+    const bool sent = scriptResurrect(actor);
+    LOG_I(Sync, "npc {:08X} ({}): dead in our game and alive in the host's for a while (drift check); brought back to "
+                "life: {}; ours: {}",
+          ref, nameOf(actor), sent ? "call sent" : "call REFUSED", lifeInfo(actor));
+    return sent;
+}
+
 std::uint32_t hostIdOf(std::uint32_t ours, bool weHost) {
     if (weHost) return ours;
     if (const auto it = g_hostIdOfOurs.find(ours); it != g_hostIdOfOurs.end()) return it->second;
@@ -2224,6 +2258,7 @@ std::vector<std::string> debugLines() {
     for (auto& line : encounters::debugLines()) lines.push_back(std::move(line));
     for (auto& line : xp::debugLines()) lines.push_back(std::move(line));
     for (auto& line : quests::debugLines()) lines.push_back(std::move(line));
+    for (auto& line : drift_check::debugLines()) lines.push_back(std::move(line));
     for (auto& line : rewards::debugLines()) lines.push_back(std::move(line));
     for (auto& line : objects::debugLines()) lines.push_back(std::move(line));
     for (auto& line : throwables::debugLines()) lines.push_back(std::move(line));

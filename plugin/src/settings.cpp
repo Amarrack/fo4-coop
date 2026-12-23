@@ -90,6 +90,14 @@ void readInto(Settings& s, const std::string& path) {
             else if (key == "menus_run_in_background") s.menusRunInBackground = toBool(val);
             continue;
         }
+        if (key.starts_with("drift_check")) {
+            if (key == "drift_check") s.driftCheck = toBool(val);
+            else if (key == "drift_check_seconds") s.driftCheckSeconds = std::stof(val);
+            else if (key == "drift_check_max") s.driftCheckMax = std::stoi(val);
+            else if (key == "drift_check_range") s.driftCheckRange = std::stof(val);
+            else if (key == "drift_check_kinds") s.driftCheckKinds = splitList(val);
+            continue;
+        }
         if (key.starts_with("vats_")) {
             if (key == "vats_realtime") s.vatsRealtime = toBool(val);
             else if (key == "vats_settings") s.vatsSettings = splitList(val);

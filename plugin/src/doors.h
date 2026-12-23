@@ -28,6 +28,10 @@ void apply(const OpenState& o);
 // Game thread, every frame: our watched references, and others' changes waiting for their
 // reference to load here.
 void onFrame();
+// Game thread: how this door or lid stands in our own game right now: 1 open (or opening),
+// 0 closed (or closing), -1 our game can't tell (not loaded here, a load door, nothing
+// that opens and closes). For the drift check (drift_check.h).
+int stateHere(std::uint32_t ref);
 // The session is over (game thread).
 void clear();
 

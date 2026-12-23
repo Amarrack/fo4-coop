@@ -8,6 +8,7 @@
 #include "rewards.h"
 #include "containers.h"
 #include "doors.h"
+#include "drift_check.h"
 #include "locks.h"
 #include "workshop.h"
 #include "xp.h"
@@ -152,6 +153,8 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::locks::configure(settings);
             wp::plugin::locks::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::locks::onFrame(); });
+            wp::plugin::drift_check::configure(settings);
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::drift_check::onFrame(); });
             wp::plugin::xp::configure(settings);
             wp::plugin::xp::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::xp::onFrame(); });

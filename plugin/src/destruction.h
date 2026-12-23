@@ -15,6 +15,8 @@
 //
 // Explosions of grenades and mines are not this (throwables.h), nor missiles: they come with the shots
 // (shots.h), which are not shared yet.
+#include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "settings.h"
@@ -30,6 +32,11 @@ std::vector<Destruction> take();
 void apply(const Destruction& d);
 // Game thread, every frame.
 void onFrame();
+// Game thread: the stage our own game last read for this thing, -1 when it is not watched
+// here (not loaded, out of range, never read). And every watched thing with its stage. For
+// the drift check (drift_check.h).
+int stageHere(std::uint32_t ref);
+std::vector<std::pair<std::uint32_t, std::uint8_t>> stagesHere();
 // The session is over (game thread).
 void clear();
 

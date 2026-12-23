@@ -62,6 +62,15 @@ void clear();
 // tell a quest's reward from other things that land in the inventory.
 std::uint32_t ownChange(std::chrono::milliseconds within);
 
+// Game thread: how far each quest the party shares is in our own game, and one of them by
+// its record (false: not a quest we share). For the drift check (drift_check.h).
+struct Standing {
+    std::uint32_t quest = 0;
+    std::uint16_t stage = 0;
+    bool          completed = false;
+};
+std::vector<Standing> standings();
+bool standing(std::uint32_t quest, Standing& out);
 std::vector<std::string> debugLines();
 
 }  // namespace wp::plugin::quests

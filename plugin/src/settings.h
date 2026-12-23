@@ -191,6 +191,11 @@ struct Settings {
     bool                     questRewards = true;    // what a talk or quest hands one player, every player is given (rewards.h)
     bool                     questCatchUp = true;    // ... and a late joiner's game catches up on this session's changes
     std::vector<std::string> questSkip = {"MQ101*", "COM*", "Followers"};  // editor IDs never shared; * = starts with
+    bool                     driftCheck = true;      // drift_check: a guest's game is compared with the host's and put right
+    float                    driftCheckSeconds = 3.f; // drift_check_seconds: time between two looks
+    int                      driftCheckMax = 96;     // drift_check_max: things sent to compare per look
+    float                    driftCheckRange = 60.f; // drift_check_range: meters around our character
+    std::vector<std::string> driftCheckKinds = {"doors", "locks", "destruction", "items", "actors", "quests"};
     bool                     syncDoors = true;       // doors, fridges and lids a player opens or closes do the same on every PC
     bool                     syncLocks = true;       // a lock opened in one game (terminal, lockpick, key) is open in every game
     bool                     syncThrows = true;           // a thrown grenade or laid mine flies, lies and blows up the same in every game

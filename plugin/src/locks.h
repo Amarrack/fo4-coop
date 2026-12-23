@@ -26,6 +26,10 @@ void apply(const LockState& l);
 // Game thread, every frame: the locks around us, and others' changes waiting for their
 // reference to load here.
 void onFrame();
+// Game thread: how this lock stands in our own game right now: 1 locked, 0 unlocked (or
+// no lock on it at all), -1 our game can't tell (not loaded here). For the drift check
+// (drift_check.h).
+int stateHere(std::uint32_t ref);
 // The session is over (game thread).
 void clear();
 

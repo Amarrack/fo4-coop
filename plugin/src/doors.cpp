@@ -234,6 +234,13 @@ void apply(const OpenState& o) {
     if (g_waiting.size() < 4000 || g_waiting.count(o.ref)) g_waiting[o.ref] = o.open;
 }
 
+int stateHere(std::uint32_t id) {
+    if (!g_on || !g_canRead) return -1;
+    auto* ref = loadedRef(id);
+    if (!ref || !opensAndCloses(ref) || isLoadDoor(ref)) return -1;
+    return stateOf(ref);
+}
+
 void onFrame() {
     if (!g_on || !g_canRead || !g_active) return;
     const auto now = clock::now();

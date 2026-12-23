@@ -88,6 +88,15 @@ std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyLocks(float meters);
 // The things of the world that break in stages (explosive barrels, cars, gas pumps, fusion
 // boxes...) loaded within `meters` of our own character. Game thread. (For destruction.h.)
 std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyBreakables(float meters);
+// For the drift check (drift_check.h), all loaded within `meters` of our own character and
+// with ids from the game's files: the doors and the containers with a lid; the items lying
+// in the world that can be picked up; the actors, alive or dead (not players' stand-ins).
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyDoors(float meters);
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyWorldItems(float meters);
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyActors(float meters);
+// An item of the world itself in our own game: 1 lying there, 0 gone (taken, switched
+// off), -1 our game can't tell (its place isn't loaded here).
+int itemHere(std::uint32_t ref);
 // Settlement building (workshop.h). The references the game created while playing (FF ids)
 // that are not actors, loaded within `meters` of our own character or of another player's
 // stand-in: what was built is among them. Game thread.

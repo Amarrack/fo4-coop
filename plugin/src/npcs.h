@@ -103,6 +103,14 @@ void hurtPlayer(float points);
 std::uint32_t hostIdOf(std::uint32_t ours, bool weHost);
 std::uint32_t ourIdOf(std::uint32_t hosts, bool weHost);
 
+// For the drift check (drift_check.h), game thread. An actor of the world in our own game:
+// 1 alive, 0 dead, -1 our game can't tell (no such actor; or, with `mustBeLoaded`, alive
+// but not loaded here, where its life is not being played).
+int lifeHere(std::uint32_t ref, bool mustBeLoaded);
+// Guest: the host's game has this actor dead (or alive) and ours has stood the other way for
+// a while: ours is killed like any actor the host reports dead, or brought back to life.
+// False when nothing could be done (not loaded here, already so, switched off by INI).
+bool hostSaysLife(std::uint32_t ref, bool alive);
 // Lines for the F6 Debug tab and the debug summary. Any thread.
 std::vector<std::string> debugLines();
 
