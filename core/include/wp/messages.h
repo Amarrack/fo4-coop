@@ -105,9 +105,10 @@ enum class MsgType : std::uint8_t {
     Mutation = 112,      // fixed number, for the same reason
     TimeSkip = 120,      // fixed number, for the same reason
     MapMarkers = 121,    // fixed number, for the same reason
-    Succession = 130,    // fixed number, for the same reason (130-139 kept for rejoining and host handover)
-    HandoverState = 131, // fixed number, for the same reason
-    HostHandover = 132,  // fixed number, for the same reason
+    Succession = 150,    // fixed number, for the same reason (150-159 kept for rejoining and host handover;
+                         // 130 and 140-141 are taken by other branches of this round)
+    HandoverState = 151, // fixed number, for the same reason
+    HostHandover = 152,  // fixed number, for the same reason
 };
 
 enum class RejectReason : std::uint8_t {
