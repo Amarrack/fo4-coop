@@ -254,6 +254,32 @@ struct Encoder {
         w.writeU32(m.weather);
         w.writeFloat(m.gameHour);
         w.writeFloat(m.timeScale);
+        w.writeFloat(m.daysPassed);
+        w.writeU16(m.year);
+        w.writeU8(m.month);
+        w.writeU8(m.day);
+        w.writeU32(m.worldspace);
+        w.writeFloat(m.x);
+        w.writeFloat(m.y);
+        w.writeU16(m.skyAgeSec);
+    }
+    void operator()(const TimeSkip& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::TimeSkip));
+        w.writeU8(m.player);
+        w.writeU8(static_cast<std::uint8_t>(m.phase));
+        w.writeFloat(m.hours);
+        w.writeU8(m.have);
+        w.writeU8(m.need);
+    }
+    void operator()(const MapMarkers& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::MapMarkers));
+        w.writeU8(m.player);
+        const auto n = std::min(m.markers.size(), kMaxMarkersPerMessage);
+        w.writeU8(static_cast<std::uint8_t>(n));
+        for (std::size_t i = 0; i < n; ++i) {
+            w.writeU32(m.markers[i].ref);
+            w.writeU8(m.markers[i].flags);
+        }
     }
     void operator()(const PlayerLife& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::PlayerLife));
@@ -692,6 +718,41 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.weather = r.readU32();
             m.gameHour = r.readFloat();
             m.timeScale = r.readFloat();
+            m.daysPassed = r.readFloat();
+            m.year = r.readU16();
+            m.month = r.readU8();
+            m.day = r.readU8();
+            m.worldspace = r.readU32();
+            m.x = r.readFloat();
+            m.y = r.readFloat();
+            m.skyAgeSec = r.readU16();
+            if (!std::isfinite(m.gameHour) || !std::isfinite(m.timeScale) || !std::isfinite(m.daysPassed) ||
+                !std::isfinite(m.x) || !std::isfinite(m.y))
+                return std::nullopt;
+            out = m;
+            break;
+        }
+        case MsgType::TimeSkip: {
+            TimeSkip m;
+            m.player = r.readU8();
+            m.phase = static_cast<TimeSkipPhase>(r.readU8());
+            m.hours = r.readFloat();
+            m.have = r.readU8();
+            m.need = r.readU8();
+            if (!validTimeSkip(m)) return std::nullopt;
+            out = m;
+            break;
+        }
+        case MsgType::MapMarkers: {
+            MapMarkers m;
+            m.player = r.readU8();
+            const std::size_t n = r.readU8();
+            if (n > kMaxMarkersPerMessage) return std::nullopt;
+            m.markers.resize(n);
+            for (auto& k : m.markers) {
+                k.ref = r.readU32();
+                k.flags = r.readU8();
+            }
             out = m;
             break;
         }

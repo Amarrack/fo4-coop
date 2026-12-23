@@ -49,6 +49,10 @@ struct SessionConfig {
     int           eventRepeat = 2;
     // Wall clock in milliseconds for round trips; unset = steady clock. Tests pass their own.
     std::function<std::uint32_t()> clockMs;
+    // Host only. Sleeping and waiting (see TimeSkip): true = the time passes once every
+    // player has slept or waited inside `timeSkipWindowMs`; false = one player is enough.
+    bool          timeSkipNeedsAll = true;
+    std::uint32_t timeSkipWindowMs = 120000;
 };
 
 struct SessionCallbacks {
@@ -82,6 +86,11 @@ struct SessionCallbacks {
     std::function<void(const Collected&)>                onCollected;
     // Another player opened or closed a door, a fridge, a box lid... (see OpenState).
     std::function<void(const OpenState&)>                onOpenState;
+    // Sleeping and waiting (see TimeSkip). On the host too, for its own and its guests':
+    // at Passed the host's game moves its clock forward by `hours`.
+    std::function<void(const TimeSkip&)>                 onTimeSkip;
+    // Places another player's game has on its map that the party did not have yet.
+    std::function<void(const MapMarkers&)>               onMapMarkers;
     // A lock was opened or locked again in another player's game (see LockState).
     std::function<void(const LockState&)>                onLockState;
     // A quest moved on in another player's game (or, on joining, earlier this session:
@@ -257,6 +266,11 @@ public:
     std::size_t sendShots(std::vector<Shot>& shots, const std::vector<ShotImpact>& impacts);
     // The host's sky and clock, for every guest now and every guest who joins later.
     void sendWorld(const WorldState& world);
+    // Our own character slept or waited `hours` (see TimeSkip). The answer comes through
+    // onTimeSkip: Asked while others still have to lie down, Passed when the time passes.
+    void askTimeSkip(float hours);
+    // Places our own game has on its map. Only what the party did not know goes out.
+    void sendMapMarkers(const std::vector<MarkerState>& markers);
     // The area of the world our own character is in (see PlayerArea); told on change.
     void setArea(std::uint32_t area);
     // Dying in co-op. Our own character went down, or is up again by itself.
@@ -370,6 +384,21 @@ private:
     void noteOpenState(const OpenState& o);
     // Which locks were opened or locked again this session, per reference: told to whoever joins later.
     std::unordered_map<std::uint32_t, bool> lockStates_;
+    // What of the map the party knows: marker reference -> kMarkerVisible | kMarkerCanTravel.
+    std::unordered_map<std::uint32_t, std::uint8_t> markers_;
+    std::vector<MarkerState> noteMarkers(const std::vector<MarkerState>& markers);
+    void sendMarkersTo(Peer& peer);
+    // Sleeping and waiting: the ask that is waiting for the other players' yes.
+    struct SkipAsk {
+        PlayerId                     first = kNoPlayer;
+        float                        hours = 0.f;
+        std::unordered_set<PlayerId> yes;
+        std::uint32_t                atMs = 0;
+    };
+    std::optional<SkipAsk> skipAsk_;
+    void noteTimeSkip(PlayerId by, float hours);
+    void checkTimeSkip();
+    void tellTimeSkip(const TimeSkip& t);
     void noteLockState(const LockState& l);
     // How far each breakable thing is broken (highest stage heard): told to whoever joins later.
     std::unordered_map<std::uint32_t, std::uint8_t> destruction_;
@@ -459,6 +488,10 @@ public:
     void sendOpenState(std::uint32_t ref, bool open);
     // A lock our own game saw opened (or locked again): see LockState.
     void sendLockState(std::uint32_t ref, bool locked);
+    // Our own character slept or waited `hours`: asks the host (see TimeSkip).
+    void sendTimeSkip(float hours);
+    // Places our own game has on its map (at most kMaxMarkersPerMessage a call).
+    void sendMapMarkers(std::vector<MarkerState> markers);
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
     // names a shooter we don't simulate is left out.
