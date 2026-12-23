@@ -257,7 +257,7 @@ void fix(const StateFix& f, PlayerId we) {
             case StateKind::Door: doors::apply(OpenState{kNoPlayer, e.ref, e.value != 0}); break;
             case StateKind::Lock: locks::apply(LockState{kNoPlayer, e.ref, e.value != 0}); break;
             case StateKind::Destruction:
-                destruction::apply(Destruction{kNoPlayer, e.ref, static_cast<std::uint8_t>((std::min)<std::uint16_t>(e.value, 255))});
+                destruction::apply(Destruction{kNoPlayer, e.ref, static_cast<std::uint8_t>(e.value > 255 ? 255 : e.value)});
                 break;
             case StateKind::Item:
                 if (e.value == 0) objects::gone(ObjectGone{kHostPlayer, e.ref}, we);
