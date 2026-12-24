@@ -232,6 +232,14 @@ struct Settings {
     bool                     syncLegendary = true;   // the host's legendary enemies and their mutations are everyone's
     bool                     legendarySwap = true;   // ... a guest shows the host's kind where its own copy is legendary/plain the other way
     bool                     legendaryHold = true;   // ... a guest's copy never mutates on its own, only when the host's does
+    // Shots, landings, hazards and jumps (shot_sync.h, hazards.h, puppets.h).
+    bool                     syncShots = true;            // every projectile a player fires is told; their stand-in fires the same
+    bool                     standinShotAim = true;       // a stand-in's shot is turned onto its player's line
+    bool                     standinShotFill = true;      // a told shot the stand-in did not fire is fired for it
+    bool                     shotImpactFill = true;       // a told landing our copy missed gets the weapon's impact effect
+    bool                     syncHazards = true;          // fire, gas and radiation left behind burn in every game
+    std::vector<std::string> animEventRetry{"reloadStart", "JumpStart", "jumpFall", "jumpLand"};  // refused one-off events tried again
+    bool                     jumpWatch = true;            // a stand-in's jump state is held to its player's last jump event
     bool                     syncThrows = true;           // a thrown grenade or laid mine flies, lies and blows up the same in every game
     bool                     standinGrenadeDefuse = true; // the grenade our game launches for a stand-in loses its explosion and is removed
     bool                     syncDestruction = true; // barrels, cars... that burn or blow up in one game do so in every game

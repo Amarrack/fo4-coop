@@ -11,7 +11,10 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 32;  // 32: FactionState (bounties and factions turned hostile are the same for the whole party);
+inline constexpr std::uint16_t kProtocolVersion = 34;  // 34: HazardSpawn (fire, gas and radiation left behind by a weapon or a trap burn in
+                                                       //     every game); Shots are now sent by the plugin (same layout as before).
+                                                       //     33 is taken by other open branches (trade, drift check, rejoin ...)
+                                                       // 32: FactionState (bounties and factions turned hostile are the same for the whole party);
                                                        //     StoryEvent (who talks to whom, what a talk changed in the world, the host's
                                                        //     scripted scenes, what was made at a crafting station);
                                                        //     WorldSwitch (traps and mines disarmed or set off, switches and buttons used,
@@ -102,6 +105,7 @@ enum class MsgType : std::uint8_t {
     Mutation = 112,      // fixed number, for the same reason
     TimeSkip = 120,      // fixed number, for the same reason
     MapMarkers = 121,    // fixed number, for the same reason
+    HazardSpawn = 200,   // fixed number (200-209 kept for shots, sounds and hazards)
 };
 
 enum class RejectReason : std::uint8_t {
@@ -951,6 +955,29 @@ struct Mutation {
     bool          operator==(const Mutation&) const = default;
 };
 
+// Something that goes on burning, leaking or glowing where it was made: the fire a molotov
+// leaves, burning oil, a cloud of gas, a puddle of radiation from a weapon. The game that
+// saw it appear says so; every other game that has nothing of the kind at that place puts
+// the same one there, and each game then lets it burn out by its own clock. `base` is the
+// hazard's record, `number` counts up per sender (0 is never sent), `area` is the place
+// it is in as PlayerArea names places (0 = outdoors). The host fills in `player` for
+// guests and passes it on. Not kept for late joiners: these last seconds.
+struct HazardSpawn {
+    PlayerId      player = kNoPlayer;
+    std::uint16_t number = 0;
+    std::uint32_t base = 0;
+    std::uint32_t area = 0;
+    Vec3          pos;
+    float         radius = 0.0f;    // units, as the sender's game has it (0 = the record's own)
+    float         lifetime = 0.0f;  // seconds it still has to go there (0 = the record's own)
+    bool          operator==(const HazardSpawn&) const = default;
+};
+inline bool validHazard(const HazardSpawn& h) {
+    const auto ok = [](float v) { return v == v && v > -1.0e7f && v < 1.0e7f; };
+    return h.number && h.base && ok(h.pos.x) && ok(h.pos.y) && ok(h.pos.z) && ok(h.radius) && ok(h.lifetime) &&
+           h.radius >= 0.0f && h.lifetime >= 0.0f;
+}
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat, ActorSnapshot,
                              OwnershipChange, InteractRequest, InteractResult, HitEvent, Chat, Appearance,
                              Equipment, Ping, Pong, AnimEvent, NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves,
@@ -958,7 +985,8 @@ using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, H
                              StimpakUsed, RespawnRequest, PartyRespawn, PlayerArea, ContainerChange,
                              ContainerContents, Collected, OpenState, TriggerEnter, Destruction, QuestProgress,
                              RadioLine, KillXp, CatchUp, NpcGear, WorkshopChange, Thrown, QuestReward, LockState, Encounter, FactionState,
-                             StoryEvent, WorldSwitch, SettlementFact, PlayerFx, LimbsOff, Mutation, TimeSkip, MapMarkers>;
+                             StoryEvent, WorldSwitch, SettlementFact, PlayerFx, LimbsOff, Mutation, TimeSkip, MapMarkers,
+                             HazardSpawn>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

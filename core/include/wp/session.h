@@ -140,6 +140,8 @@ struct SessionCallbacks {
     std::function<void(const WorkshopChange&)>           onWorkshop;
     // A grenade or mine another player threw: where it is, where it lies, how it ended.
     std::function<void(const Thrown&)>                   onThrown;
+    // Another player's game saw a fire, a gas cloud or the like appear (see HazardSpawn).
+    std::function<void(const HazardSpawn&)>              onHazard;
     // Shots other players' games (and, on a guest, the host's NPCs) fired and where they
     // landed; each one is delivered once.
     std::function<void(const std::vector<Shot>&, const std::vector<ShotImpact>&)> onShots;
@@ -275,6 +277,8 @@ public:
     bool sendWorkshop(WorkshopChange change);
     // A grenade or mine our own character threw (see Thrown).
     void sendThrown(Thrown thrown);
+    // A fire, gas cloud or the like our own game saw appear (see HazardSpawn).
+    void sendHazard(HazardSpawn hazard);
     std::size_t workshopKept() const { return built_.size() + scrapped_.size(); }
     void sendOpenState(std::uint32_t ref, bool open);
     // A lock our own game saw opened (or locked again): see LockState.
@@ -545,6 +549,8 @@ public:
     void sendWorkshop(WorkshopChange change);
     // A grenade or mine our own character threw (see Thrown).
     void sendThrown(Thrown thrown);
+    // A fire, gas cloud or the like our own game saw appear (see HazardSpawn).
+    void sendHazard(HazardSpawn hazard);
     void sendOpenState(std::uint32_t ref, bool open);
     // A lock our own game saw opened (or locked again): see LockState.
     void sendLockState(std::uint32_t ref, bool locked);

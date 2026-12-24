@@ -296,6 +296,18 @@ struct Encoder {
     }
     void operator()(const RespawnRequest&) { w.writeU8(static_cast<std::uint8_t>(MsgType::RespawnRequest)); }
     void operator()(const CatchUp&) { w.writeU8(static_cast<std::uint8_t>(MsgType::CatchUp)); }
+    void operator()(const HazardSpawn& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::HazardSpawn));
+        w.writeU8(m.player);
+        w.writeU16(m.number);
+        w.writeU32(m.base);
+        w.writeU32(m.area);
+        w.writeFloat(m.pos.x);
+        w.writeFloat(m.pos.y);
+        w.writeFloat(m.pos.z);
+        w.writeFloat(m.radius);
+        w.writeFloat(m.lifetime);
+    }
     void operator()(const Thrown& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::Thrown));
         w.writeU8(m.player);
@@ -834,6 +846,21 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
         }
         case MsgType::CatchUp: {
             out = CatchUp{};
+            break;
+        }
+        case MsgType::HazardSpawn: {
+            HazardSpawn m;
+            m.player = r.readU8();
+            m.number = r.readU16();
+            m.base = r.readU32();
+            m.area = r.readU32();
+            m.pos.x = r.readFloat();
+            m.pos.y = r.readFloat();
+            m.pos.z = r.readFloat();
+            m.radius = r.readFloat();
+            m.lifetime = r.readFloat();
+            if (!validHazard(m)) return std::nullopt;
+            out = m;
             break;
         }
         case MsgType::Thrown: {

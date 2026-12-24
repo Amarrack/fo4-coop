@@ -26,6 +26,8 @@
 #include "encounters.h"
 #include "destruction.h"
 #include "throwables.h"
+#include "hazards.h"
+#include "shot_sync.h"
 #include "radio.h"
 #include "furniture.h"
 #include "load_watch.h"
@@ -202,6 +204,9 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::main_thread::everyFrame([] { wp::plugin::destruction::onFrame(); });
             wp::plugin::throwables::configure(settings);
             wp::plugin::main_thread::everyFrame([] { wp::plugin::throwables::onFrame(); });
+            wp::plugin::hazards::configure(settings);
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::hazards::onFrame(); });
+            wp::plugin::shot_sync::configure(settings);
             wp::plugin::workshop::configure(settings);
             wp::plugin::workshop::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::workshop::onFrame(); });
@@ -216,7 +221,18 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::main_thread::everyFrame([] { wp::plugin::furniture::frame(); });
             wp::plugin::main_thread::everyFrame([] {
                 std::vector<RE::Actor*> standIns;
-                for (const auto& s : wp::plugin::Puppets::get().standIns()) standIns.push_back(s.actor);
+                std::vector<wp::plugin::shot_sync::StandIn> shooters;
+                for (const auto& s : wp::plugin::Puppets::get().standIns()) {
+                    standIns.push_back(s.actor);
+                    if (!s.actor) continue;
+                    const auto h = s.actor->GetHandle();
+                    std::uint32_t raw = 0;
+                    static_assert(sizeof(h) == sizeof(raw));
+                    std::memcpy(&raw, static_cast<const void*>(&h), sizeof(raw));
+                    shooters.push_back({s.avatar, s.actor, raw});
+                }
+                wp::plugin::shot_sync::setStandIns(shooters);
+                wp::plugin::shot_sync::onFrame();
                 wp::plugin::shots::setStandIns(standIns);
                 wp::plugin::party_hits::setStandIns(standIns);
                 wp::plugin::party_hits::onFrame();

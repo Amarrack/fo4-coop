@@ -203,6 +203,8 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (cb_.onTimeSkip) cb_.onTimeSkip(*skip);
     } else if (auto* places = std::get_if<MapMarkers>(&*msg)) {
         if (places->player != id_ && !places->markers.empty() && cb_.onMapMarkers) cb_.onMapMarkers(*places);
+    } else if (auto* hazard = std::get_if<HazardSpawn>(&*msg)) {
+        if (hazard->player != id_ && cb_.onHazard) cb_.onHazard(*hazard);
     } else if (auto* thrown = std::get_if<Thrown>(&*msg)) {
         if (thrown->player != id_ && cb_.onThrown) cb_.onThrown(*thrown);
     } else if (auto* built = std::get_if<WorkshopChange>(&*msg)) {
@@ -373,6 +375,10 @@ void ClientSession::sendQuestReward(std::uint32_t item, std::uint32_t count, std
 
 void ClientSession::sendQuest(std::uint32_t quest, QuestChange what, std::uint16_t value) {
     if (state_ == State::InSession && quest && validQuestChange(what)) send(QuestProgress{id_, quest, what, value, false});
+}
+void ClientSession::sendHazard(HazardSpawn hazard) {
+    hazard.player = id_;
+    if (state_ == State::InSession && validHazard(hazard)) send(hazard);
 }
 void ClientSession::sendThrown(Thrown thrown) {
     if (state_ != State::InSession || !thrown.number || !validThrowPhase(thrown.phase)) return;

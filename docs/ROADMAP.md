@@ -87,7 +87,8 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] 🔨 Guest world suppression: guest-only spawns are hidden and ambush triggers run on the host (PR 6); guest AI and quest scripts still run (what a guest's quest scripts change is shared with the party, PR 28)
 - [ ] 🔨 Random encounters rolled by the host only (`encounter_sync`) and run in every guest's game too (`encounter_mirror`, protocol 31): a guest's game never rolls its own; the host tells which quest it rolled from which box and who fills its roles, the guest's story manager starts that quest and no other, and the guest's own actors of the same roles show the host's (so they keep their lines and trade). Built, untested. Not yet: encounter things (mines, chests) acting the same on both PCs beyond being there
 - [ ] 🔨 Host-rolled loot: containers show the host's contents; which enemy is legendary and when it mutates is the host's word (built, untested: `legendary:` log lines); other leveled spawns are not rolled by the host yet
-- [ ] 🔨 Weapon fire seen by everyone: a shot probe logs projectiles; shots are not sent yet
+- [ ] 🧪 Weapon fire seen by everyone: every projectile a player fires and where it lands is sent; the stand-in's own shot is turned onto the real line, a shot it did not fire is fired for it (flash, bang, tracer), a missed landing gets the weapon's impact effect; reloads and jumps the stand-in refused are tried again (this branch, untested)
+- [ ] 🧪 Lingering hazards: fire left by a molotov, burning oil, gas and radiation from a weapon or trap are placed in every game that has none at that spot (this branch, untested)
 - [ ] 🔨 Grenades and explosions: burning and exploding barrels and cars (PR 9); thrown grenades, molotovs and laid mines fly and blow up the same for everyone (thrower's game flies them, untested); missiles not yet
 - [ ] ⬜ NPC combat state: stagger, knockdown, crippled limbs, fleeing
 - [ ] ⬜ Desync detector with auto-correct

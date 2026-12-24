@@ -26,6 +26,8 @@
 #include "encounters.h"
 #include "destruction.h"
 #include "throwables.h"
+#include "hazards.h"
+#include "shot_sync.h"
 #include "radio.h"
 #include "furniture.h"
 #include "difficulty.h"
@@ -163,6 +165,8 @@ void CoopService::configure(const Settings& s) {
     xp::configure(s);
     destruction::configure(s);
     throwables::configure(s);
+    hazards::configure(s);
+    shot_sync::configure(s);
     workshop::configure(s);
     settlements::configure(s);
     radio::configure(s);
@@ -210,6 +214,8 @@ void CoopService::start(const Settings& s) {
     xp::configure(s);
     destruction::configure(s);
     throwables::configure(s);
+    hazards::configure(s);
+    shot_sync::configure(s);
     workshop::configure(s);
     settlements::configure(s);
     radio::configure(s);
@@ -835,6 +841,10 @@ void CoopService::Impl::run(std::stop_token stop) {
     cb.onDestruction = [](const Destruction& d) { main_thread::postKeep([d] { destruction::apply(d); }); };
     // A grenade or mine another player threw: where it is, how it ended (see throwables.h).
     cb.onThrown = [](const Thrown& t) { main_thread::postKeep([t] { throwables::apply(t); }); };
+    cb.onHazard = [](const HazardSpawn& h) { main_thread::postKeep([h] { hazards::apply(h); }); };
+    cb.onShots = [](const std::vector<Shot>& shots, const std::vector<ShotImpact>& impacts) {
+        main_thread::postKeep([shots, impacts] { shot_sync::apply(shots, impacts); });
+    };
     // Something another player built, moved, scrapped or stored in a settlement (see workshop.h).
     cb.onWorkshop = [](const WorkshopChange& w) { main_thread::postKeep([w] { workshop::apply(w); }); };
     cb.onFact = [](const SettlementFact& f) { main_thread::postKeep([f] { settlements::apply(f); }); };
@@ -1281,6 +1291,34 @@ void CoopService::Impl::run(std::stop_token stop) {
             if (host) host->sendThrown(t);
             else guest->sendThrown(t);
         }
+        // Every projectile our own character fired and where each landed (shot_sync.h), and
+        // the fire, gas or radiation our game saw appear (hazards.h). Taken every tick, like
+        // the throws above.
+        {
+            std::vector<Shot> fired;
+            shot_sync::take(inSession ? avatar : kInvalidNetId, fired);
+            if (inSession && ownPlayer != kNoPlayer) {
+                if (!fired.empty()) {
+                    if (host) host->sendShots(fired, {});
+                    else guest->sendShots(fired, {});
+                    shot_sync::sent(fired);
+                }
+                const auto landed = shot_sync::takeImpacts(avatar);
+                if (!landed.empty()) {
+                    std::vector<Shot> none;
+                    if (host) host->sendShots(none, landed);
+                    else guest->sendShots(none, landed);
+                }
+            } else {
+                (void)shot_sync::takeImpacts(kInvalidNetId);
+            }
+        }
+        hazards::setHost(host.has_value());
+        for (const auto& h : hazards::take()) {
+            if (!inSession || ownPlayer == kNoPlayer) continue;
+            if (host) host->sendHazard(h);
+            else guest->sendHazard(h);
+        }
         // Breakable things around our own character that burnt or blew up in our game.
         if (inSession && ownPlayer != kNoPlayer) {
             for (const auto& d : destruction::take()) {
@@ -1604,6 +1642,8 @@ void CoopService::Impl::run(std::stop_token stop) {
         encounters::clear();
         destruction::clear();
         throwables::clear();
+        hazards::clear();
+        shot_sync::clear();
         workshop::clear();
         settlements::clear();
         radio::clear();
