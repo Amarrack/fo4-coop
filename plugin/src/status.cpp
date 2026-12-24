@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <format>
 #include <map>
 #include <mutex>
@@ -84,7 +85,7 @@ RE::ActorValueInfo* limbValue(std::uint8_t bit) {
     case kLimbTorso: return avs->enduranceCondition;
     case kLimbLeftArm: return avs->leftAttackCondition;
     case kLimbRightArm: return avs->rightAttackCondition;
-    case kLimbLeftLeg: return avs->leftMobilityCondition;
+    case kLimbLeftLeg: return avs->leftMobiltyCondition  // the library spells it so;
     case kLimbRightLeg: return avs->rightMobilityCondition;
     default: return nullptr;
     }

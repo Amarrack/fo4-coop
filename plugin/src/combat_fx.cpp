@@ -511,7 +511,9 @@ void showHit(const CombatFx& fx, clock::time_point now) {
     }
     for (const auto id : fx.extra) {
         auto* form = RE::TESForm::GetFormByID(id);
-        const auto* item = form && (form->Is(RE::ENUM_FORM_ID::kENCH) || form->Is(RE::ENUM_FORM_ID::kSPEL)) ? form->As<RE::MagicItem>() : nullptr;
+        const RE::MagicItem* item = nullptr;
+        if (form && form->Is(RE::ENUM_FORM_ID::kENCH)) item = form->As<RE::EnchantmentItem>();
+        else if (form && form->Is(RE::ENUM_FORM_ID::kSPEL)) item = form->As<RE::SpellItem>();
         if (!item) {
             if (logNow()) LOG_W(Sync, "combat fx: player {}'s hit put {:08X} on {:08X}, which is no spell or enchantment in our game", static_cast<int>(fx.player), id, actor->GetFormID());
             continue;

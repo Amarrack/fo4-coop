@@ -197,8 +197,8 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
     } else if (auto* status = std::get_if<PlayerStatus>(&*msg)) {
         const PlayerId whose = status->player;
         if (whose != id_ && whose != kNoPlayer && cb_.onPlayerStatus) cb_.onPlayerStatus(tidyStatus(std::move(*status), whose));
-    } else if (auto* hit = std::get_if<CombatFx>(&*msg)) {
-        if (hit->player != id_ && hit->player != kNoPlayer && validCombatFx(*hit) && cb_.onCombatFx) cb_.onCombatFx(*hit);
+    } else if (auto* combat = std::get_if<CombatFx>(&*msg)) {
+        if (combat->player != id_ && combat->player != kNoPlayer && validCombatFx(*combat) && cb_.onCombatFx) cb_.onCombatFx(*combat);
     } else if (auto* limbs = std::get_if<LimbsOff>(&*msg)) {
         limbs->limbs &= kLimbBits;
         if (limbs->player != id_ && limbs->actor && limbs->limbs && cb_.onLimbsOff) cb_.onLimbsOff(*limbs);

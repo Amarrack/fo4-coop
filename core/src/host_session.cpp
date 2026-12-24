@@ -295,11 +295,11 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         status_[peer.id] = told;
         if (cb_.onPlayerStatus) cb_.onPlayerStatus(told);
         broadcast(told, peer.id);
-    } else if (auto* hit = std::get_if<CombatFx>(&*msg)) {
-        hit->player = peer.id;            // a player speaks for itself only
-        if (!validCombatFx(*hit)) return;
-        if (cb_.onCombatFx) cb_.onCombatFx(*hit);
-        broadcast(*hit, peer.id);
+    } else if (auto* combat = std::get_if<CombatFx>(&*msg)) {
+        combat->player = peer.id;            // a player speaks for itself only
+        if (!validCombatFx(*combat)) return;
+        if (cb_.onCombatFx) cb_.onCombatFx(*combat);
+        broadcast(*combat, peer.id);
     } else if (auto* limbs = std::get_if<LimbsOff>(&*msg)) {
         limbs->player = peer.id;          // a player speaks for itself only
         // Limbs another game already reported off are no news.
