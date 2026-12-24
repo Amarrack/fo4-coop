@@ -49,6 +49,7 @@
 #include "puppets.h"
 #include "settings.h"
 #include "party_hits.h"
+#include "saves.h"
 #include "shots.h"
 #include "steam_net.h"
 #include "steam_probe.h"
@@ -86,6 +87,12 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
         // The exit save is the game's last act before it closes (quit from the pause menu).
         if (msg->type == M::kPreSaveGame && save.starts_with("Exitsave"))
             wp::plugin::crash_log::noteClosing("exit save written");
+        // Which save the game came from and which it wrote (saves.h).
+        if (msg->type == M::kPreLoadGame) wp::plugin::saves::onPreLoad(save);
+        else if (msg->type == M::kPostSaveGame) wp::plugin::saves::onSaved(save);
+        else if (msg->type == M::kDeleteGame) wp::plugin::saves::onDeleted(save);
+        else if (msg->type == M::kPostLoadGame || msg->type == M::kNewGame)
+            wp::plugin::saves::onLoaded(msg->type == M::kNewGame);
     }
     switch (msg->type) {
         case F4SE::MessagingInterface::kGameDataReady: {
@@ -160,6 +167,9 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::doors::configure(settings);
             wp::plugin::doors::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::doors::onFrame(); });
+            wp::plugin::saves::configure(settings);
+            wp::plugin::saves::init();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::saves::onFrame(); });
             wp::plugin::locks::configure(settings);
             wp::plugin::locks::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::locks::onFrame(); });

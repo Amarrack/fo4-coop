@@ -512,6 +512,13 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
     // The sky and the clock of the host's world.
     if (world_) sendTo(peer, *world_);
 
+    // Which co-op game this is (the newcomer's game checks its save against it).
+    if (campaign_.campaign) {
+        auto mark = campaign_;
+        mark.saved = false;
+        sendTo(peer, mark);
+    }
+
     // Which area of the world everyone is in.
     for (const auto& [id, area] : area_)
         if (id != slot) sendTo(peer, PlayerArea{id, area});
@@ -1029,6 +1036,15 @@ void HostSession::sendRadio(const RadioLine& line) {
 
 void HostSession::sendKillXp(std::uint32_t actor, std::uint16_t xp) {
     if (actor && xp && xp <= kMaxKillXp) broadcast(KillXp{kHostPlayer, actor, xp});
+}
+
+void HostSession::sendCampaign(std::uint64_t campaign, const std::string& hostName, bool saved) {
+    if (!campaign) return;
+    campaign_.campaign = campaign;
+    campaign_.hostName = hostName.substr(0, 32);
+    campaign_.saved = saved;
+    if (saved) ++campaign_.serial;
+    broadcast(campaign_);
 }
 
 void HostSession::sendEncounter(const Encounter& encounter) {

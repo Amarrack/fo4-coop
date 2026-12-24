@@ -10,6 +10,7 @@ add_executable(wp_tests
   test_threat.cpp
   test_anim_filter.cpp
   test_fling.cpp
-  test_calendar.cpp)
+  test_calendar.cpp
+  test_saves.cpp)
 target_link_libraries(wp_tests PRIVATE wp_core doctest::doctest)
 add_test(NAME wp_tests COMMAND wp_tests)

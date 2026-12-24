@@ -205,6 +205,12 @@ struct Settings {
     bool                     questCatchUp = true;    // ... and a late joiner's game catches up on this session's changes
     std::vector<std::string> questSkip = {"MQ101*", "COM*", "Followers"};  // editor IDs never shared; * = starts with
     bool                     syncDoors = true;       // doors, fridges and lids a player opens or closes do the same on every PC
+    bool                     coopSaves = true;        // in a session the plugin saves the game itself under its own names (saves.h)
+    int                      coopSaveMinutes = 10;    // ... after this many minutes without any save (0 = never by the clock)
+    bool                     coopSaveWithHost = true; // ... on a guest's PC whenever the host's game saves
+    bool                     coopSaveOnLeave = true;  // ... and once more when the session is over
+    bool                     saveBackup = true;       // copy the quicksave, autosaves and exit save aside when a session starts
+    int                      saveBackupKeep = 3;      // ... and keep this many sets of copies
     bool                     syncLocks = true;       // a lock opened in one game (terminal, lockpick, key) is open in every game
     bool                     syncVendors = true;     // vendor stock, caps and sold items are the same in every game (vendors.h)
     bool                     syncCrimes = true;      // bounties and factions turned hostile are shared by the party (crimes.h)

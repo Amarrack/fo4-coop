@@ -102,6 +102,7 @@ enum class MsgType : std::uint8_t {
     Mutation = 112,      // fixed number, for the same reason
     TimeSkip = 120,      // fixed number, for the same reason
     MapMarkers = 121,    // fixed number, for the same reason
+    CampaignMark = 130,  // fixed number, for the same reason (130-139 kept for saves)
 };
 
 enum class RejectReason : std::uint8_t {
@@ -951,6 +952,21 @@ struct Mutation {
     bool          operator==(const Mutation&) const = default;
 };
 
+// Host -> guests: which co-op game this is, and "the host's game was just saved". A co-op
+// game ("campaign") is the host's playthrough: the number is made the first time a save
+// hosts and stays with every save that follows from it, so a guest's game can tell whether
+// the save it has loaded has played with this host before. Sent to everyone who joins
+// (`saved` false) and each time the host's game writes a save (`saved` true): the guests'
+// games save then too, so the host's world and every guest's character are from the same
+// moment.
+struct CampaignMark {
+    std::uint64_t campaign = 0;    // never 0 on the wire
+    std::uint32_t serial = 0;      // counts the host's saves this session
+    bool          saved = false;
+    std::string   hostName;        // for the guest's messages and save names (max 32 bytes)
+    bool          operator==(const CampaignMark&) const = default;
+};
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat, ActorSnapshot,
                              OwnershipChange, InteractRequest, InteractResult, HitEvent, Chat, Appearance,
                              Equipment, Ping, Pong, AnimEvent, NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves,
@@ -958,7 +974,8 @@ using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, H
                              StimpakUsed, RespawnRequest, PartyRespawn, PlayerArea, ContainerChange,
                              ContainerContents, Collected, OpenState, TriggerEnter, Destruction, QuestProgress,
                              RadioLine, KillXp, CatchUp, NpcGear, WorkshopChange, Thrown, QuestReward, LockState, Encounter, FactionState,
-                             StoryEvent, WorldSwitch, SettlementFact, PlayerFx, LimbsOff, Mutation, TimeSkip, MapMarkers>;
+                             StoryEvent, WorldSwitch, SettlementFact, PlayerFx, LimbsOff, Mutation, TimeSkip, MapMarkers,
+                             CampaignMark>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.
