@@ -107,6 +107,12 @@ struct SessionCallbacks {
     std::function<void(const SettlementFact&)>           onFact;
     // Another player's light, chems or slowed time changed (or, on joining, how they stand).
     std::function<void(const PlayerFx&)>                 onPlayerFx;
+    // Another player's power armor changed: fusion core charge, pieces on it, jetpack (or,
+    // on joining, how it stands). See SuitWear.
+    std::function<void(const SuitWear&)>                 onSuitWear;
+    // Another player found a holotape or a note, or played or read one (or, on joining, what
+    // the party has already). See Paper.
+    std::function<void(const Paper&)>                    onPaper;
     // Limbs came off an actor in another player's game (or had, before we joined): only the
     // limbs that are news to us are named.
     std::function<void(const LimbsOff&)>                 onLimbsOff;
@@ -291,6 +297,12 @@ public:
     std::size_t factsKept() const { return facts_.size(); }
     // Our own character's light, chems and slowed time, whenever they change: see PlayerFx.
     void sendPlayerFx(bool light, float slow, std::vector<std::uint32_t> chems);
+    // Our own character's power armor, whenever it changes: see SuitWear.
+    void sendSuitWear(SuitWear wear);
+    // Our own character found a holotape or note (`before`: our save had it before the
+    // session), or played or read one: see Paper. False when it is no news for the party.
+    bool sendPaper(std::uint32_t item, PaperWhat what, bool before = false, std::uint32_t ref = 0);
+    std::size_t papersKept() const { return papers_.size(); }
     // Limbs our own game saw come off an actor (the host's id of it): see LimbsOff.
     void sendLimbsOff(std::uint32_t actor, std::uint32_t limbs);
     // One of our legendary enemies mutated: see Mutation.
@@ -454,6 +466,14 @@ private:
     void dropFactsOf(PlayerId maker, std::uint32_t ref);
     // Each player's light, chems and slowed time as last told: for whoever joins later.
     std::map<PlayerId, PlayerFx> fx_;
+    // Each player's power armor as last told: for whoever joins later.
+    std::map<PlayerId, SuitWear> suits_;
+    // Holotapes and notes the party found, in order (each record once, each world copy
+    // once), and the ones somebody played or read: for whoever joins later.
+    std::vector<Paper>                papers_;
+    std::unordered_set<std::uint32_t> paperIds_, paperRefs_, papersRead_;
+    // Is this news for the party? Keeps it.
+    bool notePaper(const Paper& p);
     // The limbs each actor has lost (the sum of what every game reported), and the legendary
     // enemies that mutated: for whoever joins later or comes out of a loading screen.
     std::unordered_map<std::uint32_t, std::uint32_t> limbsOff_;
@@ -558,6 +578,10 @@ public:
     void sendFact(SettlementFact fact);
     // Our own character's light, chems and slowed time, whenever they change: see PlayerFx.
     void sendPlayerFx(bool light, float slow, std::vector<std::uint32_t> chems);
+    // Our own character's power armor, whenever it changes: see SuitWear.
+    void sendSuitWear(SuitWear wear);
+    // Our own character found a holotape or note, or played or read one: see Paper.
+    void sendPaper(std::uint32_t item, PaperWhat what, std::uint32_t ref = 0);
     // Limbs our own game saw come off an actor (the host's id of it): see LimbsOff.
     void sendLimbsOff(std::uint32_t actor, std::uint32_t limbs);
     // Our own character slept or waited `hours`: asks the host (see TimeSkip).

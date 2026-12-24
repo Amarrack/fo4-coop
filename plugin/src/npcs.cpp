@@ -38,6 +38,8 @@
 #include "rtti_peek.h"
 #include "xp.h"
 #include "fx.h"
+#include "papers.h"
+#include "suit.h"
 #include "gore.h"
 #include "legendary.h"
 
@@ -2277,6 +2279,8 @@ std::vector<std::string> debugLines() {
     for (auto& line : throwables::debugLines()) lines.push_back(std::move(line));
     for (auto& line : triggers::debugLines()) lines.push_back(std::move(line));
     for (auto& line : fx::debugLines()) lines.push_back(std::move(line));
+    for (auto& line : suit::debugLines()) lines.push_back(std::move(line));
+    for (auto& line : papers::debugLines()) lines.push_back(std::move(line));
     for (auto& line : gore::debugLines()) lines.push_back(std::move(line));
     for (auto& line : legendary::debugLines()) lines.push_back(std::move(line));
     return lines;

@@ -17,6 +17,8 @@
 #include "switches.h"
 #include "settlements.h"
 #include "fx.h"
+#include "papers.h"
+#include "suit.h"
 #include "gore.h"
 #include "legendary.h"
 #include "map_markers.h"
@@ -184,6 +186,12 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::fx::configure(settings);
             wp::plugin::fx::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::fx::onFrame(); });
+            wp::plugin::suit::configure(settings);
+            wp::plugin::suit::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::suit::onFrame(); });
+            wp::plugin::papers::configure(settings);
+            wp::plugin::papers::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::papers::onFrame(); });
             wp::plugin::gore::configure(settings);
             wp::plugin::gore::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::gore::onFrame(); });

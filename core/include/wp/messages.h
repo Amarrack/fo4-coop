@@ -11,7 +11,11 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 32;  // 32: FactionState (bounties and factions turned hostile are the same for the whole party);
+inline constexpr std::uint16_t kProtocolVersion = 34;  // 34: SuitWear (a player's power armor: fusion core charge, the pieces still on it,
+                                                       //     its jetpack firing); Paper (a holotape or note one player finds or plays,
+                                                       //     the whole party gets)
+                                                       // 33: taken by the branches still open when this was written (PRs 86-92)
+                                                       // 32: FactionState (bounties and factions turned hostile are the same for the whole party);
                                                        //     StoryEvent (who talks to whom, what a talk changed in the world, the host's
                                                        //     scripted scenes, what was made at a crafting station);
                                                        //     WorldSwitch (traps and mines disarmed or set off, switches and buttons used,
@@ -102,6 +106,8 @@ enum class MsgType : std::uint8_t {
     Mutation = 112,      // fixed number, for the same reason
     TimeSkip = 120,      // fixed number, for the same reason
     MapMarkers = 121,    // fixed number, for the same reason
+    SuitWear = 220,      // fixed number; 220-229 are this branch's (other open branches: 130-210)
+    Paper = 221,         // fixed number, for the same reason
 };
 
 enum class RejectReason : std::uint8_t {
@@ -924,6 +930,48 @@ struct PlayerFx {
     bool                       operator==(const PlayerFx&) const = default;
 };
 
+// The power armor a player's character is in, as its own game has it: told whenever it
+// changes; the host fills in `player` for guests, passes it on and tells it to whoever joins
+// later.
+//  - `inSuit`: the character is in a power armor frame.
+//  - `core`: the charge of the fusion core that powers it, in percent (0 = empty: the suit
+//    crawls); kNoCore = not known or not in a suit.
+//  - `pieces`: the records (ARMO) of the armor pieces still on the frame, sorted. A piece
+//    that broke is taken off by the game and is no longer listed: the others take it off
+//    their stand-in of this player too.
+//  - `jet`: its jetpack is firing right now.
+inline constexpr std::size_t  kMaxSuitPieces = 12;
+inline constexpr std::uint8_t kNoCore = 255;
+struct SuitWear {
+    PlayerId                   player = kNoPlayer;
+    bool                       inSuit = false;
+    bool                       jet = false;
+    std::uint8_t               core = kNoCore;
+    std::vector<std::uint32_t> pieces;
+    bool                       operator==(const SuitWear&) const = default;
+};
+
+// Holotapes and notes belong to the whole party, like magazines (Collected): the story they
+// tell, the quest they start and the place they mark are for everyone.
+//  - Found: a player's character got the holotape (NOTE) or note (BOOK) `item`; `ref` is the
+//    world's copy it was picked up from (0 = none: out of a container, handed over by a
+//    quest). Every other player gets a copy of their own, and every game switches that world
+//    copy off. The host keeps the list (each record once, each world copy once) and tells it
+//    to whoever joins later; `player` = kNoPlayer then, and for what a save had before the
+//    session.
+//  - Read: a player played the holotape or read the note for the first time this session.
+//    The host passes it on once per record.
+// The host fills in `player` for guests.
+enum class PaperWhat : std::uint8_t { Found = 0, Read = 1 };
+struct Paper {
+    PlayerId      player = kNoPlayer;
+    std::uint32_t item = 0;
+    std::uint32_t ref = 0;
+    PaperWhat     what = PaperWhat::Found;
+    bool          operator==(const Paper&) const = default;
+};
+inline bool validPaper(const Paper& p) { return p.item != 0 && p.what <= PaperWhat::Read; }
+
 // Limbs shot, cut or blown off an actor in one player's game (the head of a raider, the leg
 // of a ghoul, the arm of a robot): every other game takes the same limbs off its own, so
 // nobody looks at a whole body where the others see a headless one. `actor` is the HOST's
@@ -958,7 +1006,8 @@ using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, H
                              StimpakUsed, RespawnRequest, PartyRespawn, PlayerArea, ContainerChange,
                              ContainerContents, Collected, OpenState, TriggerEnter, Destruction, QuestProgress,
                              RadioLine, KillXp, CatchUp, NpcGear, WorkshopChange, Thrown, QuestReward, LockState, Encounter, FactionState,
-                             StoryEvent, WorldSwitch, SettlementFact, PlayerFx, LimbsOff, Mutation, TimeSkip, MapMarkers>;
+                             StoryEvent, WorldSwitch, SettlementFact, PlayerFx, LimbsOff, Mutation, TimeSkip, MapMarkers,
+                             SuitWear, Paper>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

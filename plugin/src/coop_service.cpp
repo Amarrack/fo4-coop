@@ -17,6 +17,8 @@
 #include "switches.h"
 #include "settlements.h"
 #include "fx.h"
+#include "papers.h"
+#include "suit.h"
 #include "gore.h"
 #include "legendary.h"
 #include "map_markers.h"
@@ -157,6 +159,8 @@ void CoopService::configure(const Settings& s) {
     crafting::configure(s);
     switches::configure(s);
     fx::configure(s);
+    suit::configure(s);
+    papers::configure(s);
     gore::configure(s);
     legendary::configure(s);
     map_markers::configure(s);
@@ -204,6 +208,8 @@ void CoopService::start(const Settings& s) {
     crafting::configure(s);
     switches::configure(s);
     fx::configure(s);
+    suit::configure(s);
+    papers::configure(s);
     gore::configure(s);
     legendary::configure(s);
     map_markers::configure(s);
@@ -691,7 +697,10 @@ void CoopService::Impl::run(std::stop_token stop) {
     };
     cb.onPlayerLeft = [this, &areas](PlayerId id) {
         areas.erase(id);
-        main_thread::postKeep([id] { fx::playerLeft(id); });
+        main_thread::postKeep([id] {
+            fx::playerLeft(id);
+            suit::playerLeft(id);
+        });
         LOG_I(Net, "player {} left", static_cast<int>(id));
         owner.addChatLine(std::format("* player {} left", static_cast<int>(id)));
     };
@@ -787,6 +796,20 @@ void CoopService::Impl::run(std::stop_token stop) {
     cb.onWorldSwitch = [](const WorldSwitch& w) { main_thread::postKeep([w] { switches::apply(w); }); };
     // Another player's light, chems and slowed time; limbs off; the host's legendary mutated.
     cb.onPlayerFx = [](const PlayerFx& f) { main_thread::postKeep([f] { fx::apply(f); }); };
+    // Another player's power armor wear; a holotape or note another player found or plays.
+    cb.onSuitWear = [&names](const SuitWear& w) {
+        const auto it = names.find(w.player);
+        std::string who = it != names.end() ? it->second : std::string();
+        main_thread::postKeep([w, who] { suit::apply(w, who); });
+    };
+    cb.onPaper = [&names](const Paper& p) {
+        std::string who;
+        if (p.player != kNoPlayer) {
+            const auto it = names.find(p.player);
+            who = it != names.end() ? it->second : std::format("Player {}", static_cast<int>(p.player));
+        }
+        main_thread::postKeep([p, who] { papers::apply(p, who); });
+    };
     cb.onLimbsOff = [](const LimbsOff& l) { main_thread::postKeep([l] { gore::apply(l); }); };
     cb.onMutation = [](const Mutation& m) { main_thread::postKeep([m] { legendary::apply(m); }); };
     // Places on another player's map: on ours too (see map_markers.h).
@@ -966,6 +989,8 @@ void CoopService::Impl::run(std::stop_token stop) {
     Tick nextWorldRead = 0, nextLifeLook = 0;
     bool worldSessionTold = false;
     bool ownCollectionAsked = false;
+    Tick ownPapersAt = 0;       // when what we carry is told to the party; 0 = not set yet
+    bool ownPapersAsked = false;
     bool npcSending = false, npcViewsPosted = false;
     std::uint64_t npcEventsSent = 0, npcSnapshotsSent = 0, npcPacketsSent = 0;
     while (!stop.stop_requested()) {
@@ -1209,6 +1234,24 @@ void CoopService::Impl::run(std::stop_token stop) {
             if (const auto own = fx::take()) {
                 if (host) host->sendPlayerFx(own->light, own->slow, own->chems);
                 else guest->sendPlayerFx(own->light, own->slow, own->chems);
+            }
+            // Our own power armor: fusion core, pieces on the frame, jetpack (suit.h).
+            if (auto own = suit::take()) {
+                if (host) host->sendSuitWear(std::move(*own));
+                else guest->sendSuitWear(std::move(*own));
+            }
+            // Holotapes and notes belong to the party. What we carry already counts too, told
+            // a few seconds in: by then a guest has heard what the party has.
+            if (!ownPapersAsked) {
+                if (!ownPapersAt) ownPapersAt = tick + static_cast<Tick>(5 * kTickRate);
+                else if (tick >= ownPapersAt) {
+                    ownPapersAsked = true;
+                    main_thread::post([] { papers::reportOwn(); });
+                }
+            }
+            for (const auto& f : papers::take()) {
+                if (host) host->sendPaper(f.item, f.what, f.before, f.ref);
+                else guest->sendPaper(f.item, f.what, f.ref);
             }
             // Limbs our game saw come off (gore.h), and our legendary enemies that mutated.
             gore::setHost(host.has_value());
@@ -1596,6 +1639,8 @@ void CoopService::Impl::run(std::stop_token stop) {
         crafting::clear();
         switches::clear();
         fx::clear();
+        suit::clear();
+        papers::clear();
         gore::clear();
         legendary::clear();
         map_markers::clear();

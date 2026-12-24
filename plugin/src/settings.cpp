@@ -288,6 +288,21 @@ void readInto(Settings& s, const std::string& path) {
         // A second chain: MSVC refuses one else-if chain longer than about 128 links (no key
         // of the chain above starts with "log_", which the last link below catches).
         if (key == "aggro_rules") s.aggroRules = toBool(val);
+        else if (key == "sync_suit_wear") s.syncSuitWear = toBool(val);
+        else if (key == "suit_pieces") s.suitPieces = toBool(val);
+        else if (key == "suit_core_plate") s.suitCorePlate = toBool(val);
+        else if (key == "suit_core_warn") s.suitCoreWarn = toBool(val);
+        else if (key == "sync_jetpack") s.syncJetpack = toBool(val);
+        else if (key == "jetpack_sound") s.jetpackSound = toBool(val);
+        else if (key == "jetpack_sound_form") s.jetpackSoundForm = static_cast<std::uint32_t>(std::stoul(val, nullptr, 16));
+        else if (key == "share_papers") s.sharePapers = toBool(val);
+        else if (key == "paper_news") s.paperNews = toBool(val);
+        else if (key == "holotape_listen_together") s.holotapeListenTogether = toBool(val);
+        else if (key == "paper_skip") {
+            s.paperSkip.clear();
+            for (const auto& id : splitList(val))
+                if (!id.empty()) s.paperSkip.push_back(static_cast<std::uint32_t>(std::stoul(id, nullptr, 16)));
+        }
         else if (key == "force_difficulty") s.forceDifficulty = toBool(val);
         else if (key == "quest_sync") s.questSync = toBool(val);
         else if (key == "quest_objectives") s.questObjectives = toBool(val);

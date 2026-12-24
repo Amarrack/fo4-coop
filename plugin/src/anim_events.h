@@ -14,6 +14,13 @@ void configure(bool enabled, const std::vector<std::string>& skip);
 void ensureHooked(RE::PlayerCharacter* player);
 // Any thread: the events accepted since the last call, oldest first.
 std::vector<std::string> take();
+// Any thread: is our own character's jetpack firing? Set when our animation takes
+// 'jetpackStart' (what the game's jetpack-start animations send, Fallout4.esm idles
+// MTJetpackStart, WeaponJetpackStart, MeleeJetpackStart, PowerArmorJetpackStart) and cleared
+// at 'startUpwardDrift' (the jetpack-stop animations) or by jetpackOver() (suit.h, when the
+// character has landed or left its suit).
+bool jetpackFiring();
+void jetpackOver();
 // Game thread, every sample of our own character. A character that goes down in a
 // crouch gets up with its animation still crouched while the game counts it as standing:
 // the crouch key then asks for "crouch" again, the animation refuses, and the player is

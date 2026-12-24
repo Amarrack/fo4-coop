@@ -209,7 +209,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] 🧪 Simultaneous vendor trading, synced vendor stock and caps: each buy and sale is done to the vendor's chest in every game, and the host's chest is the truth, restocks included (`sync_vendors`). Built, untested. Not yet: vendors whose shop was assigned while playing (settlement stores), a barter screen that is already open does not refresh when someone else buys, legendary effects on sold items
 - [ ] ⬜ Full Survival rules and Survival alerts on party frames
 - [ ] ⬜ Radiation, chems and addictions on party frames
-- [ ] ⬜ Holotape and terminal sharing
+- [ ] 🔨 Holotape and terminal sharing (holotapes and notes: whoever finds one, every player gets a copy, late joiners too; a voice holotape one player plays also plays for the players nearby: built, untested, `papers:` log lines; terminals not yet)
 - [ ] ⬜ Controller support for the co-op window
 
 ---
@@ -225,7 +225,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] 🔨 Settlement attacks and Minutemen radiant quests rolled by the host's game only, an attack started at the same settlement in a guest's game; built, untested
 - [ ] 🔨 Crafting shared (`sync_crafting`, protocol 32): what a player makes or modifies at a station is told to the others; a guest's crafting takes its components out of the host's workbench (`workshop_materials`). Built, untested
 - [ ] ⬜ Party stash: a supply crate in every owned settlement
-- [ ] ⬜ Power armor: damage, fusion cores, paint and mods
+- [ ] 🔨 Power armor: damage, fusion cores, paint and mods (fusion core charge on the nameplate with low-core lines, broken pieces come off the stand-in, jetpack thrust sound at the stand-in: built, untested, `suit:` log lines; the core left in a parked frame, piece damage before it breaks, paint and mods not yet)
 - [ ] ⬜ Shared Vertibird and vehicle rides (one on the minigun)
 - [ ] ⬜ Co-op perk tab
 - [ ] ⬜ Party achievements and session summary

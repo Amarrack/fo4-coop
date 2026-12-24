@@ -14,6 +14,7 @@
 
 #include "diag.h"
 #include "puppets.h"
+#include "suit.h"
 #include "ui_theme.h"
 
 namespace wp::plugin::nameplates {
@@ -34,6 +35,7 @@ struct Plate {
     PlayerId     owner = kNoPlayer;
     RE::NiPoint3 head;    // world position just above the head
     float        meters = 0.f;
+    int          core = -1;  // fusion core charge of its power armor in percent, -1 = none to show
 };
 
 std::atomic<bool> g_enabled = true;
@@ -116,6 +118,7 @@ void onFrame() {
             p.head = headOf(actor);
             const auto d = actor->data.location - me;
             p.meters = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z) / kUnitsPerMeter;
+            p.core = suit::coreOf(owner);
             if (p.meters < g_fadeEnd.load()) plates.push_back(p);
         }
     }
@@ -198,6 +201,25 @@ void draw(const CoopStatus& st, float scale) {
         if (health > 0.f)
             dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + barW * health, y1),
                               withAlpha(low ? red : ui::theme::hud(1.f), alpha));
+
+        // In power armor: the fusion core's charge as a thinner bar under the health bar
+        // (amber, red from 10% down), with "CORE" and the percent beside it up close.
+        if (p.core >= 0) {
+            const float coreH = std::max(2.f, 3.f * scale * size);
+            const float cy0 = y1 + pad + std::max(1.f, std::round(scale)), cy1 = cy0 + coreH;
+            const float charge = std::clamp(static_cast<float>(p.core) / 100.f, 0.f, 1.f);
+            const ImU32 amber = IM_COL32(240, 190, 60, 255);
+            dl->AddRectFilled(ImVec2(x0 - pad, cy0 - pad), ImVec2(x1 + pad, cy1 + pad), IM_COL32(0, 0, 0, static_cast<int>(150 * alpha)));
+            if (charge > 0.f)
+                dl->AddRectFilled(ImVec2(x0, cy0), ImVec2(x0 + barW * charge, cy1), withAlpha(p.core <= 10 ? red : amber, alpha));
+            if (p.meters < 12.f) {
+                const std::string coreText = std::format("CORE {}%", p.core);
+                const float small = textSize * 0.75f;
+                const ImVec2 cs = font->CalcTextSizeA(small, FLT_MAX, 0.f, coreText.c_str());
+                textShadowed(dl, font, small, ImVec2(std::round(sx - cs.x * 0.5f), std::round(cy1 + gap)),
+                             withAlpha(p.core <= 10 ? red : amber, alpha), alpha, coreText.c_str());
+            }
+        }
 
         if (g_logged < 3) {
             ++g_logged;

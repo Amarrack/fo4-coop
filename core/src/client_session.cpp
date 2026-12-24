@@ -194,6 +194,13 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
             fx->slow = std::isfinite(fx->slow) ? std::clamp(fx->slow, kMinSlow, 1.0f) : 1.0f;
             cb_.onPlayerFx(*fx);
         }
+    } else if (auto* wear = std::get_if<SuitWear>(&*msg)) {
+        if (wear->player != id_ && wear->player != kNoPlayer && cb_.onSuitWear) {
+            if (wear->core > 100) wear->core = kNoCore;
+            cb_.onSuitWear(*wear);
+        }
+    } else if (auto* paper = std::get_if<Paper>(&*msg)) {
+        if (paper->player != id_ && validPaper(*paper) && cb_.onPaper) cb_.onPaper(*paper);
     } else if (auto* limbs = std::get_if<LimbsOff>(&*msg)) {
         limbs->limbs &= kLimbBits;
         if (limbs->player != id_ && limbs->actor && limbs->limbs && cb_.onLimbsOff) cb_.onLimbsOff(*limbs);
@@ -420,6 +427,19 @@ void ClientSession::sendStory(StoryKind kind, std::uint32_t a, std::uint32_t b, 
     // Which scenes play is the host's word alone.
     if (state_ == State::InSession && kind != StoryKind::Scene && validStoryEvent(e)) send(e);
 }
+void ClientSession::sendSuitWear(SuitWear wear) {
+    if (state_ != State::InSession) return;
+    wear.player = id_;
+    if (wear.pieces.size() > kMaxSuitPieces) wear.pieces.resize(kMaxSuitPieces);
+    if (wear.core > 100) wear.core = kNoCore;
+    send(wear);
+}
+
+void ClientSession::sendPaper(std::uint32_t item, PaperWhat what, std::uint32_t ref) {
+    const Paper p{id_, item, ref, what};
+    if (state_ == State::InSession && validPaper(p)) send(p);
+}
+
 void ClientSession::sendPlayerFx(bool light, float slow, std::vector<std::uint32_t> chems) {
     if (state_ != State::InSession) return;
     if (chems.size() > kMaxFxChems) chems.resize(kMaxFxChems);
