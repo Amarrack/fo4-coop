@@ -12,6 +12,7 @@ add_library(wp_core STATIC
   src/diagnostics.cpp
   src/zip_writer.cpp
   src/threat.cpp
+  src/stewards.cpp
   src/anim_filter.cpp)
 
 target_include_directories(wp_core PUBLIC include)

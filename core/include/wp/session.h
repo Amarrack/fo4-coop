@@ -18,6 +18,7 @@
 #include "wp/entity_registry.h"
 #include "wp/interpolation.h"
 #include "wp/messages.h"
+#include "wp/stewards.h"
 #include "wp/transport.h"
 
 namespace wp {
@@ -112,6 +113,17 @@ struct SessionCallbacks {
     std::function<void(const LimbsOff&)>                 onLimbsOff;
     // Guest: the host's legendary enemy mutated (see Mutation).
     std::function<void(const Mutation&)>                 onMutation;
+    // Guest: how the host's game holds its encounter zones (see ZoneStates), and which
+    // places count as cleared there (PlaceStates).
+    std::function<void(const ZoneStates&)>               onZones;
+    std::function<void(const PlaceStates&)>              onPlaces;
+    // What a living actor carries in the game that runs it (see NpcLoot).
+    std::function<void(const NpcLoot&)>                  onNpcLoot;
+    // An actor died (or lives again) where another game was looking (see ActorFate); on
+    // joining and after a loading screen, every death the host has on its list.
+    std::function<void(const ActorFate&)>                onFate;
+    // Whose game runs the NPCs around each player changed (see Stewards).
+    std::function<void(const Stewards&)>                 onStewards;
     // A quest moved on in another player's game (or, on joining, earlier this session:
     // `late`): our game does the same to its own copy (see QuestProgress).
     std::function<void(const QuestProgress&)>            onQuest;
@@ -295,6 +307,23 @@ public:
     void sendLimbsOff(std::uint32_t actor, std::uint32_t limbs);
     // One of our legendary enemies mutated: see Mutation.
     void sendMutation(std::uint32_t actor, std::uint32_t spell);
+    // How our game holds its encounter zones, and our character's level: guests are told
+    // the zones that are news (all of them when the level changed), and whoever joins
+    // later gets them all (see ZoneStates). Returns how many zones went out.
+    std::size_t sendZones(std::uint16_t hostLevel, std::uint32_t hours, const std::vector<ZoneInfo>& zones);
+    // Which places count as cleared in our game: only what is news goes out. Returns how many.
+    std::size_t sendPlaces(const std::vector<PlaceState>& places);
+    // What one of our living actors carries (see NpcLoot).
+    void sendNpcLoot(const NpcLoot& loot);
+    // An actor died in our game where no guest was looking, or (`dead` false) lives again.
+    // False when it is no news.
+    bool sendFate(std::uint32_t actor, bool dead, bool party);
+    const std::unordered_map<std::uint32_t, ActorFate>& fates() const { return fates_; }
+    // Whose game runs the NPCs around each player (see wp/stewards.h). `on` false: the
+    // host's everywhere (nobody is told anything).
+    void setStewardRules(bool on, stewards::Rules rules = {});
+    const std::vector<Steward>& stewards() const { return stewards_; }
+    PlayerId stewardOf(PlayerId player) const { return stewards::stewardOf(stewards_, player); }
     // Shots our own actors fired and where they landed. Each shot gets its number written
     // into `shots` (an impact names its shot by it). Returns how many were sent; what
     // names a shooter we don't simulate is left out.
@@ -398,6 +427,27 @@ private:
     Tick              lastHeartbeat_ = 0;
     std::unordered_map<ConnId, Peer> peers_;
     void setAreaOf(PlayerId id, std::uint32_t area);
+    // Encounter zones and cleared places as our game last told them: for whoever joins later.
+    std::map<std::uint32_t, ZoneInfo> zones_;
+    std::uint16_t zoneHostLevel_ = 0;
+    std::uint32_t zoneHours_ = 0;
+    std::unordered_map<std::uint32_t, bool> places_;
+    void sendZonesTo(Peer& peer);
+    // Deaths where not every game was looking (ActorFate), by actor: told to whoever joins
+    // later and to a guest past a loading screen.
+    std::unordered_map<std::uint32_t, ActorFate> fates_;
+    bool noteFate(const ActorFate& f);
+    // Who runs the NPCs around whom; worked out once a second.
+    bool                 stewardsOn_ = true;
+    stewards::Rules      stewardRules_;
+    std::vector<Steward> stewards_;
+    Tick                 stewardsAt_ = 0;
+    Vec3                 ownPos_;
+    bool                 haveOwnPos_ = false;
+    void electStewards();
+    // Every actor a guest runs as a steward is given up (NpcGone to everyone).
+    void dropNpcsOf(PlayerId owner);
+    std::unordered_set<NetId> claimed_;   // the actors guests announced as stewards (NpcClaim)
     std::unordered_map<PlayerId, std::uint32_t> area_;   // where each player's character is
     // What went into and out of the world's containers this session, summed per container
     // and item: told to whoever joins later.
@@ -576,6 +626,18 @@ public:
     void giveUp();
     // The area of the world our own character is in (see PlayerArea).
     void setArea(std::uint32_t area);
+    // An actor died in our game where the host's game was not looking, or lives again.
+    void sendFate(std::uint32_t actor, bool dead, bool party);
+    // As a steward (see wp/stewards.h): our game runs this actor; ask the host for a net id.
+    void claimNpc(std::uint32_t refForm, std::uint32_t baseForm);
+    // We no longer run an actor we claimed.
+    void releaseNpc(NetId id);
+    // What an actor we run wears and holds, and everything it carries.
+    void sendNpcGear(const NpcGear& gear);
+    void sendNpcLoot(const NpcLoot& loot);
+    // Whose game runs the NPCs around each player, as the host last said.
+    const std::vector<Steward>& stewards() const { return stewards_; }
+    PlayerId stewardOf(PlayerId player) const { return stewards::stewardOf(stewards_, player); }
     // Our own loading screen ended: the host tells us again how the world stands (CatchUp).
     // False before the session starts.
     bool catchUp();
@@ -648,6 +710,7 @@ private:
     std::unordered_map<NetId, Appearance> appearance_;
     std::unordered_map<NetId, Equipment> equipment_;
     std::uint32_t lookRevision_ = 0;
+    std::vector<Steward> stewards_;
 };
 
 const char* toString(RejectReason r);

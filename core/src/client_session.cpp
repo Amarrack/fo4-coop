@@ -197,6 +197,17 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
     } else if (auto* limbs = std::get_if<LimbsOff>(&*msg)) {
         limbs->limbs &= kLimbBits;
         if (limbs->player != id_ && limbs->actor && limbs->limbs && cb_.onLimbsOff) cb_.onLimbsOff(*limbs);
+    } else if (auto* zones = std::get_if<ZoneStates>(&*msg)) {
+        if (cb_.onZones) cb_.onZones(*zones);
+    } else if (auto* cleared = std::get_if<PlaceStates>(&*msg)) {
+        if (!cleared->places.empty() && cb_.onPlaces) cb_.onPlaces(*cleared);
+    } else if (auto* loot = std::get_if<NpcLoot>(&*msg)) {
+        if (loot->actor && cb_.onNpcLoot) cb_.onNpcLoot(*loot);
+    } else if (auto* fate = std::get_if<ActorFate>(&*msg)) {
+        if (fate->actor && fate->player != id_ && cb_.onFate) cb_.onFate(*fate);
+    } else if (auto* st = std::get_if<Stewards>(&*msg)) {
+        stewards_ = st->who;
+        if (cb_.onStewards) cb_.onStewards(*st);
     } else if (auto* mut = std::get_if<Mutation>(&*msg)) {
         if (mut->actor && cb_.onMutation) cb_.onMutation(*mut);
     } else if (auto* skip = std::get_if<TimeSkip>(&*msg)) {
@@ -300,6 +311,31 @@ void ClientSession::setLife(bool down) {
 void ClientSession::useStimpak(PlayerId target) {
     if (state_ == State::InSession) send(StimpakRequest{target});
 }
+void ClientSession::sendFate(std::uint32_t actor, bool dead, bool party) {
+    if (state_ == State::InSession && actor) send(ActorFate{id_, actor, dead, party});
+}
+
+void ClientSession::claimNpc(std::uint32_t refForm, std::uint32_t baseForm) {
+    if (state_ == State::InSession && refForm) send(NpcClaim{refForm, baseForm});
+}
+
+void ClientSession::releaseNpc(NetId id) {
+    if (state_ != State::InSession || !registry_.isOwner(id, id_)) return;
+    const auto* e = registry_.find(id);
+    if (!e || e->kind != EntityKind::Npc) return;
+    registry_.remove(id);
+    sentPast_.erase(id);
+    send(NpcGone{id});
+}
+
+void ClientSession::sendNpcGear(const NpcGear& gear) {
+    if (state_ == State::InSession && registry_.isOwner(gear.npc, id_)) send(gear);
+}
+
+void ClientSession::sendNpcLoot(const NpcLoot& loot) {
+    if (state_ == State::InSession && loot.actor) send(loot);
+}
+
 void ClientSession::setArea(std::uint32_t area) {
     if (state_ == State::InSession) send(PlayerArea{id_, area});
 }
