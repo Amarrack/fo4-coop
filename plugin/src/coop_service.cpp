@@ -22,6 +22,8 @@
 #include "fx.h"
 #include "papers.h"
 #include "suit.h"
+#include "status.h"
+#include "combat_fx.h"
 #include "gore.h"
 #include "legendary.h"
 #include "allies.h"
@@ -220,6 +222,8 @@ void CoopService::configure(const Settings& s) {
     fx::configure(s);
     suit::configure(s);
     papers::configure(s);
+    status::configure(s);
+    combat_fx::configure(s);
     gore::configure(s);
     legendary::configure(s);
     allies::configure(s);
@@ -279,6 +283,8 @@ void CoopService::start(const Settings& s) {
     fx::configure(s);
     suit::configure(s);
     papers::configure(s);
+    status::configure(s);
+    combat_fx::configure(s);
     gore::configure(s);
     legendary::configure(s);
     allies::configure(s);
@@ -803,6 +809,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         main_thread::postKeep([id] {
             fx::playerLeft(id);
             suit::playerLeft(id);
+            status::playerLeft(id);
         });
         LOG_I(Net, "player {} left", static_cast<int>(id));
         const auto it = names.find(id);
@@ -939,6 +946,14 @@ void CoopService::Impl::run(std::stop_token stop) {
         main_thread::postKeep([p, who] { papers::apply(p, who); });
     };
     cb.onLimbsOff = [](const LimbsOff& l) { main_thread::postKeep([l] { gore::apply(l); }); };
+    // Another player's crippled limbs, radiation, addictions, illnesses and perks (status.h);
+    // its stagger or knockdown, a perk of its that went off, what its hit set off (combat_fx.h).
+    cb.onPlayerStatus = [](const PlayerStatus& st) { main_thread::postKeep([st] { status::apply(st); }); };
+    cb.onCombatFx = [&names](const CombatFx& f) {
+        const auto it = names.find(f.player);
+        std::string who = it != names.end() ? it->second : std::format("Player {}", static_cast<int>(f.player));
+        main_thread::postKeep([f, who = std::move(who)] { combat_fx::apply(f, who); });
+    };
     cb.onMutation = [](const Mutation& m) { main_thread::postKeep([m] { legendary::apply(m); }); };
     cb.onAllyEvent = [](const AllyEvent& e) { main_thread::postKeep([e] { allies::apply(e); }); };
     // The host's enemy levels, area clocks and cleared places; what its living actors carry;
@@ -1512,6 +1527,18 @@ void CoopService::Impl::run(std::stop_token stop) {
             for (const auto& f : papers::take()) {
                 if (host) host->sendPaper(f.item, f.what, f.before, f.ref);
                 else guest->sendPaper(f.item, f.what, f.ref);
+            }
+            // How our own character is, when that changed (status.h), and what happened to it
+            // or what it set off since the last tick (combat_fx.h).
+            status::setHost(host.has_value());
+            combat_fx::setHost(host.has_value());
+            if (auto own = status::take()) {
+                if (host) host->sendPlayerStatus(std::move(*own));
+                else guest->sendPlayerStatus(std::move(*own));
+            }
+            for (auto& f : combat_fx::take()) {
+                if (host) host->sendCombatFx(std::move(f));
+                else guest->sendCombatFx(std::move(f));
             }
             // Limbs our game saw come off (gore.h), and our legendary enemies that mutated.
             gore::setHost(host.has_value());
@@ -2108,6 +2135,8 @@ void CoopService::Impl::run(std::stop_token stop) {
         fx::clear();
         suit::clear();
         papers::clear();
+        status::clear();
+        combat_fx::clear();
         gore::clear();
         legendary::clear();
         allies::clear();

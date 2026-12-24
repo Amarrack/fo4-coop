@@ -306,6 +306,13 @@ struct Mapper {
     }
     void operator()(SuitWear& m) const { ids(m.pieces); }
     void operator()(Paper& m) const { id(m.item); soft(m.ref); }
+    void operator()(PlayerStatus& m) const { ids(m.addictions); ids(m.illnesses); ids(m.perks); }
+    void operator()(CombatFx& m) const {
+        // What the receiver's game lacks becomes "not known": a stagger is still a stagger.
+        soft(m.form);
+        soft(m.target);
+        ids(m.extra);
+    }
     void operator()(PartyPing& m) const {
         soft(m.ref);   // the marked enemy: without it the ping is a spot
         const int before = lost;

@@ -20,6 +20,8 @@
 #include "fx.h"
 #include "papers.h"
 #include "suit.h"
+#include "status.h"
+#include "combat_fx.h"
 #include "gore.h"
 #include "legendary.h"
 #include "allies.h"
@@ -225,6 +227,12 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::papers::configure(settings);
             wp::plugin::papers::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::papers::onFrame(); });
+            wp::plugin::status::configure(settings);
+            wp::plugin::status::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::status::onFrame(); });
+            wp::plugin::combat_fx::configure(settings);
+            wp::plugin::combat_fx::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::combat_fx::onFrame(); });
             wp::plugin::gore::configure(settings);
             wp::plugin::gore::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::gore::onFrame(); });

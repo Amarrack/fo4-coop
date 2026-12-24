@@ -496,6 +496,11 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         }
     } else if (auto* paper = std::get_if<Paper>(&*msg)) {
         if (paper->player != id_ && validPaper(*paper) && cb_.onPaper) cb_.onPaper(*paper);
+    } else if (auto* status = std::get_if<PlayerStatus>(&*msg)) {
+        const PlayerId whose = status->player;
+        if (whose != id_ && whose != kNoPlayer && cb_.onPlayerStatus) cb_.onPlayerStatus(tidyStatus(std::move(*status), whose));
+    } else if (auto* combat = std::get_if<CombatFx>(&*msg)) {
+        if (combat->player != id_ && combat->player != kNoPlayer && validCombatFx(*combat) && cb_.onCombatFx) cb_.onCombatFx(*combat);
     } else if (auto* limbs = std::get_if<LimbsOff>(&*msg)) {
         limbs->limbs &= kLimbBits;
         if (limbs->player != id_ && limbs->actor && limbs->limbs && cb_.onLimbsOff) cb_.onLimbsOff(*limbs);
@@ -839,6 +844,16 @@ void ClientSession::sendPlayerFx(bool light, float slow, std::vector<std::uint32
     if (chems.size() > kMaxFxChems) chems.resize(kMaxFxChems);
     ownFx_ = PlayerFx{id_, light, std::isfinite(slow) ? std::clamp(slow, kMinSlow, 1.0f) : 1.0f, std::move(chems)};
     send(*ownFx_);
+}
+
+void ClientSession::sendPlayerStatus(PlayerStatus status) {
+    if (state_ != State::InSession) return;
+    send(tidyStatus(std::move(status), id_));
+}
+
+void ClientSession::sendCombatFx(CombatFx fx) {
+    fx.player = id_;
+    if (state_ == State::InSession && validCombatFx(fx)) send(fx);
 }
 
 void ClientSession::sendLimbsOff(std::uint32_t actor, std::uint32_t limbs) {

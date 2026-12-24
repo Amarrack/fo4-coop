@@ -86,6 +86,10 @@ public:
     std::vector<StandIn> standIns();
     // Game thread: every stand-in whose body is in the world, with its player (nameplates).
     std::vector<std::pair<PlayerId, RE::Actor*>> bodies();
+    // Game thread: this player's stand-in is left to the game's physics for so many seconds
+    // (it was knocked off its feet: combat_fx.h); it is not placed or animated meanwhile.
+    // 0 ends it at once.
+    void letFall(PlayerId owner, float seconds);
     std::vector<PlayerHit> takeHits();                      // any thread
     // One line per stand-in for the F6 Debug tab; refreshed twice a second, safe from any thread.
     std::vector<std::string> debugLines() const;
@@ -221,6 +225,7 @@ private:
         int   airSince = 0;               // ticks since that event
         int   airOff = 0;                 // ticks its own animation has disagreed
         int   airFixes = 0;               // corrections sent for this jump
+        std::chrono::steady_clock::time_point fallUntil{};  // knocked off its feet: left to the game's physics until then
     };
 
     void spawn(NetId id, const RemoteView& view);
@@ -412,6 +417,12 @@ bool scriptDamageObject(RE::TESObjectREFR* ref, float damage);
 // game's own dismemberment, whatever the odds of the body part say.
 bool scriptIsDismembered(RE::Actor* actor, const char* part, std::function<void(bool answered, bool off)> done);
 bool scriptDismember(RE::Actor* actor, const char* part, bool explode);
+// The same with abForceBloodyMess: the body part bursts the way the Bloody Mess perk does it
+// (combat_fx.h).
+bool scriptBloodyMess(RE::Actor* actor, const char* part);
+// ObjectReference.PushActorAway(actor, force) on `from`: `actor` is knocked off its feet,
+// away from where `from` is (combat_fx.h).
+bool scriptPushAway(RE::TESObjectREFR* from, RE::Actor* actor, float force);
 // Chems (fx.h). Actor.EquipItem(item, abPreventRemoval = false, abSilent = true) with a
 // chem, a drink or food (ALCH): the actor is given one and takes it.
 bool scriptUseItem(RE::Actor* actor, std::uint32_t alchForm);

@@ -289,6 +289,17 @@ struct Settings {
     std::vector<std::uint32_t> callGuns = {0x001025AC};                              // flare gun: the host's game sets it off
     std::vector<std::uint32_t> callThrowsHost = {0x0012E2CA, 0x000589F2, 0x00174F8F};  // artillery smoke, synth relay grenade, Institute beacon
     std::vector<std::uint32_t> callThrowsOwn = {0x00056917};                         // vertibird signal grenade: the caller's own game
+    bool                     syncStatus = true;      // a player's crippled limbs, radiation, addictions and illnesses are told to the others
+    bool                     statusPlate = true;     // ... and shown on the nameplate over its stand-in
+    bool                     statusLimbs = true;     // ... its stand-in gets the same limbs crippled (it limps)
+    bool                     statusPerks = true;     // ... the host's stand-in of a player holds its damage, Ricochet and sneak perks
+    bool                     syncStagger = true;     // a player that is staggered staggers on every PC
+    bool                     syncKnockdown = true;   // a player knocked off its feet falls on every PC
+    float                    knockdownSeconds = 8.f; // ... the longest its stand-in is left lying before it is stood up anyway
+    bool                     syncPerkFx = true;      // Bloody Mess, Idiot Savant and the Mysterious Stranger of one player show for all
+    bool                     syncWeaponFx = true;    // what a player's hit sets off (explosive bullets, burning, freezing ...) shows for all
+    bool                     weaponFxHost = true;    // ... the host's game also gives its enemy the effects that do no damage (frozen, slowed)
+    bool                     standinBlastDefuse = true; // the missile or explosive bullet our game fires for a stand-in loses its explosion
     bool                     syncLegendary = true;   // the host's legendary enemies and their mutations are everyone's
     bool                     legendarySwap = true;   // ... a guest shows the host's kind where its own copy is legendary/plain the other way
     bool                     legendaryHold = true;   // ... a guest's copy never mutates on its own, only when the host's does

@@ -1,4 +1,6 @@
 #include "party_hits.h"
+
+#include <algorithm>
 #include "diag.h"
 
 #include <array>
@@ -30,6 +32,7 @@ struct Blast {
     float        x = 0, y = 0, z = 0;
     std::int64_t untilMs = 0;
     bool         counts = false;  // we host: what it takes off anyone outside the party stays off
+    float        range = 1750.f;  // units around it (25 m unless said otherwise)
 };
 std::atomic<bool>          g_weHost{false};
 std::atomic<std::uint64_t> g_blastKept{0}, g_blastKills{0};
@@ -66,7 +69,7 @@ int inBlast(RE::Actor* a, bool dyingToo = false) {
     for (const auto& b : g_blastList) {
         if (now >= b.untilMs) continue;
         const float dx = p.x - b.x, dy = p.y - b.y, dz = p.z - b.z;
-        if (dx * dx + dy * dy + dz * dz < kBlastRange * kBlastRange) return b.counts ? 2 : 1;
+        if (dx * dx + dy * dy + dz * dz < b.range * b.range) return b.counts ? 2 : 1;
     }
     return 0;
 }
@@ -312,8 +315,19 @@ void noteBlast(float x, float y, float z) {
     auto* slot = &g_blastList[0];
     for (auto& b : g_blastList)
         if (b.untilMs < slot->untilMs) slot = &b;  // the one that ended longest ago
-    *slot = {x, y, z, now + kBlastMs, g_weHost.load(std::memory_order_relaxed)};
-    g_blastUntilMs.store(now + kBlastMs, std::memory_order_relaxed);
+    *slot = {x, y, z, now + kBlastMs, g_weHost.load(std::memory_order_relaxed), kBlastRange};
+    g_blastUntilMs.store(std::max(g_blastUntilMs.load(std::memory_order_relaxed), now + kBlastMs), std::memory_order_relaxed);
+}
+
+void noteShowBlast(float x, float y, float z, float meters) {
+    const auto now = nowMs();
+    constexpr std::int64_t kShowMs = 800;
+    std::scoped_lock lock(g_blastMtx);
+    auto* slot = &g_blastList[0];
+    for (auto& b : g_blastList)
+        if (b.untilMs < slot->untilMs) slot = &b;
+    *slot = {x, y, z, now + kShowMs, false, std::clamp(meters, 1.f, 25.f) * 70.f};
+    g_blastUntilMs.store(std::max(g_blastUntilMs.load(std::memory_order_relaxed), now + kShowMs), std::memory_order_relaxed);
 }
 
 void noteDying(std::uint32_t formId) {

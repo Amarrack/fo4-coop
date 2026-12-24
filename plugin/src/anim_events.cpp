@@ -8,6 +8,7 @@
 #include <unordered_set>
 
 #include "diag.h"
+#include "combat_fx.h"
 #include "rtti_peek.h"
 
 #include <windows.h>
@@ -65,7 +66,10 @@ bool thunk(Holder* self, const RE::BSFixedString& event) {
         // kept its trigger pulled and the single shot sounded like automatic fire).
         const bool ending = key == "attackrelease" || key == "blockstop" || key == "sprintstop" || key == "sneakstop" ||
                             key.ends_with("sightedend");
-        if ((taken || ending) && !g_skip.contains(key)) {
+        // A stagger travels with its direction and strength (combat_fx.h), not as a bare event.
+        const bool stagger = taken && key == "staggerstart" && combat_fx::takesStagger();
+        if (stagger) combat_fx::ownStaggerEvent();
+        if ((taken || ending) && !stagger && !g_skip.contains(key)) {
             const auto now = std::chrono::steady_clock::now();
             if (now - g_windowStart > std::chrono::seconds(1)) {
                 g_windowStart = now;

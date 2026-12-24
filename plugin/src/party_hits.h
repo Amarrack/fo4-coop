@@ -51,6 +51,11 @@ bool isPartyId(std::uint32_t formId);
 // anyone else counts, because the host's game decides every enemy's health and works the
 // blast out itself. A kill by it is the party's kill (xp.h).
 void noteBlast(float x, float y, float z);
+// Game thread. The same for what another player's hit set off (an explosive bullet, a
+// missile: combat_fx.h), but for show on the host too and only `meters` around it, for a
+// little under a second: that player's own game says what its shot took off whom, blast
+// included, and the host takes its word as for any other hit of a guest's.
+void noteShowBlast(float x, float y, float z, float meters);
 // Whether we host the session. Any thread.
 void setHost(bool weHost);
 // Does another player's grenade going off in our game hurt enemies for real (we host)?

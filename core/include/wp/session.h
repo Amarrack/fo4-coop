@@ -183,6 +183,12 @@ struct SessionCallbacks {
     // Another player found a holotape or a note, or played or read one (or, on joining, what
     // the party has already). See Paper.
     std::function<void(const Paper&)>                    onPaper;
+    // Another player's crippled limbs, radiation, addictions, illnesses or perks changed (or,
+    // on joining, how they stand): see PlayerStatus.
+    std::function<void(const PlayerStatus&)>             onPlayerStatus;
+    // Another player was staggered or knocked down, a perk of its went off, or its hit set
+    // something off (see CombatFx).
+    std::function<void(const CombatFx&)>                 onCombatFx;
     // Limbs came off an actor in another player's game (or had, before we joined): only the
     // limbs that are news to us are named.
     std::function<void(const LimbsOff&)>                 onLimbsOff;
@@ -445,6 +451,11 @@ public:
     // session), or played or read one: see Paper. False when it is no news for the party.
     bool sendPaper(std::uint32_t item, PaperWhat what, bool before = false, std::uint32_t ref = 0);
     std::size_t papersKept() const { return papers_.size(); }
+    // How our own character is, whenever that changes (`player` is filled in): see PlayerStatus.
+    void sendPlayerStatus(PlayerStatus status);
+    // Something that happened to our own character or that it did (`player` is filled in):
+    // see CombatFx. Not sent when it says nothing (validCombatFx).
+    void sendCombatFx(CombatFx fx);
     // Limbs our own game saw come off an actor (the host's id of it): see LimbsOff.
     void sendLimbsOff(std::uint32_t actor, std::uint32_t limbs);
     // One of our legendary enemies mutated: see Mutation.
@@ -704,6 +715,8 @@ private:
     std::unordered_set<std::uint32_t> paperIds_, paperRefs_, papersRead_;
     // Is this news for the party? Keeps it.
     bool notePaper(const Paper& p);
+    // Each player's status as last told: for whoever joins later.
+    std::map<PlayerId, PlayerStatus> status_;
     // The limbs each actor has lost (the sum of what every game reported), and the legendary
     // enemies that mutated: for whoever joins later or comes out of a loading screen.
     std::unordered_map<std::uint32_t, std::uint32_t> limbsOff_;
@@ -838,6 +851,11 @@ public:
     void sendSuitWear(SuitWear wear);
     // Our own character found a holotape or note, or played or read one: see Paper.
     void sendPaper(std::uint32_t item, PaperWhat what, std::uint32_t ref = 0);
+    // How our own character is, whenever that changes (`player` is filled in): see PlayerStatus.
+    void sendPlayerStatus(PlayerStatus status);
+    // Something that happened to our own character or that it did (`player` is filled in):
+    // see CombatFx. Not sent when it says nothing (validCombatFx).
+    void sendCombatFx(CombatFx fx);
     // Limbs our own game saw come off an actor (the host's id of it): see LimbsOff.
     void sendLimbsOff(std::uint32_t actor, std::uint32_t limbs);
     // Our own character slept or waited `hours`: asks the host (see TimeSkip).

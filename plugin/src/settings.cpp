@@ -376,6 +376,18 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "furniture_lock") s.furnitureLock = toBool(val);
         else if (key == "sync_power_armor") s.syncPowerArmor = toBool(val);
         else if (key == "power_armor_animated") s.powerArmorAnimated = toBool(val);
+        // A chain of its own (see below why): player status and combat effects.
+        if (key == "sync_status") s.syncStatus = toBool(val);
+        else if (key == "status_plate") s.statusPlate = toBool(val);
+        else if (key == "status_limbs") s.statusLimbs = toBool(val);
+        else if (key == "status_perks") s.statusPerks = toBool(val);
+        else if (key == "sync_stagger") s.syncStagger = toBool(val);
+        else if (key == "sync_knockdown") s.syncKnockdown = toBool(val);
+        else if (key == "knockdown_seconds") s.knockdownSeconds = std::stof(val);
+        else if (key == "sync_perk_fx") s.syncPerkFx = toBool(val);
+        else if (key == "sync_weapon_fx") s.syncWeaponFx = toBool(val);
+        else if (key == "weapon_fx_host") s.weaponFxHost = toBool(val);
+        else if (key == "standin_blast_defuse") s.standinBlastDefuse = toBool(val);
         // A second chain: MSVC refuses one else-if chain longer than about 128 links (no key
         // of the chain above starts with "log_", which the last link below catches).
         if (key == "aggro_rules") s.aggroRules = toBool(val);
