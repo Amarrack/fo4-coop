@@ -240,6 +240,11 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         noteOpenState(*door);
         if (cb_.onOpenState) cb_.onOpenState(*door);
         broadcast(*door, peer.id);
+    } else if (auto* check = std::get_if<StateCheck>(&*msg)) {
+        std::erase_if(check->entries, [](const StateEntry& e) { return !e.ref || e.ref >= 0xFF000000u; });
+        if (check->entries.empty()) return;
+        if (cb_.onStateCheck) cb_.onStateCheck(peer.id, *check);
+        else answerStateCheck(peer.id, *check, {});
     } else if (auto* lock = std::get_if<LockState>(&*msg)) {
         if (!lock->ref) return;
         lock->player = peer.id;           // a player speaks for itself only
@@ -727,6 +732,7 @@ void HostSession::onLeave(ConnId conn) {
     fx_.erase(id);
     // The one who left may have been the last one standing.
     down_.erase(id);
+    referees_.erase(id);
     checkWipe();
 }
 
@@ -1065,6 +1071,7 @@ bool HostSession::noteQuest(const QuestProgress& q) {
     auto it = questHeard_.find(key);
     if (it != questHeard_.end() && now_ - it->second < kQuestRepeatTicks) return false;
     questHeard_[key] = now_;
+    questsMoved_.insert(q.quest);
     if (quests_.size() < kMaxQuestRecord) quests_.push_back(q);
     return true;
 }
@@ -1101,6 +1108,100 @@ void HostSession::noteContainer(const ContainerChange& c) {
 
 void HostSession::noteOpenState(const OpenState& o) {
     if (openStates_.size() < 20000 || openStates_.count(o.ref)) openStates_[o.ref] = o.open;
+}
+
+std::optional<std::uint16_t> HostSession::rememberedState(StateKind kind, std::uint32_t ref) const {
+    switch (kind) {
+        case StateKind::Door:
+            if (const auto it = openStates_.find(ref); it != openStates_.end()) return it->second ? 1 : 0;
+            break;
+        case StateKind::Lock:
+            if (const auto it = lockStates_.find(ref); it != lockStates_.end()) return it->second ? 1 : 0;
+            break;
+        case StateKind::Destruction:
+            if (const auto it = destruction_.find(ref); it != destruction_.end()) return it->second;
+            break;
+        case StateKind::Item:
+            if (worldGone_.count(ref)) return 0;
+            break;
+        default: break;
+    }
+    return std::nullopt;
+}
+
+std::size_t HostSession::answerStateCheck(PlayerId guest, const StateCheck& guestSaid, const std::vector<StateEntry>& ours) {
+    Peer* peer = peerByPlayer(guest);
+    if (!peer) return 0;  // it left while our game was looking
+    std::unordered_map<std::uint64_t, std::uint16_t> game;
+    const auto key = [](StateKind k, std::uint32_t ref) { return (static_cast<std::uint64_t>(k) << 32) | ref; };
+    for (const auto& e : ours) game[key(e.kind, e.ref)] = e.value;
+    auto& referee = referees_[guest];
+    StateFix fix;
+    const auto flush = [&] {
+        if (fix.entries.empty()) return;
+        sendTo(*peer, fix);
+        fix.entries.clear();
+    };
+    std::size_t told = 0;
+    for (const auto& said : guestSaid.entries) {
+        if (!said.ref || !validStateKind(said.kind)) continue;
+        // Our own game's word; where it has none (not loaded here), what the session remembers.
+        std::optional<std::uint16_t> host;
+        if (const auto it = game.find(key(said.kind, said.ref)); it != game.end()) host = it->second;
+        const auto kept = rememberedState(said.kind, said.ref);
+        if (kept) {
+            // An item a player took is gone whatever our game shows of it; a thing is as
+            // broken as the furthest any game saw it.
+            if (!host || said.kind == StateKind::Item) host = kept;
+            else if (said.kind == StateKind::Destruction) host = std::max(*host, *kept);
+        }
+        // A quest nobody touched this session stands as each player's save has it.
+        if ((said.kind == StateKind::QuestStage || said.kind == StateKind::QuestDone) && !questsMoved_.count(said.ref))
+            host.reset();
+        ++driftStats_.checked;
+        const auto verdict = referee.judge(said, host, now_);
+        const auto text = [&](std::uint16_t v) {
+            const char* name = drift::valueName(said.kind, v);
+            return name ? std::string(name) : std::format("at stage {}", v);
+        };
+        switch (verdict) {
+            case drift::Verdict::Unknown: ++driftStats_.unknown; break;
+            case drift::Verdict::Settled:
+                ++driftStats_.settled;
+                log(LogLevel::Info, std::format("host: drift: player {}'s {} {:08X} is {} there now, as here: put right",
+                                                static_cast<int>(guest), drift::nameOf(said.kind), said.ref, text(said.value)));
+                break;
+            case drift::Verdict::Watching: break;
+            case drift::Verdict::Fix:
+                if (referee.fixesOf(said.kind, said.ref) == 1) ++driftStats_.differed;
+                ++driftStats_.fixes;
+                ++told;
+                log(LogLevel::Info, std::format("host: drift: {} {:08X} is {} in player {}'s game and {} in ours; told to put it "
+                                                "right (time {})",
+                                                drift::nameOf(said.kind), said.ref, text(said.value), static_cast<int>(guest),
+                                                text(*host), referee.fixesOf(said.kind, said.ref)));
+                fix.entries.push_back({said.kind, said.ref, *host});
+                if (fix.entries.size() >= kMaxStateEntries) flush();
+                break;
+            case drift::Verdict::Ahead:
+                ++driftStats_.ahead;
+                log(LogLevel::Info, std::format("host: drift: {} {:08X} is {} in player {}'s game and {} in ours; that way round "
+                                                "it can't be put right, left as it is",
+                                                drift::nameOf(said.kind), said.ref, text(said.value), static_cast<int>(guest),
+                                                text(*host)));
+                break;
+            case drift::Verdict::GaveUp:
+                ++driftStats_.gaveUp;
+                log(LogLevel::Warn, std::format("host: drift: {} {:08X} is still {} in player {}'s game and {} in ours after being "
+                                                "told {} times; given up",
+                                                drift::nameOf(said.kind), said.ref, text(said.value), static_cast<int>(guest),
+                                                text(*host), referee.fixesOf(said.kind, said.ref)));
+                break;
+            default: break;
+        }
+    }
+    flush();
+    return told;
 }
 
 void HostSession::noteLockState(const LockState& l) {

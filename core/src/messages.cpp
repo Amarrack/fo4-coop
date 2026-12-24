@@ -451,6 +451,18 @@ struct Encoder {
         w.writeU8(m.saved ? 1 : 0);
         w.writeString(std::string_view(m.hostName).substr(0, 32));
     }
+    void entries(MsgType type, const std::vector<StateEntry>& list) {
+        w.writeU8(static_cast<std::uint8_t>(type));
+        const auto n = std::min(list.size(), kMaxStateEntries);
+        w.writeU8(static_cast<std::uint8_t>(n));
+        for (std::size_t i = 0; i < n; ++i) {
+            w.writeU8(static_cast<std::uint8_t>(list[i].kind));
+            w.writeU32(list[i].ref);
+            w.writeU16(list[i].value);
+        }
+    }
+    void operator()(const StateCheck& m) { entries(MsgType::StateCheck, m.entries); }
+    void operator()(const StateFix& m) { entries(MsgType::StateFix, m.entries); }
     void operator()(const LockState& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::LockState));
         w.writeU8(m.player);
@@ -1044,6 +1056,23 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.hostName = r.readString();
             if (m.hostName.size() > 32) return std::nullopt;
             out = m;
+            break;
+        }
+        case MsgType::StateCheck:
+        case MsgType::StateFix: {
+            std::vector<StateEntry> list;
+            const std::size_t n = r.readU8();
+            if (n > kMaxStateEntries) return std::nullopt;
+            for (std::size_t i = 0; i < n && !r.overflowed(); ++i) {
+                StateEntry e;
+                e.kind = static_cast<StateKind>(r.readU8());
+                e.ref = r.readU32();
+                e.value = r.readU16();
+                if (!validStateKind(e.kind)) return std::nullopt;
+                list.push_back(e);
+            }
+            if (type == MsgType::StateCheck) out = StateCheck{std::move(list)};
+            else out = StateFix{std::move(list)};
             break;
         }
         case MsgType::LockState: {

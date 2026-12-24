@@ -9,6 +9,7 @@
 #include "containers.h"
 #include "doors.h"
 #include "crimes.h"
+#include "drift_check.h"
 #include "locks.h"
 #include "vendors.h"
 #include "crafting.h"
@@ -161,6 +162,7 @@ void CoopService::configure(const Settings& s) {
     gore::configure(s);
     legendary::configure(s);
     map_markers::configure(s);
+    drift_check::configure(s);
     xp::configure(s);
     destruction::configure(s);
     throwables::configure(s);
@@ -208,6 +210,7 @@ void CoopService::start(const Settings& s) {
     gore::configure(s);
     legendary::configure(s);
     map_markers::configure(s);
+    drift_check::configure(s);
     xp::configure(s);
     destruction::configure(s);
     throwables::configure(s);
@@ -807,6 +810,13 @@ void CoopService::Impl::run(std::stop_token stop) {
     };
     // Guest: which co-op game the host's is, and when the host's game saves (saves.h).
     cb.onCampaign = [](const CampaignMark& m) { saves::onCampaign(m); };
+    // Games that drifted apart (drift_check.h). Host: a guest told how things stand in its
+    // game; ours looks at the same things on the game thread, and the session compares
+    // (takeAnswers below). Guest: what the host's game has differently is put right here.
+    cb.onStateCheck = [](PlayerId p, const StateCheck& c) { main_thread::post([p, c] { drift_check::look(p, c); }); };
+    cb.onStateFix = [&ownPlayer](const StateFix& f) {
+        main_thread::postKeep([f, we = ownPlayer] { drift_check::fix(f, we); });
+    };
     // A quest moved on in another player's game: ours does the same (see quests.h).
     cb.onQuest = [&names](const QuestProgress& q) {
         std::string who;
@@ -1272,6 +1282,15 @@ void CoopService::Impl::run(std::stop_token stop) {
                 else guest->sendWorldSwitch(w);
             }
         }
+        // Games that drifted apart (drift_check.h): a guest sends what its game saw at its
+        // last look; the host compares what its own game saw of a guest's things and tells
+        // that guest what to put right.
+        drift_check::setRole(!host && inSession, host && inSession);
+        if (host) {
+            for (const auto& a : drift_check::takeAnswers()) host->answerStateCheck(a.guest, a.said, a.ours);
+        } else if (auto seen = drift_check::take(); !seen.empty() && inSession) {
+            guest->sendStateCheck(std::move(seen));
+        }
         // Trigger boxes our character walked into: the host's game runs them (triggers.h).
         // And every box the host's game runs, the guests' games run too.
         triggers::setRole(!host && inSession, host && inSession);
@@ -1617,6 +1636,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         gore::clear();
         legendary::clear();
         map_markers::clear();
+        drift_check::clear();
         xp::clear();
         triggers::clear();
         encounters::clear();

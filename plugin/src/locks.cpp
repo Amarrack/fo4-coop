@@ -180,6 +180,13 @@ void apply(const LockState& l) {
     if (g_waiting.size() < 4000 || g_waiting.count(l.ref)) g_waiting[l.ref] = l.locked;
 }
 
+int stateHere(std::uint32_t id) {
+    if (!g_on) return -1;
+    auto* ref = loadedRef(id);
+    if (!ref || ref->As<RE::Actor>()) return -1;
+    return isLocked(ref) ? 1 : 0;
+}
+
 void onFrame() {
     if (!g_on || !g_active) return;
     const auto now = clock::now();

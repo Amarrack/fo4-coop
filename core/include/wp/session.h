@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "wp/diagnostics.h"
+#include "wp/drift.h"
 #include "wp/entity_registry.h"
 #include "wp/interpolation.h"
 #include "wp/messages.h"
@@ -164,6 +165,12 @@ struct SessionCallbacks {
     // session has told it again what it keeps (doors, broken things, items taken from the
     // world...); the host's game is to tell every container around the players again.
     std::function<void(PlayerId)>                        onCatchUp;
+    // Putting right what drifted apart (wp/drift.h). Host: a guest told how some things stand
+    // in its game; the host's game is to say how the same things stand there and hand both
+    // to answerStateCheck (unset: the session answers at once from what it remembers).
+    // Guest: the host's answer; our game does to its own what each entry says.
+    std::function<void(PlayerId, const StateCheck&)>     onStateCheck;
+    std::function<void(const StateFix&)>                 onStateFix;
     std::function<void(const Reject&)>                   onRejected;   // guest only
     // Host: someone asked to join and was turned away (`name` is what they call themselves).
     std::function<void(const std::string& name, const Reject&)> onRefused;
@@ -322,6 +329,12 @@ public:
     // Returns what was sent, for the host's own game to follow.
     PartyRespawn respawn(PlayerId player, std::uint32_t place);
     bool isDown(PlayerId id) const { return down_.count(id) != 0; }
+    // Putting right what drifted apart (wp/drift.h). `guestSaid`: what onStateCheck handed
+    // us; `ours`: how the same things stand in our own game, the ones it can tell (same kind
+    // and ref; left out = not loaded here, the session's own record answers if it has one).
+    // The guest is told what stood differently for long enough. Returns how many it was told.
+    std::size_t answerStateCheck(PlayerId guest, const StateCheck& guestSaid, const std::vector<StateEntry>& ours);
+    const drift::Stats& driftStats() const { return driftStats_; }
     NetId spawnNpc(std::uint32_t formId);
     // An actor of the host's world that guests should mirror: registers it (once per
     // reference) and tells every guest, and every guest who joins later. Publish its
@@ -419,6 +432,10 @@ private:
     std::vector<QuestProgress>        quests_;
     std::map<std::tuple<std::uint32_t, std::uint8_t, std::uint16_t>, Tick> questHeard_;
     bool noteQuest(const QuestProgress& q);
+    // The quests that moved on in anyone's game this session. Only these are compared by the
+    // drift check: how far the host was in its other quests before the session is the
+    // host's own save, and is not pushed onto a guest's.
+    std::unordered_set<std::uint32_t> questsMoved_;
     // What was last opened or closed by a player, per reference: told to whoever joins later.
     std::unordered_map<std::uint32_t, bool> openStates_;
     void noteOpenState(const OpenState& o);
@@ -490,6 +507,13 @@ private:
     // How the world stands now, for a guest past a loading screen (CatchUp): only what is
     // kept as it is now (not the container sums, which are changes, nor what is told once).
     void sendCatchUp(Peer& peer);
+    // Putting right what drifted apart: what stood differently in each guest's game, and the
+    // session's count of it all.
+    std::unordered_map<PlayerId, drift::Referee> referees_;
+    drift::Stats                                 driftStats_;
+    // How a thing stands by what the session remembers (doors, locks, broken things, items
+    // taken), where the host's game can't tell.
+    std::optional<std::uint16_t> rememberedState(StateKind kind, std::uint32_t ref) const;
     std::unordered_set<PlayerId> down_;   // players whose character is down
     bool              wipeAsked_ = false; // onWipe was called and not answered yet
     std::uint16_t     respawns_ = 0;
@@ -582,6 +606,9 @@ public:
     void giveUp();
     // The area of the world our own character is in (see PlayerArea).
     void setArea(std::uint32_t area);
+    // How some things around our character stand in our own game (wp/drift.h): the host
+    // compares and answers with what must be put right (onStateFix). Returns how many went.
+    std::size_t sendStateCheck(std::vector<StateEntry> entries);
     // Our own loading screen ended: the host tells us again how the world stands (CatchUp).
     // False before the session starts.
     bool catchUp();

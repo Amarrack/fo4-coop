@@ -13,7 +13,8 @@ add_library(wp_core STATIC
   src/zip_writer.cpp
   src/threat.cpp
   src/anim_filter.cpp
-  src/save_book.cpp)
+  src/save_book.cpp
+  src/drift.cpp)
 
 target_include_directories(wp_core PUBLIC include)
 target_include_directories(wp_core PRIVATE ${enet_SOURCE_DIR}/include)

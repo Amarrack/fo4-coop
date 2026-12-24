@@ -24,6 +24,8 @@ inline constexpr std::uint16_t kProtocolVersion = 32;  // 32: FactionState (boun
                                                        //     WorldState carries the host's date, its weather region and how long ago it
                                                        //     saw the sky; TimeSkip (sleeping and waiting pass the time for the whole
                                                        //     party); MapMarkers (a place one player finds is on everyone's map)
+                                                       //     StateCheck / StateFix (a guest's game is compared with the host's every few
+                                                       //     seconds and what differs is put right without a reload)
                                                        // 31: LockState (a lock opened by a terminal, a pick or a key is open for everyone);
                                                        //     Encounter (the host's random encounter runs in every guest's game too);
                                                        //     QuestReward (what a talk or a quest hands one player, every player gets)
@@ -103,6 +105,8 @@ enum class MsgType : std::uint8_t {
     TimeSkip = 120,      // fixed number, for the same reason
     MapMarkers = 121,    // fixed number, for the same reason
     CampaignMark = 130,  // fixed number, for the same reason (130-139 kept for saves)
+    StateCheck = 160,    // fixed number, clear of the other Dec 23 branches' new types (90-152)
+    StateFix = 161,      // fixed number, for the same reason
 };
 
 enum class RejectReason : std::uint8_t {
@@ -967,6 +971,41 @@ struct CampaignMark {
     bool          operator==(const CampaignMark&) const = default;
 };
 
+// Putting right what drifted apart (see wp/drift.h). Every few seconds a guest's game tells
+// the host how a handful of things around its character stand in its own game: is this door
+// open, this lock locked, this barrel burnt, this item still lying there, this enemy alive,
+// how far is this quest (StateCheck). The host compares each with its own game, or with what
+// the session remembers where its game has not loaded the thing, and answers with the ones
+// that stood differently twice in a row (StateFix): the guest's game then does to its own
+// what the host's says, the same way it does when the change is told the first time.
+enum class StateKind : std::uint8_t {
+    Door = 1,       // value: 1 open, 0 closed
+    Lock,           // value: 1 locked, 0 unlocked
+    Destruction,    // value: the destruction stage (only ever put right upwards)
+    Item,           // value: 1 lying in the world, 0 gone (only ever put right to gone)
+    Actor,          // value: 1 alive, 0 dead
+    QuestStage,     // value: the quest's current stage (only ever put right upwards)
+    QuestDone,      // value: 1 the quest is completed (only ever put right to completed)
+};
+inline bool validStateKind(StateKind k) { return k >= StateKind::Door && k <= StateKind::QuestDone; }
+struct StateEntry {
+    StateKind     kind = StateKind::Door;
+    std::uint32_t ref = 0;      // the reference (or the quest's record): an id from the game's files
+    std::uint16_t value = 0;
+    bool          operator==(const StateEntry&) const = default;
+};
+inline constexpr std::size_t kMaxStateEntries = 128;
+// Guest -> host.
+struct StateCheck {
+    std::vector<StateEntry> entries;
+    bool                    operator==(const StateCheck&) const = default;
+};
+// Host -> that guest: `value` is how each stands in the host's game.
+struct StateFix {
+    std::vector<StateEntry> entries;
+    bool                    operator==(const StateFix&) const = default;
+};
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat, ActorSnapshot,
                              OwnershipChange, InteractRequest, InteractResult, HitEvent, Chat, Appearance,
                              Equipment, Ping, Pong, AnimEvent, NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves,
@@ -975,7 +1014,8 @@ using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, H
                              ContainerContents, Collected, OpenState, TriggerEnter, Destruction, QuestProgress,
                              RadioLine, KillXp, CatchUp, NpcGear, WorkshopChange, Thrown, QuestReward, LockState, Encounter, FactionState,
                              StoryEvent, WorldSwitch, SettlementFact, PlayerFx, LimbsOff, Mutation, TimeSkip, MapMarkers,
-                             CampaignMark>;
+                             CampaignMark,
+                             StateCheck, StateFix>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

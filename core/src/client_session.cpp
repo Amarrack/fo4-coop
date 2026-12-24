@@ -181,6 +181,12 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (quest->player != id_ && quest->quest && cb_.onQuest) cb_.onQuest(*quest);
     } else if (auto* door = std::get_if<OpenState>(&*msg)) {
         if (door->player != id_ && cb_.onOpenState) cb_.onOpenState(*door);
+    } else if (auto* fix = std::get_if<StateFix>(&*msg)) {
+        if (!fix->entries.empty()) {
+            log(LogLevel::Debug, std::format("guest: the host says {} things stand differently in its game; ours are put right",
+                                             fix->entries.size()));
+            if (cb_.onStateFix) cb_.onStateFix(*fix);
+        }
     } else if (auto* lock = std::get_if<LockState>(&*msg)) {
         if (lock->player != id_ && lock->ref && cb_.onLockState) cb_.onLockState(*lock);
     } else if (auto* fac = std::get_if<FactionState>(&*msg)) {
@@ -411,6 +417,19 @@ void ClientSession::sendMapMarkers(std::vector<MarkerState> markers) {
     if (state_ != State::InSession || markers.empty()) return;
     if (markers.size() > kMaxMarkersPerMessage) markers.resize(kMaxMarkersPerMessage);
     send(MapMarkers{id_, std::move(markers)});
+}
+
+std::size_t ClientSession::sendStateCheck(std::vector<StateEntry> entries) {
+    if (state_ != State::InSession) return 0;
+    // Only what has the same id in every game: something made while playing does not.
+    std::erase_if(entries, [](const StateEntry& e) { return !e.ref || e.ref >= 0xFF000000u || !validStateKind(e.kind); });
+    std::size_t sent = 0;
+    for (std::size_t i = 0; i < entries.size(); i += kMaxStateEntries) {
+        const auto end = std::min(entries.size(), i + kMaxStateEntries);
+        send(StateCheck{{entries.begin() + static_cast<std::ptrdiff_t>(i), entries.begin() + static_cast<std::ptrdiff_t>(end)}});
+        sent += end - i;
+    }
+    return sent;
 }
 
 void ClientSession::sendLockState(std::uint32_t ref, bool locked) {

@@ -2054,6 +2054,43 @@ std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyLocks(float meters) {
     });
 }
 
+namespace {
+bool pickupKind(const RE::TESForm* base) {
+    using F = RE::ENUM_FORM_ID;
+    return base && base->Is(F::kMISC, F::kWEAP, F::kARMO, F::kAMMO, F::kALCH, F::kBOOK, F::kNOTE, F::kKEYM);
+}
+}  // namespace
+
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyDoors(float meters) {
+    return nearbyRefs(meters, false, 600, [](RE::TESObjectREFR* ref, RE::TESBoundObject* base) {
+        return !ref->As<RE::Actor>() && (base->Is(RE::ENUM_FORM_ID::kDOOR) || base->Is(RE::ENUM_FORM_ID::kCONT));
+    });
+}
+
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyWorldItems(float meters) {
+    return nearbyRefs(meters, false, 2000, [](RE::TESObjectREFR* ref, RE::TESBoundObject* base) {
+        return !ref->As<RE::Actor>() && pickupKind(base);
+    });
+}
+
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyActors(float meters) {
+    std::vector<RE::Actor*> standIns;
+    for (const auto& s : Puppets::get().standIns()) standIns.push_back(s.actor);
+    return nearbyRefs(meters, false, 400, [&standIns](RE::TESObjectREFR* ref, RE::TESBoundObject*) {
+        auto* actor = ref->As<RE::Actor>();
+        return actor && actor != RE::PlayerCharacter::GetSingleton() &&
+               std::find(standIns.begin(), standIns.end(), actor) == standIns.end();
+    });
+}
+
+int itemHere(std::uint32_t id) {
+    auto* form = RE::TESForm::GetFormByID(id);
+    auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
+    if (!ref || ref->As<RE::Actor>() || !pickupKind(ref->GetObjectReference())) return -1;
+    if (ref->IsDeleted() || ref->IsDisabled()) return 0;
+    return ref->parentCell && ref->Get3D() ? 1 : -1;
+}
+
 std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyBreakables(float meters) {
     return nearbyRefs(meters, false, 600, [](RE::TESObjectREFR* ref, RE::TESBoundObject* base) {
         // Characters break in their own way (limbs, death), synced elsewhere.

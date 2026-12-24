@@ -75,6 +75,8 @@ std::string msgTypeName(std::uint8_t type) {
         case MsgType::SettlementFact: return "SettlementFact";
         case MsgType::TimeSkip: return "TimeSkip";
         case MsgType::MapMarkers: return "MapMarkers";
+        case MsgType::StateCheck: return "StateCheck";
+        case MsgType::StateFix: return "StateFix";
         case MsgType::TriggerEnter: return "TriggerEnter";
         case MsgType::Destruction: return "Destruction";
         case MsgType::QuestProgress: return "QuestProgress";
