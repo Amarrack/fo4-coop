@@ -1,4 +1,5 @@
 #include "shots.h"
+#include "combat_fx.h"
 #include "diag.h"
 
 #include <array>
@@ -160,6 +161,15 @@ void judge(void* self, Seen& s) {
         // its player's (Dec 21 test: it came down 28 m from the real one and went off
         // there). It loses its explosion here and is taken out of the game on the next
         // frame; its player's own throw is shown instead.
+        // A missile or an explosive bullet our game fires for a stand-in: its player's own
+        // game says where the real one went off (combat_fx.h), so this copy must not go off
+        // as well, somewhere else and with damage of its own.
+        if (!thrown && s.explosion && combat_fx::defuseStandInBlasts()) {
+            void* none = nullptr;
+            std::memcpy(static_cast<unsigned char*>(self) + offsetof(RE::Projectile, explosion), &none, sizeof(none));
+            s.defused = true;
+            g_defused.fetch_add(1, std::memory_order_relaxed);
+        }
         if (thrown && throwables::defuse()) {
             if (s.explosion) {
                 void* none = nullptr;
@@ -242,6 +252,11 @@ std::uint64_t impactThunk(void* self, void* data, void* c, void* d) {
     }
     read(self, s);
     judge(self, s);  // before the game works out what the hit does
+    // Our own character's shot landed: what it sets off there is told to the others
+    // (combat_fx.h). Grenades and mines are throwables.h's.
+    if (s.readable && s.impactReadable && s.shooterHandle && s.shooterHandle == g_ownHandle.load(std::memory_order_relaxed) &&
+        s.table != kGrenadeTable)
+        combat_fx::ownImpact(s.base, s.weapon, s.explosion, s.collidee, s.point);
     // Players never shoot each other (friendly_fire 0): one of the party's bullets that
     // would land on one of the party (our character or a stand-in) lands on nothing. The
     // game gets a copy of the impact with no object in it, so it neither hurts nor makes

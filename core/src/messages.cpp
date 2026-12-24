@@ -424,6 +424,37 @@ struct Encoder {
         w.writeU32(m.ref);
         w.writeU8(m.open ? 1 : 0);
     }
+    void operator()(const PlayerStatus& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::PlayerStatus));
+        w.writeU8(m.player);
+        w.writeU8(m.crippled);
+        w.writeU16(m.rads);
+        const auto list = [&](const std::vector<std::uint32_t>& forms, std::size_t most) {
+            const auto n = std::min(forms.size(), most);
+            w.writeU8(static_cast<std::uint8_t>(n));
+            for (std::size_t i = 0; i < n; ++i) w.writeU32(forms[i]);
+        };
+        list(m.addictions, kMaxStatusForms);
+        list(m.illnesses, kMaxStatusForms);
+        list(m.perks, kMaxStatusPerks);
+    }
+    void operator()(const CombatFx& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::CombatFx));
+        w.writeU8(m.player);
+        w.writeU8(static_cast<std::uint8_t>(m.kind));
+        w.writeU32(m.form);
+        w.writeU32(m.target);
+        w.writeFloat(m.pos.x);
+        w.writeFloat(m.pos.y);
+        w.writeFloat(m.pos.z);
+        w.writeFloat(m.dir.x);
+        w.writeFloat(m.dir.y);
+        w.writeFloat(m.dir.z);
+        w.writeFloat(m.amount);
+        const auto n = std::min(m.extra.size(), kMaxCombatFxExtra);
+        w.writeU8(static_cast<std::uint8_t>(n));
+        for (std::size_t i = 0; i < n; ++i) w.writeU32(m.extra[i]);
+    }
     void operator()(const PlayerFx& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::PlayerFx));
         w.writeU8(m.player);
@@ -1003,6 +1034,41 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             out = m;
             break;
         }
+        case MsgType::PlayerStatus: {
+            PlayerStatus m;
+            m.player = r.readU8();
+            m.crippled = r.readU8();
+            m.rads = r.readU16();
+            const auto list = [&](std::vector<std::uint32_t>& forms, std::size_t most) {
+                const auto n = r.readU8();
+                if (n > most) return false;
+                for (int i = 0; i < n && !r.overflowed(); ++i) forms.push_back(r.readU32());
+                return true;
+            };
+            if (!list(m.addictions, kMaxStatusForms) || !list(m.illnesses, kMaxStatusForms) || !list(m.perks, kMaxStatusPerks))
+                return std::nullopt;
+            out = std::move(m);
+            break;
+        }
+        case MsgType::CombatFx: {
+            CombatFx m;
+            m.player = r.readU8();
+            m.kind = static_cast<CombatFxKind>(r.readU8());
+            m.form = r.readU32();
+            m.target = r.readU32();
+            m.pos.x = r.readFloat();
+            m.pos.y = r.readFloat();
+            m.pos.z = r.readFloat();
+            m.dir.x = r.readFloat();
+            m.dir.y = r.readFloat();
+            m.dir.z = r.readFloat();
+            m.amount = r.readFloat();
+            const auto n = r.readU8();
+            if (n > kMaxCombatFxExtra) return std::nullopt;
+            for (int i = 0; i < n && !r.overflowed(); ++i) m.extra.push_back(r.readU32());
+            out = std::move(m);
+            break;
+        }
         case MsgType::PlayerFx: {
             PlayerFx m;
             m.player = r.readU8();
@@ -1221,6 +1287,27 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
     }
     if (r.overflowed()) return std::nullopt;
     return out;
+}
+
+PlayerStatus tidyStatus(PlayerStatus s, PlayerId player) {
+    s.player = player;
+    s.crippled &= kLimbAll;
+    s.rads = std::min(s.rads, kMaxRads);
+    if (s.addictions.size() > kMaxStatusForms) s.addictions.resize(kMaxStatusForms);
+    if (s.illnesses.size() > kMaxStatusForms) s.illnesses.resize(kMaxStatusForms);
+    if (s.perks.size() > kMaxStatusPerks) s.perks.resize(kMaxStatusPerks);
+    return s;
+}
+
+bool validCombatFx(const CombatFx& fx) {
+    if (fx.kind < CombatFxKind::Stagger || fx.kind > CombatFxKind::WeaponHit) return false;
+    for (const float v : {fx.pos.x, fx.pos.y, fx.pos.z, fx.dir.x, fx.dir.y, fx.dir.z, fx.amount})
+        if (!std::isfinite(v)) return false;
+    if (fx.extra.size() > kMaxCombatFxExtra) return false;
+    // A perk that went off names the perk; a hit that set something off names what.
+    if (fx.kind == CombatFxKind::Perk && !fx.form) return false;
+    if (fx.kind == CombatFxKind::WeaponHit && !fx.form && fx.extra.empty()) return false;
+    return true;
 }
 
 bool isReliable(const Message& msg) {

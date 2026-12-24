@@ -17,6 +17,8 @@
 #include "switches.h"
 #include "settlements.h"
 #include "fx.h"
+#include "status.h"
+#include "combat_fx.h"
 #include "gore.h"
 #include "legendary.h"
 #include "map_markers.h"
@@ -157,6 +159,8 @@ void CoopService::configure(const Settings& s) {
     crafting::configure(s);
     switches::configure(s);
     fx::configure(s);
+    status::configure(s);
+    combat_fx::configure(s);
     gore::configure(s);
     legendary::configure(s);
     map_markers::configure(s);
@@ -204,6 +208,8 @@ void CoopService::start(const Settings& s) {
     crafting::configure(s);
     switches::configure(s);
     fx::configure(s);
+    status::configure(s);
+    combat_fx::configure(s);
     gore::configure(s);
     legendary::configure(s);
     map_markers::configure(s);
@@ -691,7 +697,10 @@ void CoopService::Impl::run(std::stop_token stop) {
     };
     cb.onPlayerLeft = [this, &areas](PlayerId id) {
         areas.erase(id);
-        main_thread::postKeep([id] { fx::playerLeft(id); });
+        main_thread::postKeep([id] {
+            fx::playerLeft(id);
+            status::playerLeft(id);
+        });
         LOG_I(Net, "player {} left", static_cast<int>(id));
         owner.addChatLine(std::format("* player {} left", static_cast<int>(id)));
     };
@@ -788,6 +797,14 @@ void CoopService::Impl::run(std::stop_token stop) {
     // Another player's light, chems and slowed time; limbs off; the host's legendary mutated.
     cb.onPlayerFx = [](const PlayerFx& f) { main_thread::postKeep([f] { fx::apply(f); }); };
     cb.onLimbsOff = [](const LimbsOff& l) { main_thread::postKeep([l] { gore::apply(l); }); };
+    // Another player's crippled limbs, radiation, addictions, illnesses and perks (status.h);
+    // its stagger or knockdown, a perk of its that went off, what its hit set off (combat_fx.h).
+    cb.onPlayerStatus = [](const PlayerStatus& st) { main_thread::postKeep([st] { status::apply(st); }); };
+    cb.onCombatFx = [&names](const CombatFx& f) {
+        const auto it = names.find(f.player);
+        std::string who = it != names.end() ? it->second : std::format("Player {}", static_cast<int>(f.player));
+        main_thread::postKeep([f, who = std::move(who)] { combat_fx::apply(f, who); });
+    };
     cb.onMutation = [](const Mutation& m) { main_thread::postKeep([m] { legendary::apply(m); }); };
     // Places on another player's map: on ours too (see map_markers.h).
     cb.onMapMarkers = [&names](const MapMarkers& m) {
@@ -1210,6 +1227,18 @@ void CoopService::Impl::run(std::stop_token stop) {
                 if (host) host->sendPlayerFx(own->light, own->slow, own->chems);
                 else guest->sendPlayerFx(own->light, own->slow, own->chems);
             }
+            // How our own character is, when that changed (status.h), and what happened to it
+            // or what it set off since the last tick (combat_fx.h).
+            status::setHost(host.has_value());
+            combat_fx::setHost(host.has_value());
+            if (auto own = status::take()) {
+                if (host) host->sendPlayerStatus(std::move(*own));
+                else guest->sendPlayerStatus(std::move(*own));
+            }
+            for (auto& f : combat_fx::take()) {
+                if (host) host->sendCombatFx(std::move(f));
+                else guest->sendCombatFx(std::move(f));
+            }
             // Limbs our game saw come off (gore.h), and our legendary enemies that mutated.
             gore::setHost(host.has_value());
             legendary::setHost(host.has_value());
@@ -1596,6 +1625,8 @@ void CoopService::Impl::run(std::stop_token stop) {
         crafting::clear();
         switches::clear();
         fx::clear();
+        status::clear();
+        combat_fx::clear();
         gore::clear();
         legendary::clear();
         map_markers::clear();

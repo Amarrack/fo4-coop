@@ -17,6 +17,8 @@
 #include "switches.h"
 #include "settlements.h"
 #include "fx.h"
+#include "status.h"
+#include "combat_fx.h"
 #include "gore.h"
 #include "legendary.h"
 #include "map_markers.h"
@@ -184,6 +186,12 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::fx::configure(settings);
             wp::plugin::fx::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::fx::onFrame(); });
+            wp::plugin::status::configure(settings);
+            wp::plugin::status::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::status::onFrame(); });
+            wp::plugin::combat_fx::configure(settings);
+            wp::plugin::combat_fx::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::combat_fx::onFrame(); });
             wp::plugin::gore::configure(settings);
             wp::plugin::gore::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::gore::onFrame(); });

@@ -1,4 +1,6 @@
 #include "npcs.h"
+#include "combat_fx.h"
+#include "status.h"
 #include "diag.h"
 #include "objects.h"
 #include "throwables.h"
@@ -1390,6 +1392,8 @@ void suppressLocalOnly(clock::time_point now) {
         if (id < 0xFF000000u || used.count(id) || g_placed.count(id) || g_hidden.count(id) || g_paired.count(id)) continue;
         auto* actor = loadedActor(id);
         if (!actor || actor == player || anim_drive::standInBaseOf(actor) || isDead(actor)) continue;
+        // Our own Mysterious Stranger comes and goes within seconds and has a job to do.
+        if (combat_fx::keepLocal(actor)) continue;
         const auto p = actor->GetPosition();
         if (distance({here.x, here.y, here.z}, p) > g_range.load()) continue;
         bool nearHost = false;
@@ -2279,6 +2283,8 @@ std::vector<std::string> debugLines() {
     for (auto& line : fx::debugLines()) lines.push_back(std::move(line));
     for (auto& line : gore::debugLines()) lines.push_back(std::move(line));
     for (auto& line : legendary::debugLines()) lines.push_back(std::move(line));
+    for (auto& line : status::debugLines()) lines.push_back(std::move(line));
+    for (auto& line : combat_fx::debugLines()) lines.push_back(std::move(line));
     return lines;
 }
 

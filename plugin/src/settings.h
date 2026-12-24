@@ -229,6 +229,17 @@ struct Settings {
     bool                     chemSlowTime = false;   // false: in a session Jet and other slow-time chems don't slow time at all
     bool                     syncSlowTime = true;    // with chemSlowTime: the slowdown holds in every game, not just the taker's
     bool                     syncGore = true;        // a limb that comes off an actor in one game comes off in every game
+    bool                     syncStatus = true;      // a player's crippled limbs, radiation, addictions and illnesses are told to the others
+    bool                     statusPlate = true;     // ... and shown on the nameplate over its stand-in
+    bool                     statusLimbs = true;     // ... its stand-in gets the same limbs crippled (it limps)
+    bool                     statusPerks = true;     // ... the host's stand-in of a player holds its damage, Ricochet and sneak perks
+    bool                     syncStagger = true;     // a player that is staggered staggers on every PC
+    bool                     syncKnockdown = true;   // a player knocked off its feet falls on every PC
+    float                    knockdownSeconds = 8.f; // ... the longest its stand-in is left lying before it is stood up anyway
+    bool                     syncPerkFx = true;      // Bloody Mess, Idiot Savant and the Mysterious Stranger of one player show for all
+    bool                     syncWeaponFx = true;    // what a player's hit sets off (explosive bullets, burning, freezing ...) shows for all
+    bool                     weaponFxHost = true;    // ... the host's game also gives its enemy the effects that do no damage (frozen, slowed)
+    bool                     standinBlastDefuse = true; // the missile or explosive bullet our game fires for a stand-in loses its explosion
     bool                     syncLegendary = true;   // the host's legendary enemies and their mutations are everyone's
     bool                     legendarySwap = true;   // ... a guest shows the host's kind where its own copy is legendary/plain the other way
     bool                     legendaryHold = true;   // ... a guest's copy never mutates on its own, only when the host's does

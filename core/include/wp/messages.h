@@ -11,7 +11,10 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 32;  // 32: FactionState (bounties and factions turned hostile are the same for the whole party);
+inline constexpr std::uint16_t kProtocolVersion = 34;  // 34 (33 is taken by the branches still open on Dec 23): PlayerStatus (a player's crippled limbs, radiation, addictions, illnesses and
+                                                       //     the perks its stand-in is given), CombatFx (a player staggered or knocked
+                                                       //     down, a perk of its that went off, what its weapon's hit set off)
+                                                       // 32: FactionState (bounties and factions turned hostile are the same for the whole party);
                                                        //     StoryEvent (who talks to whom, what a talk changed in the world, the host's
                                                        //     scripted scenes, what was made at a crafting station);
                                                        //     WorldSwitch (traps and mines disarmed or set off, switches and buttons used,
@@ -102,6 +105,8 @@ enum class MsgType : std::uint8_t {
     Mutation = 112,      // fixed number, for the same reason
     TimeSkip = 120,      // fixed number, for the same reason
     MapMarkers = 121,    // fixed number, for the same reason
+    PlayerStatus = 190,  // fixed number: 190-199 are this branch's, the other Dec 24 branches have their own tens
+    CombatFx = 191,      // fixed number, for the same reason
 };
 
 enum class RejectReason : std::uint8_t {
@@ -951,6 +956,65 @@ struct Mutation {
     bool          operator==(const Mutation&) const = default;
 };
 
+// How a player's own character is: crippled limbs, radiation, addictions and illnesses,
+// and the perks of it that change what others' games work out for it. Its own game says so
+// whenever one of them changes; the host fills in `player` for guests, passes it on and
+// tells it to whoever joins later.
+//  - `crippled`: one bit per limb (kLimb...). The others' stand-in of this player gets the
+//    same limbs crippled (it limps), and the nameplate over it names them.
+//  - `rads`: radiation points, 0 to 1000 (the red part of its health bar).
+//  - `addictions`, `illnesses`: the records (SPEL of the addiction kind; the survival
+//    illnesses' ALCH) at work in the character, sorted. Shown on its nameplate.
+//  - `perks`: the perk records (PERK) it holds out of the short list that matters to other
+//    games (taking less damage, Ricochet, sneaking), sorted. The host gives its stand-in of
+//    this player the same, because the host's game works out what its enemies do to it.
+inline constexpr std::uint8_t kLimbHead = 1u << 0, kLimbTorso = 1u << 1, kLimbLeftArm = 1u << 2, kLimbRightArm = 1u << 3,
+                              kLimbLeftLeg = 1u << 4, kLimbRightLeg = 1u << 5, kLimbAll = 0x3F;
+inline constexpr std::size_t   kMaxStatusForms = 12;
+inline constexpr std::size_t   kMaxStatusPerks = 48;
+inline constexpr std::uint16_t kMaxRads = 1000;
+struct PlayerStatus {
+    PlayerId                   player = kNoPlayer;
+    std::uint8_t               crippled = 0;
+    std::uint16_t              rads = 0;
+    std::vector<std::uint32_t> addictions;
+    std::vector<std::uint32_t> illnesses;
+    std::vector<std::uint32_t> perks;
+    bool                       operator==(const PlayerStatus&) const = default;
+};
+
+// Something that happened to a player's character, or that it did, in its own game and
+// that the others should see too. Not kept: whoever joins later has missed it. The host
+// fills in `player` for guests and passes it on.
+//  - Stagger: it was staggered. `dir.x` is the direction (the game's own 0 to 1 turn) and
+//    `amount` how hard (0 to 1); the others' stand-in staggers the same way.
+//  - Knockdown: it was knocked off its feet (a Super Mutant's hit, a blast); the stand-in
+//    falls limp. `dir` is the way it was thrown, `amount` how hard.
+//  - GetUp: it is getting up again.
+//  - Perk: a perk of its went off. `form` is the perk record; `target` the HOST's id of the
+//    actor it went off on (0 = none), `pos` where.
+//  - WeaponHit: its hit set something off: `form` is the explosion record that went off
+//    at `pos` (0 = none: an explosive bullet, a missile), `extra` the records (ENCH, SPEL)
+//    whose effects its hit put on `target` (the HOST's id; burning, frozen, bleeding ...).
+enum class CombatFxKind : std::uint8_t { Stagger = 1, Knockdown, GetUp, Perk, WeaponHit };
+inline constexpr std::size_t kMaxCombatFxExtra = 4;
+struct CombatFx {
+    PlayerId                   player = kNoPlayer;
+    CombatFxKind               kind = CombatFxKind::Stagger;
+    std::uint32_t              form = 0;
+    std::uint32_t              target = 0;
+    Vec3                       pos;
+    Vec3                       dir;
+    float                      amount = 0.0f;
+    std::vector<std::uint32_t> extra;
+    bool                       operator==(const CombatFx&) const = default;
+};
+// The same status as it may be passed on as `player`'s: lists no longer than the wire
+// carries, numbers in bounds.
+PlayerStatus tidyStatus(PlayerStatus status, PlayerId player);
+// Whether it says anything at all (the kind is known, the numbers are numbers).
+bool validCombatFx(const CombatFx& fx);
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat, ActorSnapshot,
                              OwnershipChange, InteractRequest, InteractResult, HitEvent, Chat, Appearance,
                              Equipment, Ping, Pong, AnimEvent, NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves,
@@ -958,7 +1022,8 @@ using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, H
                              StimpakUsed, RespawnRequest, PartyRespawn, PlayerArea, ContainerChange,
                              ContainerContents, Collected, OpenState, TriggerEnter, Destruction, QuestProgress,
                              RadioLine, KillXp, CatchUp, NpcGear, WorkshopChange, Thrown, QuestReward, LockState, Encounter, FactionState,
-                             StoryEvent, WorldSwitch, SettlementFact, PlayerFx, LimbsOff, Mutation, TimeSkip, MapMarkers>;
+                             StoryEvent, WorldSwitch, SettlementFact, PlayerFx, LimbsOff, Mutation, TimeSkip, MapMarkers,
+                             PlayerStatus, CombatFx>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

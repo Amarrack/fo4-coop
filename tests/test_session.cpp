@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <limits>
 
 #include "wp/session.h"
 
@@ -2834,6 +2835,161 @@ TEST_CASE("fx, limbs, mutations: a player's light and chems, limbs shot off and 
     CHECK(isReliable(PlayerFx{}));
     CHECK(isReliable(LimbsOff{}));
     CHECK(isReliable(Mutation{}));
+}
+
+TEST_CASE("status, combat effects: a player's crippled limbs, radiation and perks are kept for late joiners; staggers, perks and weapon hits are passed on once") {
+    std::vector<PlayerStatus> hostSt, aSt, bSt, cSt;
+    std::vector<CombatFx> hostFx, aFx, bFx, cFx;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb, cCb;
+    hostCb.onPlayerStatus = [&](const PlayerStatus& s) { hostSt.push_back(s); };
+    aCb.onPlayerStatus = [&](const PlayerStatus& s) { aSt.push_back(s); };
+    bCb.onPlayerStatus = [&](const PlayerStatus& s) { bSt.push_back(s); };
+    cCb.onPlayerStatus = [&](const PlayerStatus& s) { cSt.push_back(s); };
+    hostCb.onCombatFx = [&](const CombatFx& f) { hostFx.push_back(f); };
+    aCb.onCombatFx = [&](const CombatFx& f) { aFx.push_back(f); };
+    bCb.onCombatFx = [&](const CombatFx& f) { bFx.push_back(f); };
+    cCb.onCombatFx = [&](const CombatFx& f) { cFx.push_back(f); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb), c(*cNet, cfg("C", 7), cCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    const std::uint32_t jetAddiction = 0x0004BAE1, infection = 0x00000890, toughness = 0x0004A0AB, ricochet = 0x001D247C;
+    const std::uint32_t raider = 0x0001E2E2, bulletBlast = 0x001E73BB, burn = 0x001B88D2, bloodyMess = 0x0004A0BB;
+    // A guest breaks a leg and picks up rads: the host and the other guest hear it as that
+    // guest's, with the numbers brought into bounds; the guest itself hears nothing back.
+    PlayerStatus hurt;
+    hurt.player = 9;  // a guest can't speak for someone else
+    hurt.crippled = kLimbLeftLeg | 0x80;
+    hurt.rads = 5000;
+    hurt.addictions = {jetAddiction};
+    hurt.illnesses = {infection};
+    hurt.perks = {toughness, ricochet};
+    a.sendPlayerStatus(hurt);
+    pump();
+    PlayerStatus want = hurt;
+    want.player = a.playerId();
+    want.crippled = kLimbLeftLeg;
+    want.rads = kMaxRads;
+    REQUIRE(hostSt.size() == 1);
+    CHECK((hostSt[0] == want));
+    REQUIRE(bSt.size() == 1);
+    CHECK((bSt[0] == want));
+    CHECK(aSt.empty());
+    // The host's own.
+    PlayerStatus hostOwn;
+    hostOwn.rads = 120;
+    host.sendPlayerStatus(hostOwn);
+    pump();
+    REQUIRE(aSt.size() == 1);
+    CHECK(aSt[0].player == kHostPlayer);
+    CHECK(aSt[0].rads == 120);
+    CHECK(hostSt.size() == 1);
+
+    // A guest is staggered; its explosive bullet goes off and sets a raider on fire; its
+    // Bloody Mess goes off. Each is passed on once, as that guest's.
+    CombatFx stagger;
+    stagger.kind = CombatFxKind::Stagger;
+    stagger.dir = {0.5f, 0, 0};
+    stagger.amount = 0.75f;
+    a.sendCombatFx(stagger);
+    CombatFx hit;
+    hit.kind = CombatFxKind::WeaponHit;
+    hit.form = bulletBlast;
+    hit.target = raider;
+    hit.pos = {100, 200, 300};
+    hit.extra = {burn};
+    a.sendCombatFx(hit);
+    CombatFx perk;
+    perk.kind = CombatFxKind::Perk;
+    perk.form = bloodyMess;
+    perk.target = raider;
+    a.sendCombatFx(perk);
+    pump();
+    REQUIRE(hostFx.size() == 3);
+    stagger.player = hit.player = perk.player = a.playerId();
+    CHECK((hostFx[0] == stagger));
+    CHECK((hostFx[1] == hit));
+    CHECK((hostFx[2] == perk));
+    REQUIRE(bFx.size() == 3);
+    CHECK((bFx[1] == hit));
+    CHECK(aFx.empty());
+    // The host's own knockdown reaches every guest.
+    CombatFx down;
+    down.kind = CombatFxKind::Knockdown;
+    down.dir = {0, 1, 0};
+    down.amount = 3;
+    host.sendCombatFx(down);
+    pump();
+    REQUIRE(aFx.size() == 1);
+    CHECK(aFx[0].player == kHostPlayer);
+    CHECK(aFx[0].kind == CombatFxKind::Knockdown);
+    CHECK(bFx.size() == 4);
+    // Ones that say nothing are not sent at all: a perk with no perk, a hit with nothing
+    // set off, a number that is no number, a kind nobody knows.
+    CombatFx empty;
+    empty.kind = CombatFxKind::Perk;
+    a.sendCombatFx(empty);
+    empty.kind = CombatFxKind::WeaponHit;
+    a.sendCombatFx(empty);
+    CombatFx bad = stagger;
+    bad.amount = std::numeric_limits<float>::quiet_NaN();
+    a.sendCombatFx(bad);
+    bad = stagger;
+    bad.kind = static_cast<CombatFxKind>(77);
+    host.sendCombatFx(bad);
+    pump();
+    CHECK(hostFx.size() == 3);
+    CHECK(bFx.size() == 4);
+    CHECK(aFx.size() == 1);
+
+    // Who joins later hears how both players are, and none of the events it missed.
+    c.join("host");
+    pump();
+    REQUIRE(cSt.size() == 2);
+    CHECK(std::any_of(cSt.begin(), cSt.end(), [&](const PlayerStatus& s) { return s == want; }));
+    CHECK(std::any_of(cSt.begin(), cSt.end(), [&](const PlayerStatus& s) { return s.player == kHostPlayer && s.rads == 120; }));
+    CHECK(cFx.empty());
+    // A guest who leaves is forgotten.
+    a.leave();
+    pump();
+    std::vector<PlayerStatus> dSt;
+    SessionCallbacks dCb;
+    dCb.onPlayerStatus = [&](const PlayerStatus& s) { dSt.push_back(s); };
+    auto dNet = makeLoopbackTransport(hub);
+    ClientSession e(*dNet, cfg("E", 7), dCb);
+    e.join("host");
+    for (int i = 0; i < 3; ++i) {
+        ++now;
+        host.update(now);
+        e.update(now);
+    }
+    REQUIRE(dSt.size() == 1);
+    CHECK(dSt[0].player == kHostPlayer);
+
+    const auto st = decode(encode(want));
+    REQUIRE(st.has_value());
+    CHECK((std::get<PlayerStatus>(*st) == want));
+    const auto fx = decode(encode(hit));
+    REQUIRE(fx.has_value());
+    CHECK((std::get<CombatFx>(*fx) == hit));
+    CHECK(isReliable(PlayerStatus{}));
+    CHECK(isReliable(CombatFx{}));
 }
 
 TEST_CASE("factions: a bounty or a faction turned hostile in one game is the same for the whole party, also for who joins later") {

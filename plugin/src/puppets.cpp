@@ -817,7 +817,7 @@ void Puppets::frame() {
     if (moveMode_ != MoveMode::Teleport) return;
     const auto now = std::chrono::steady_clock::now();
     for (auto& [id, p] : puppets_) {
-        if (!p.haveFrameTarget || p.pending || p.seatRef) continue;
+        if (!p.haveFrameTarget || p.pending || p.seatRef || now < p.fallUntil) continue;
         auto ref = p.handle.get();
         auto* actor = ref ? ref->As<RE::Actor>() : nullptr;
         if (!actor || actor->IsDisabled()) continue;
@@ -1380,7 +1380,9 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
             p.animWrites = 0;
         }
         // Getting into or out of power armor, then in furniture: the game places and animates it.
-        if (!suit(actor, p, s) && !seat(actor, p, s)) {
+        // Knocked off its feet (combat_fx.h): the game's physics has it until its player is up again.
+        const bool falling = std::chrono::steady_clock::now() < p.fallUntil;
+        if (!falling && !suit(actor, p, s) && !seat(actor, p, s)) {
             trackDrift(actor, p, s);
             move(actor, p, s);
             straighten(actor, p.tiltLogs);
@@ -2581,6 +2583,13 @@ std::vector<Puppets::StandIn> Puppets::standIns() {
     return out;
 }
 
+void Puppets::letFall(PlayerId owner, float seconds) {
+    const auto until = seconds > 0.f ? std::chrono::steady_clock::now() + std::chrono::milliseconds(static_cast<int>(seconds * 1000.f))
+                                     : std::chrono::steady_clock::time_point{};
+    for (auto& [id, p] : puppets_)
+        if (p.owner == owner) p.fallUntil = until;
+}
+
 std::vector<std::pair<PlayerId, RE::Actor*>> Puppets::bodies() {
     std::vector<std::pair<PlayerId, RE::Actor*>> out;
     for (auto& [id, p] : puppets_) {
@@ -2693,6 +2702,14 @@ bool scriptIsDismembered(RE::Actor* actor, const char* part, std::function<void(
 }
 bool scriptDismember(RE::Actor* actor, const char* part, bool explode) {
     return actor && part && fire(actor, "Dismember", RE::BSFixedString(part), explode, true, false);
+}
+
+bool scriptBloodyMess(RE::Actor* actor, const char* part) {
+    return actor && part && fire(actor, "Dismember", RE::BSFixedString(part), true, true, true);
+}
+
+bool scriptPushAway(RE::TESObjectREFR* from, RE::Actor* actor, float force) {
+    return from && actor && fire(from, "PushActorAway", actor, force);
 }
 
 bool scriptUseItem(RE::Actor* actor, std::uint32_t alchForm) {

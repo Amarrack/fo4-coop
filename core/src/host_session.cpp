@@ -290,6 +290,16 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         fx_[peer.id] = *fx;
         if (cb_.onPlayerFx) cb_.onPlayerFx(*fx);
         broadcast(*fx, peer.id);
+    } else if (auto* status = std::get_if<PlayerStatus>(&*msg)) {
+        const auto told = tidyStatus(std::move(*status), peer.id);  // a player speaks for itself only
+        status_[peer.id] = told;
+        if (cb_.onPlayerStatus) cb_.onPlayerStatus(told);
+        broadcast(told, peer.id);
+    } else if (auto* hit = std::get_if<CombatFx>(&*msg)) {
+        hit->player = peer.id;            // a player speaks for itself only
+        if (!validCombatFx(*hit)) return;
+        if (cb_.onCombatFx) cb_.onCombatFx(*hit);
+        broadcast(*hit, peer.id);
     } else if (auto* limbs = std::get_if<LimbsOff>(&*msg)) {
         limbs->player = peer.id;          // a player speaks for itself only
         // Limbs another game already reported off are no news.
@@ -539,6 +549,9 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
     // Who has a light on, which chems are at work in whom, whose time is slowed.
     for (const auto& [id, fx] : fx_)
         if (id != peer.id) sendTo(peer, fx);
+    // Whose limbs are crippled, who is irradiated, addicted or ill, and who holds which perks.
+    for (const auto& [id, status] : status_)
+        if (id != peer.id) sendTo(peer, status);
     // Limbs that came off and legendary enemies that mutated before this player came.
     for (const auto& [actor, limbs] : limbsOff_) sendTo(peer, LimbsOff{kNoPlayer, actor, limbs});
     for (const auto& [actor, spell] : mutated_) sendTo(peer, Mutation{actor, spell});
@@ -718,6 +731,7 @@ void HostSession::onLeave(ConnId conn) {
     if (cb_.onPlayerLeft) cb_.onPlayerLeft(id);
     area_.erase(id);
     fx_.erase(id);
+    status_.erase(id);
     // The one who left may have been the last one standing.
     down_.erase(id);
     checkWipe();
@@ -1182,6 +1196,17 @@ void HostSession::sendPlayerFx(bool light, float slow, std::vector<std::uint32_t
     PlayerFx fx{kHostPlayer, light, std::isfinite(slow) ? std::clamp(slow, kMinSlow, 1.0f) : 1.0f, std::move(chems)};
     fx_[kHostPlayer] = fx;
     broadcast(fx);
+}
+
+void HostSession::sendPlayerStatus(PlayerStatus status) {
+    auto told = tidyStatus(std::move(status), kHostPlayer);
+    status_[kHostPlayer] = told;
+    broadcast(told);
+}
+
+void HostSession::sendCombatFx(CombatFx fx) {
+    fx.player = kHostPlayer;
+    if (validCombatFx(fx)) broadcast(fx);
 }
 
 void HostSession::sendLimbsOff(std::uint32_t actor, std::uint32_t limbs) {

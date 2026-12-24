@@ -107,6 +107,12 @@ struct SessionCallbacks {
     std::function<void(const SettlementFact&)>           onFact;
     // Another player's light, chems or slowed time changed (or, on joining, how they stand).
     std::function<void(const PlayerFx&)>                 onPlayerFx;
+    // Another player's crippled limbs, radiation, addictions, illnesses or perks changed (or,
+    // on joining, how they stand): see PlayerStatus.
+    std::function<void(const PlayerStatus&)>             onPlayerStatus;
+    // Another player was staggered or knocked down, a perk of its went off, or its hit set
+    // something off (see CombatFx).
+    std::function<void(const CombatFx&)>                 onCombatFx;
     // Limbs came off an actor in another player's game (or had, before we joined): only the
     // limbs that are news to us are named.
     std::function<void(const LimbsOff&)>                 onLimbsOff;
@@ -291,6 +297,11 @@ public:
     std::size_t factsKept() const { return facts_.size(); }
     // Our own character's light, chems and slowed time, whenever they change: see PlayerFx.
     void sendPlayerFx(bool light, float slow, std::vector<std::uint32_t> chems);
+    // How our own character is, whenever that changes (`player` is filled in): see PlayerStatus.
+    void sendPlayerStatus(PlayerStatus status);
+    // Something that happened to our own character or that it did (`player` is filled in):
+    // see CombatFx. Not sent when it says nothing (validCombatFx).
+    void sendCombatFx(CombatFx fx);
     // Limbs our own game saw come off an actor (the host's id of it): see LimbsOff.
     void sendLimbsOff(std::uint32_t actor, std::uint32_t limbs);
     // One of our legendary enemies mutated: see Mutation.
@@ -454,6 +465,8 @@ private:
     void dropFactsOf(PlayerId maker, std::uint32_t ref);
     // Each player's light, chems and slowed time as last told: for whoever joins later.
     std::map<PlayerId, PlayerFx> fx_;
+    // Each player's status as last told: for whoever joins later.
+    std::map<PlayerId, PlayerStatus> status_;
     // The limbs each actor has lost (the sum of what every game reported), and the legendary
     // enemies that mutated: for whoever joins later or comes out of a loading screen.
     std::unordered_map<std::uint32_t, std::uint32_t> limbsOff_;
@@ -558,6 +571,11 @@ public:
     void sendFact(SettlementFact fact);
     // Our own character's light, chems and slowed time, whenever they change: see PlayerFx.
     void sendPlayerFx(bool light, float slow, std::vector<std::uint32_t> chems);
+    // How our own character is, whenever that changes (`player` is filled in): see PlayerStatus.
+    void sendPlayerStatus(PlayerStatus status);
+    // Something that happened to our own character or that it did (`player` is filled in):
+    // see CombatFx. Not sent when it says nothing (validCombatFx).
+    void sendCombatFx(CombatFx fx);
     // Limbs our own game saw come off an actor (the host's id of it): see LimbsOff.
     void sendLimbsOff(std::uint32_t actor, std::uint32_t limbs);
     // Our own character slept or waited `hours`: asks the host (see TimeSkip).

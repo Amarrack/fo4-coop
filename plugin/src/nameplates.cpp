@@ -14,6 +14,7 @@
 
 #include "diag.h"
 #include "puppets.h"
+#include "status.h"
 #include "ui_theme.h"
 
 namespace wp::plugin::nameplates {
@@ -195,9 +196,20 @@ void draw(const CoopStatus& st, float scale) {
         const float pad = std::max(1.f, std::round(scale));
         dl->AddRectFilled(ImVec2(x0 - pad, y0 - pad), ImVec2(x1 + pad, y1 + pad), IM_COL32(0, 0, 0, static_cast<int>(150 * alpha)));
         dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), ui::theme::hudDim(0.6f * alpha));
+        // Its status (status.h): radiation takes the far end of the bar, as on the game's own
+        // HUD, and a smaller line under the bar names crippled limbs, addictions and illnesses.
+        const auto condition = status::plateOf(p.owner);
+        const float radW = barW * std::clamp(condition.rads, 0.f, 1.f);
         if (health > 0.f)
-            dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + barW * health, y1),
+            dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + std::min(barW * health, barW - radW), y1),
                               withAlpha(low ? red : ui::theme::hud(1.f), alpha));
+        if (radW >= 1.f) dl->AddRectFilled(ImVec2(x1 - radW, y0), ImVec2(x1, y1), IM_COL32(150, 30, 20, static_cast<int>(230 * alpha)));
+        if (!condition.line.empty()) {
+            const float small = textSize * 0.8f;
+            const ImVec2 ls = font->CalcTextSizeA(small, FLT_MAX, 0.f, condition.line.c_str());
+            textShadowed(dl, font, small, ImVec2(std::round(sx - ls.x * 0.5f), std::round(y1 + gap)),
+                         withAlpha(IM_COL32(235, 190, 90, 255), alpha), alpha, condition.line.c_str());
+        }
 
         if (g_logged < 3) {
             ++g_logged;
