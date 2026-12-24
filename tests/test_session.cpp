@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <limits>
 
 #include "wp/session.h"
 
@@ -3278,4 +3279,78 @@ TEST_CASE("allies: a calmed creature is everyone's, wishes about a companion rea
     bad[2] = 9;  // no such kind
     CHECK(!decode(bad).has_value());
     CHECK(isReliable(AllyEvent{}));
+}
+
+TEST_CASE("hazards: a fire one game sees appear is told to every other game") {
+    std::vector<HazardSpawn> hostHeard, aHeard, bHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb;
+    hostCb.onHazard = [&](const HazardSpawn& h) { hostHeard.push_back(h); };
+    aCb.onHazard = [&](const HazardSpawn& h) { aHeard.push_back(h); };
+    bCb.onHazard = [&](const HazardSpawn& h) { bHeard.push_back(h); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    HazardSpawn fire;
+    fire.player = 9;  // a guest can't speak for someone else
+    fire.number = 1;
+    fire.base = 0x0010C3C7u;
+    fire.area = 0;
+    fire.pos = {-81600.0f, 88500.0f, 7800.0f};
+    fire.radius = 150.0f;
+    fire.lifetime = 12.5f;
+    a.sendHazard(fire);
+    pump();
+    fire.player = a.playerId();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK((hostHeard[0] == fire));
+    REQUIRE(bHeard.size() == 1);
+    CHECK((bHeard[0] == fire));
+    CHECK(aHeard.empty());  // not back to whoever said it
+
+    HazardSpawn gas = fire;
+    gas.number = 2;
+    gas.area = 0x0001F3A4u;
+    host.sendHazard(gas);
+    pump();
+    gas.player = kHostPlayer;
+    REQUIRE(aHeard.size() == 1);
+    CHECK((aHeard[0] == gas));
+    REQUIRE(bHeard.size() == 2);
+    CHECK(hostHeard.size() == 1);
+
+    // Nothing without a number or a record, nothing with a broken place.
+    HazardSpawn bad = fire;
+    bad.number = 0;
+    a.sendHazard(bad);
+    bad = fire;
+    bad.base = 0;
+    host.sendHazard(bad);
+    bad = fire;
+    bad.pos.x = std::numeric_limits<float>::quiet_NaN();
+    a.sendHazard(bad);
+    pump();
+    CHECK(hostHeard.size() == 1);
+    CHECK(bHeard.size() == 2);
+    CHECK_FALSE(decode(encode(bad)).has_value());
+
+    const auto back = decode(encode(gas));
+    REQUIRE(back.has_value());
+    CHECK((std::get<HazardSpawn>(*back) == gas));
+    CHECK(isReliable(HazardSpawn{}));
 }

@@ -513,6 +513,8 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (trade->to == id_ && trade->from != id_ && cb_.onTrade) cb_.onTrade(*trade);
     } else if (auto* ping = std::get_if<PartyPing>(&*msg)) {
         if (ping->player != id_ && cb_.onPartyPing) cb_.onPartyPing(*ping);
+    } else if (auto* hazard = std::get_if<HazardSpawn>(&*msg)) {
+        if (hazard->player != id_ && cb_.onHazard) cb_.onHazard(*hazard);
     } else if (auto* thrown = std::get_if<Thrown>(&*msg)) {
         if (thrown->player != id_ && cb_.onThrown) cb_.onThrown(*thrown);
     } else if (auto* built = std::get_if<WorkshopChange>(&*msg)) {
@@ -723,6 +725,10 @@ void ClientSession::sendPartyPing(PartyPing ping) {
     send(ping);
 }
 
+void ClientSession::sendHazard(HazardSpawn hazard) {
+    hazard.player = id_;
+    if (state_ == State::InSession && validHazard(hazard)) send(hazard);
+}
 void ClientSession::sendThrown(Thrown thrown) {
     if (state_ != State::InSession || !thrown.number || !validThrowPhase(thrown.phase)) return;
     thrown.player = id_;

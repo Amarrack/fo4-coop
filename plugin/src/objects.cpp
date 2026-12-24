@@ -2092,6 +2092,37 @@ int itemHere(std::uint32_t id) {
     return ref->parentCell && ref->Get3D() ? 1 : -1;
 }
 
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyHazards(float meters) {
+    // Not through nearbyRefs: a hazard is made while the game runs (an FF id) and need not
+    // have a model of its own (its fire is an effect).
+    std::vector<RE::NiPointer<RE::TESObjectREFR>> out;
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    if (g_cellProblem || !player || !player->parentCell) return out;
+    const float range = meters * kUnitsPerMeter;
+    const auto  here = player->GetPosition();
+    std::vector<RE::TESObjectCELL*> cells{player->parentCell};
+    for (const auto& s : Puppets::get().standIns())
+        if (s.actor->parentCell && std::find(cells.begin(), cells.end(), s.actor->parentCell) == cells.end() && cells.size() < 6)
+            cells.push_back(s.actor->parentCell);
+    for (auto* cell : cells) {
+        if (!tryLock(cell->spinLock)) continue;
+        if (cell->references.size() > 200000) {  // not a list: see scan()
+            cell->spinLock.unlock();
+            break;
+        }
+        for (const auto& r : cell->references) {
+            auto* ref = r.get();
+            if (!ref || !ref->Is(RE::ENUM_FORM_ID::kPHZD) || ref->IsDeleted() || ref->IsDisabled()) continue;
+            const auto p = ref->GetPosition();
+            const float d = std::sqrt((p.x - here.x) * (p.x - here.x) + (p.y - here.y) * (p.y - here.y) +
+                                      (p.z - here.z) * (p.z - here.z));
+            if (d <= range && out.size() < 200) out.push_back(r);
+        }
+        cell->spinLock.unlock();
+    }
+    return out;
+}
+
 std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyBreakables(float meters) {
     return nearbyRefs(meters, false, 600, [](RE::TESObjectREFR* ref, RE::TESBoundObject* base) {
         // Characters break in their own way (limbs, death), synced elsewhere.

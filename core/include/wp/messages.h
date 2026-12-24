@@ -26,6 +26,9 @@ inline constexpr std::uint16_t kProtocolVersion = 33;  // 33: a guest who drops 
                                                        //     living NPCs carry), ActorFate (who died where the host's game was not looking),
                                                        //     Stewards and NpcClaim (which player's game runs the NPCs of an area the host
                                                        //     has not loaded). 33 is left to the branches of the round before.
+                                                       //     HazardSpawn (fire, gas and radiation left behind by a weapon or a trap burn in
+                                                       //     every game); Shots are now sent by the plugin (same layout as before).
+                                                       //     33 is taken by other open branches (trade, drift check, rejoin ...)
                                                        // 32: FactionState (bounties and factions turned hostile are the same for the whole party);
                                                        //     StoryEvent (who talks to whom, what a talk changed in the world, the host's
                                                        //     scripted scenes, what was made at a crafting station);
@@ -139,6 +142,7 @@ enum class MsgType : std::uint8_t {
     ActorFate = 183,
     Stewards = 184,
     NpcClaim = 185,
+    HazardSpawn = 200,   // fixed number (200-209 kept for shots, sounds and hazards)
 };
 
 enum class RejectReason : std::uint8_t {
@@ -1331,6 +1335,29 @@ struct NpcClaim {
     bool          operator==(const NpcClaim&) const = default;
 };
 
+// Something that goes on burning, leaking or glowing where it was made: the fire a molotov
+// leaves, burning oil, a cloud of gas, a puddle of radiation from a weapon. The game that
+// saw it appear says so; every other game that has nothing of the kind at that place puts
+// the same one there, and each game then lets it burn out by its own clock. `base` is the
+// hazard's record, `number` counts up per sender (0 is never sent), `area` is the place
+// it is in as PlayerArea names places (0 = outdoors). The host fills in `player` for
+// guests and passes it on. Not kept for late joiners: these last seconds.
+struct HazardSpawn {
+    PlayerId      player = kNoPlayer;
+    std::uint16_t number = 0;
+    std::uint32_t base = 0;
+    std::uint32_t area = 0;
+    Vec3          pos;
+    float         radius = 0.0f;    // units, as the sender's game has it (0 = the record's own)
+    float         lifetime = 0.0f;  // seconds it still has to go there (0 = the record's own)
+    bool          operator==(const HazardSpawn&) const = default;
+};
+inline bool validHazard(const HazardSpawn& h) {
+    const auto ok = [](float v) { return v == v && v > -1.0e7f && v < 1.0e7f; };
+    return h.number && h.base && ok(h.pos.x) && ok(h.pos.y) && ok(h.pos.z) && ok(h.radius) && ok(h.lifetime) &&
+           h.radius >= 0.0f && h.lifetime >= 0.0f;
+}
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat, ActorSnapshot,
                              OwnershipChange, InteractRequest, InteractResult, HitEvent, Chat, Appearance,
                              Equipment, Ping, Pong, AnimEvent, NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves,
@@ -1346,7 +1373,8 @@ using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, H
                              PartyScaling,
                              PartyVote,
                              AllyEvent,
-                             ZoneStates, PlaceStates, NpcLoot, ActorFate, Stewards, NpcClaim>;
+                             ZoneStates, PlaceStates, NpcLoot, ActorFate, Stewards, NpcClaim,
+                             HazardSpawn>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

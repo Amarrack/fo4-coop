@@ -317,6 +317,14 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "collectible_fallback") s.collectibleFallback = toBool(val);
         else if (key == "sync_doors") s.syncDoors = toBool(val);
         else if (key == "sync_locks") s.syncLocks = toBool(val);
+        // A chain of its own, for the same reason as the next one.
+        if (key == "sync_shots") s.syncShots = toBool(val);
+        else if (key == "standin_shot_aim") s.standinShotAim = toBool(val);
+        else if (key == "standin_shot_fill") s.standinShotFill = toBool(val);
+        else if (key == "shot_impact_fill") s.shotImpactFill = toBool(val);
+        else if (key == "sync_hazards") s.syncHazards = toBool(val);
+        else if (key == "anim_event_retry") s.animEventRetry = splitList(val);
+        else if (key == "jump_watch") s.jumpWatch = toBool(val);
         // A new chain (a key matches one link only): MSVC refuses an else-if chain nested deeper than about 128.
         if (key == "sync_vendors") s.syncVendors = toBool(val);
         else if (key == "sync_crimes") s.syncCrimes = toBool(val);

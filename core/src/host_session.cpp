@@ -387,6 +387,10 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         ping->player = peer.id;           // a player speaks for itself only
         if (cb_.onPartyPing) cb_.onPartyPing(*ping);
         broadcast(*ping, peer.id);
+    } else if (auto* hazard = std::get_if<HazardSpawn>(&*msg)) {
+        hazard->player = peer.id;         // a player speaks for itself only
+        if (cb_.onHazard) cb_.onHazard(*hazard);
+        broadcast(*hazard, peer.id);
     } else if (auto* thrown = std::get_if<Thrown>(&*msg)) {
         if (!thrown->number) return;
         thrown->player = peer.id;         // a player speaks for itself only
@@ -941,6 +945,11 @@ void HostSession::sendPartyPing(PartyPing ping) {
     if (!validPingKind(ping.kind)) return;
     ping.player = kHostPlayer;
     broadcast(ping);
+}
+
+void HostSession::sendHazard(HazardSpawn hazard) {
+    hazard.player = kHostPlayer;
+    if (validHazard(hazard)) broadcast(hazard);
 }
 
 void HostSession::sendThrown(Thrown thrown) {

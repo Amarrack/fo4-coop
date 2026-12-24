@@ -298,6 +298,12 @@ struct Mapper {
     }
     void operator()(ActorFate& m) const { id(m.actor); }
     void operator()(NpcClaim& m) const { id(m.refForm); id(m.baseForm); }
+    void operator()(HazardSpawn& m) const {
+        id(m.base);
+        const int before = lost;
+        id(m.area);    // as PlayerArea
+        lost = before;
+    }
     void operator()(PartyPing& m) const {
         soft(m.ref);   // the marked enemy: without it the ping is a spot
         const int before = lost;

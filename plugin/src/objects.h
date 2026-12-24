@@ -99,6 +99,10 @@ std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyLocks(float meters);
 // The things of the world that break in stages (explosive barrels, cars, gas pumps, fusion
 // boxes...) loaded within `meters` of our own character. Game thread. (For destruction.h.)
 std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyBreakables(float meters);
+// What burns, leaks or glows (fire left by a molotov, a gas cloud, a radiation puddle) in
+// the cells our own character and the stand-ins are in, within `meters` of our character:
+// those the world was built with and those made while playing. Game thread. (For hazards.h.)
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyHazards(float meters);
 // For switches.h: what is loaded within `meters` of our own character, in its cell and the
 // cells other players and moving actors are in. `what` picks (kWatch... added up):
 //  - mines lying in the world (placed by the game's files; enabled, with 3D),

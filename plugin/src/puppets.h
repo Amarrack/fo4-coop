@@ -209,6 +209,18 @@ private:
         int   suitClimb = 0;              // seconds its climb in (stage 1) has been watched
         std::uint32_t suitHidden = 0;     // our frame switched off: its player wears the suit, the stand-in is not in
         int   suitRefits = 0;             // times its own AI took it out and it was put back
+        // One-off events of its player the stand-in refused and that are tried again
+        // (a reload, a jump, a landing): its animation was busy with something else.
+        struct Retry {
+            std::string name;
+            int         triesLeft = 0;
+            int         wait = 0;         // ticks until the next try
+        };
+        std::vector<Retry> retries;
+        int   airWant = -1;               // its player's last jump event: 1 took off or falls, 0 landed, -1 none lately
+        int   airSince = 0;               // ticks since that event
+        int   airOff = 0;                 // ticks its own animation has disagreed
+        int   airFixes = 0;               // corrections sent for this jump
     };
 
     void spawn(NetId id, const RemoteView& view);
@@ -225,6 +237,8 @@ private:
     void setSprint(RE::Actor* actor, Puppet& p, NetId id, bool on, const char* why);
     void applyGear(Puppet& p, RE::Actor* actor, const Equipment& gear);
     void pumpJobs(NetId id, Puppet& p);
+    void retryEvents(RE::Actor* actor, Puppet& p, NetId id);
+    void watchJump(RE::Actor* actor, Puppet& p, NetId id);
 
     std::uint32_t baseForm_ = 0x00020593;  // generic settler: the template for stand-ins
     std::unordered_map<NetId, Puppet> puppets_;
@@ -234,6 +248,8 @@ private:
     bool slideAiOff_ = true;
     RE::BSFixedString animMoveStart_, animMoveStop_;
     bool weaponDrawNative_ = true;
+    std::vector<std::string> eventRetry_;  // INI anim_event_retry, lower case
+    bool jumpWatch_ = true;                // INI jump_watch
     bool actionReplay_ = true;           // INI action_replay: sprint, draw, attack ... as game actions
     std::vector<RE::BSFixedString> gaitVars_;        // INI gait_vars
     int gaitValues_[4] = {0, 1, 1, 1};               // INI gait_values: walk, jog, run, sprint
@@ -350,6 +366,9 @@ bool scriptEnable(RE::TESObjectREFR* ref, bool on);
 // Whether a script of that name (or one extending it) is attached to the reference. Any thread.
 bool hasScript(RE::TESObjectREFR* ref, const char* className);
 bool scriptDelete(RE::TESObjectREFR* ref);
+// ObjectReference.PlayImpactEffect: from that node of `from`, along the direction given (world axes), the game looks
+// for a surface within `length` units and plays the set's effect for that surface there (mark, dust, sound).
+bool scriptPlayImpact(RE::Actor* from, RE::BGSImpactDataSet* set, const char* node, float dx, float dy, float dz, float length);
 bool scriptRestrain(RE::Actor* actor, bool on);
 // Actor.StartCombat(target, abPreferredTarget = true): the enemy turns on this target.
 bool scriptStartCombat(RE::Actor* enemy, RE::Actor* target);

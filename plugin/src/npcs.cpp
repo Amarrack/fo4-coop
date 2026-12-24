@@ -26,6 +26,7 @@
 #include "furniture.h"
 #include "main_thread.h"
 #include "looks.h"
+#include "hazards.h"
 #include "party_hits.h"
 #include "puppets.h"
 #include "shots.h"
@@ -2229,6 +2230,15 @@ void applyHit(std::uint32_t refForm, float fraction, NetId attacker) {
         if (logs++ < 200)
             LOG_D(Sync, "npcs: {:08X} ({}) hit by {} for {:.0f} inside that player's grenade blast: left out, our own game "
                         "counted the blast (health {:.0f})",
+                  refForm, nameOf(actor), by, points, before);
+        return;
+    }
+    // The same for the fire or gas that player's weapon left behind: our copy of it burns
+    // the actor in our game already (hazards.h).
+    if (hazards::inOthersHazard(actor) && points < before) {
+        if (logs++ < 200)
+            LOG_D(Sync, "npcs: {:08X} ({}) hit by {} for {:.0f} while it stands in a fire or cloud another player's game "
+                        "told us of: left out, our own copy burns it (health {:.0f})",
                   refForm, nameOf(actor), by, points, before);
         return;
     }
