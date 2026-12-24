@@ -51,6 +51,7 @@
 #include "wp/messages.h"
 #include "main_thread.h"
 #include "menu_pause.h"
+#include "menu_join.h"
 #include "ui_step.h"
 #include "vats.h"
 #include "npcs.h"
@@ -122,6 +123,7 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             if (settings.name == wp::plugin::Settings{}.name && !steamInfo.personaName.empty())
                 settings.name = steamInfo.personaName.substr(0, 32);
             wp::plugin::CoopService::get().configure(settings);
+            wp::plugin::menu_join::configure(settings);
             // Steam lobbies, invites and relay. An accepted invite joins that host.
             if (wp::plugin::steam::netInit()) {
                 wp::plugin::steam::checkCommandLine();
@@ -142,7 +144,16 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
                                                     "{}). They need to update the mod with the launcher.",
                                                     who, theirs, ours));
                 });
+                wp::plugin::steam::setJoinFailedHandler([](int response) {
+                    // EChatRoomEnterResponse: 2 gone, 4 full; the others are Steam's own refusals.
+                    wp::plugin::CoopService::get().joinProblem(
+                        response == 4   ? "Can't join: your friend's game is full."
+                        : response == 2 ? "Can't join: your friend is not hosting any more."
+                                        : std::format("Can't join: Steam did not let you into your friend's game (code {}). "
+                                                      "Ask them for an invite.", response));
+                });
                 wp::plugin::main_thread::everyFrame([] { wp::plugin::steam::pump(); });
+                wp::plugin::main_thread::everyFrame([] { wp::plugin::menu_join::onFrame(); });
             }
             if (settings.overlay) {
                 wp::plugin::overlay::install(settings.menuKey);
@@ -286,6 +297,7 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
                 wp::plugin::Puppets::get().checkOwnHeadSoon();     // our own head on our own screen (own_head_fix)
                 wp::plugin::intro_skip::afterLoad();               // radio stations in an older skipped game
             }
+            wp::plugin::menu_join::onGameStarted(msg->type == F4SE::MessagingInterface::kNewGame);
             wp::plugin::screen_fx::onGameLoaded(msg->type == F4SE::MessagingInterface::kNewGame);
             wp::plugin::npcs::afterLoad();  // undo what a save kept from an earlier session
             wp::plugin::talks::afterLoad();  // ... and NPCs it kept standing for a talk

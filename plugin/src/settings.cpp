@@ -444,6 +444,7 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "ping_seconds") s.pingSeconds = std::stof(val);
         else if (key == "ping_range") s.pingRange = std::stof(val);
         else if (key == "ping_ray") s.pingRay = toBool(val);
+        else if (key == "main_menu_join") s.mainMenuJoin = toBool(val);
         else if (key == "nameplates") s.nameplates = toBool(val);
         else if (key == "nameplate_fade_start") s.nameplateFadeStart = std::stof(val);
         else if (key == "nameplate_fade_end") s.nameplateFadeEnd = std::stof(val);

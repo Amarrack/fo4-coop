@@ -46,6 +46,8 @@ bool                g_keyWasDown = false;
 bool                g_mouseWasDown[3] = {};
 std::atomic<bool>   g_open = false;
 std::atomic<bool>   g_toggleRequest = false;
+bool                g_parked = false;       // the game's cursor is held in a corner (see parkGameCursor)
+std::int32_t        g_parkedFromX = 0, g_parkedFromY = 0;
 
 bool isInputMessage(UINT msg) {
     return (msg >= WM_KEYFIRST && msg <= WM_KEYLAST) || (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST);
@@ -97,7 +99,8 @@ void pollInput() {
     }
 
     // DirectInput can keep mouse buttons from arriving as window messages; poll them too.
-    if (g_open && focused) {
+    // Also for JOIN GAME on the main menu, which is clicked while the window is shut.
+    if ((g_open || ui::wantsMenuCursor()) && focused) {
         static constexpr int keys[3] = {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON};
         auto& io = ImGui::GetIO();
         for (int i = 0; i < 3; ++i) {
@@ -106,6 +109,46 @@ void pollInput() {
             g_mouseWasDown[i] = b;
         }
     }
+}
+
+bool mainMenuShowing() {
+    auto* gameUi = RE::UI::GetSingleton();
+    static const RE::BSFixedString kMainMenu{"MainMenu"};
+    return gameUi && gameUi->GetMenuOpen(kMainMenu);
+}
+
+// The main menu draws its own cursor, moved by the mouse on its own and not where Windows'
+// pointer is. Two things follow, both only on the main menu:
+//  - With our window shut, JOIN GAME is hovered and clicked with the game's cursor: its
+//    place is given to ImGui after the Win32 backend gave Windows' (the last one counts).
+//  - With our window open, ImGui draws a pointer of its own and the game's cursor would
+//    wander unseen over NEW, LOAD and QUIT and press them with every click in our window.
+//    It is held in the top right corner meanwhile, where the main menu has nothing, and put
+//    back where it was when the window shuts.
+void shareGameCursor() {
+    auto* cursor = RE::MenuCursor::GetSingleton();
+    auto& io = ImGui::GetIO();
+    if (!cursor || !mainMenuShowing()) {
+        g_parked = false;
+        return;
+    }
+    if (g_open) {
+        if (!g_parked) {
+            g_parked = true;
+            g_parkedFromX = cursor->cursorPosX;
+            g_parkedFromY = cursor->cursorPosY;
+        }
+        cursor->cursorPosX = static_cast<std::int32_t>(io.DisplaySize.x) - 4;
+        cursor->cursorPosY = 4;
+        return;
+    }
+    if (g_parked) {
+        g_parked = false;
+        cursor->cursorPosX = g_parkedFromX;
+        cursor->cursorPosY = g_parkedFromY;
+    }
+    if (ui::wantsMenuCursor())
+        io.AddMousePosEvent(static_cast<float>(cursor->cursorPosX), static_cast<float>(cursor->cursorPosY));
 }
 
 HRESULT WINAPI hookPresent(IDXGISwapChain* sc, UINT syncInterval, UINT flags) {
@@ -118,6 +161,7 @@ HRESULT WINAPI hookPresent(IDXGISwapChain* sc, UINT syncInterval, UINT flags) {
         pollInput();
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
+        shareGameCursor();
         ImGui::NewFrame();
         const float scale = std::max(1.0f, ImGui::GetIO().DisplaySize.y / 1080.0f);
         ui::draw(g_open, scale);

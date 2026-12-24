@@ -382,6 +382,8 @@ struct Settings {
     float         pingSeconds = 30.f;   // how long a marker stays
     float         pingRange = 200.f;    // m: how far away something can be marked
     bool          pingRay = true;       // use the game's ray pick to find where the line of sight ends
+    // JOIN GAME on the main menu (menu_join.h): friends who host, pick a character, load and join.
+    bool          mainMenuJoin = true;
     // Nameplates over the other players' heads (nameplates.h): name and health bar, fully
     // shown up to nameplateFadeStart meters away, fading out by nameplateFadeEnd.
     bool          nameplates = true;

@@ -53,7 +53,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [x] ✅ F6 co-op window: host, join, chat, party list, Debug tab
 - [x] ✅ Steam lobby, invites and Steam relay (no port forwarding)
 - [x] ✅ Direct IP fallback (ENet)
-- [ ] ⬜ Co-op screen on the main menu (today the F6 window does this job)
+- [ ] 🔨 Co-op screen on the main menu: JOIN GAME lists the Steam friends who host, takes one of your characters or a new one, loads it and joins by itself (untested in game); hosting still starts from the F6 window
 - [ ] 🔨 Join handshake: the protocol version and the official DLC are checked (INI `dlc_rule`); record ids are matched by plugin name, so other DLC or Creation Club content doesn't mix up ids. The game version and the rest of the mod list are not compared yet
 - [ ] ⬜ Mod-list check on joining, with a warning that names the differences
 - [ ] 🧪 Host's difficulty applied to guests and locked, Survival rules included (PR 12)

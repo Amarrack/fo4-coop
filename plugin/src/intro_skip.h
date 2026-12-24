@@ -23,6 +23,10 @@ void onNewGame();   // F4SE kNewGame: arms the skip if the intro is at its start
 void afterLoad();   // F4SE kPostLoadGame: a few seconds later, turns the radios on in a game
                     // an older build's skip left "still in the vault" (MQ102 stages 10, 15)
 
+// From the new game's start until the skipped character stands in Sanctuary and the skip
+// is finished. False when no skip is running (a loaded game, skip_intro = 0). Any thread.
+bool busy();
+
 // Runs one console command as if typed in the console (main thread only).
 void runConsole(const std::string& command);
 
