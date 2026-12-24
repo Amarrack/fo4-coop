@@ -265,6 +265,17 @@ struct Settings {
     bool                     syncChems = true;       // a stand-in takes the chems, drinks and food its player took
     bool                     chemSlowTime = false;   // false: in a session Jet and other slow-time chems don't slow time at all
     bool                     syncSlowTime = true;    // with chemSlowTime: the slowdown holds in every game, not just the taker's
+    bool                     syncSuitWear = true;    // a player's power armor wear is told to the party (suit.h)
+    bool                     suitPieces = true;      // ... a piece that broke comes off that player's stand-in too
+    bool                     suitCorePlate = true;   // ... the fusion core charge shows on that player's nameplate
+    bool                     suitCoreWarn = true;    // ... a line on screen when a friend's core runs low or is empty
+    bool                     syncJetpack = true;     // ... whether its jetpack is firing
+    bool                     jetpackSound = true;    // ... with the thrust sound at the stand-in
+    std::uint32_t            jetpackSoundForm = 0x0012440D; // ... the sound record (the game's OBJRocketPackLPM)
+    bool                     sharePapers = true;     // a holotape or note anyone finds, every player gets a copy of (papers.h)
+    bool                     paperNews = true;       // ... with a line on screen saying who found or plays what
+    bool                     holotapeListenTogether = true; // ... a holotape one player plays also plays for the players nearby
+    std::vector<std::uint32_t> paperSkip;            // ... records never shared
     bool                     syncGore = true;        // a limb that comes off an actor in one game comes off in every game
     bool                     syncAllies = true;      // a creature one player calms, frightens or incites is so in every game (allies.h)
     std::vector<int>         allyEffectKinds = {6, 7, 8, 10, 24, 38};  // ... the effect kinds told: calm, demoralize, frenzy, command, turn, rally

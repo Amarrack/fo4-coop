@@ -545,6 +545,22 @@ struct Encoder {
         w.writeU8(static_cast<std::uint8_t>(n));
         for (std::size_t i = 0; i < n; ++i) w.writeU32(m.chems[i]);
     }
+    void operator()(const SuitWear& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::SuitWear));
+        w.writeU8(m.player);
+        w.writeU8(static_cast<std::uint8_t>((m.inSuit ? 1 : 0) | (m.jet ? 2 : 0)));
+        w.writeU8(m.core);
+        const auto n = std::min(m.pieces.size(), kMaxSuitPieces);
+        w.writeU8(static_cast<std::uint8_t>(n));
+        for (std::size_t i = 0; i < n; ++i) w.writeU32(m.pieces[i]);
+    }
+    void operator()(const Paper& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::Paper));
+        w.writeU8(m.player);
+        w.writeU32(m.item);
+        w.writeU32(m.ref);
+        w.writeU8(static_cast<std::uint8_t>(m.what));
+    }
     void operator()(const LimbsOff& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::LimbsOff));
         w.writeU8(m.player);
@@ -1352,6 +1368,31 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             if (n > kMaxFxChems) return std::nullopt;
             for (int i = 0; i < n && !r.overflowed(); ++i) m.chems.push_back(r.readU32());
             out = std::move(m);
+            break;
+        }
+        case MsgType::SuitWear: {
+            SuitWear m;
+            m.player = r.readU8();
+            const auto bits = r.readU8();
+            if (bits > 3) return std::nullopt;
+            m.inSuit = (bits & 1) != 0;
+            m.jet = (bits & 2) != 0;
+            m.core = r.readU8();
+            const auto n = r.readU8();
+            if (n > kMaxSuitPieces) return std::nullopt;
+            for (int i = 0; i < n && !r.overflowed(); ++i) m.pieces.push_back(r.readU32());
+            out = std::move(m);
+            break;
+        }
+        case MsgType::Paper: {
+            Paper m;
+            m.player = r.readU8();
+            m.item = r.readU32();
+            m.ref = r.readU32();
+            const auto what = r.readU8();
+            if (what > static_cast<std::uint8_t>(PaperWhat::Read)) return std::nullopt;
+            m.what = static_cast<PaperWhat>(what);
+            out = m;
             break;
         }
         case MsgType::LimbsOff: {

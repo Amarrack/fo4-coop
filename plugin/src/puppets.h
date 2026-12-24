@@ -390,6 +390,11 @@ bool scriptSetPosition(RE::TESObjectREFR* ref, float x, float y, float z);
 // or taken off and out of its inventory. Game thread.
 bool equipItemLike(RE::Actor* a, const EquippedItem& item);
 bool takeOffItem(RE::Actor* a, std::uint32_t formId);
+// Power armor wear (suit.h). Whether the actor carries the item; and the engine's own equip
+// or unequip of an item it carries, which stays in its inventory either way (a broken armor
+// piece comes off the frame but stays with it).
+bool carriesItem(RE::Actor* a, std::uint32_t formId);
+bool wearCarried(RE::Actor* a, std::uint32_t formId, bool on);
 bool scriptSetAngle(RE::TESObjectREFR* ref, float ax, float ay, float az);
 // 1 = dynamic (the game's physics moves it), 2 = keyframed (gravity and bumps leave it alone).
 bool scriptSetMotionType(RE::TESObjectREFR* ref, int type);

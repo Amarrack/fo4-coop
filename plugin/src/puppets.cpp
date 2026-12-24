@@ -2028,6 +2028,14 @@ bool takeOffItem(RE::Actor* a, std::uint32_t formId) {
 }
 
 
+bool carriesItem(RE::Actor* a, std::uint32_t formId) { return hasItem(a, formId); }
+
+bool wearCarried(RE::Actor* a, std::uint32_t formId, bool on) {
+    if (!a || !hasItem(a, formId)) return false;
+    anim_spy::Origin origin("our gear change");
+    return nativeEquip(a, formId, on, false);
+}
+
 // Queues the calls that turn what the stand-in wears into what its player wears.
 void Puppets::applyGear(Puppet& p, RE::Actor* actor, const Equipment& sent) {
     // Power armor pieces come with the suit: a stand-in wears them by getting into its own

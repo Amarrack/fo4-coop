@@ -104,6 +104,8 @@ std::string msgTypeName(std::uint8_t type) {
         case MsgType::Encounter: return "Encounter";
         case MsgType::PlayerFx: return "PlayerFx";
         case MsgType::LimbsOff: return "LimbsOff";
+        case MsgType::SuitWear: return "SuitWear";
+        case MsgType::Paper: return "Paper";
         case MsgType::Mutation: return "Mutation";
         case MsgType::CampaignMark: return "CampaignMark";
         case MsgType::AllyEvent: return "AllyEvent";

@@ -36,6 +36,8 @@ std::chrono::steady_clock::time_point g_windowStart{};
 std::size_t                     g_inWindow = 0;
 bool                            g_floodLogged = false;
 
+std::atomic<bool> g_jetpack{false};  // our own character's jetpack is firing
+
 std::string lower(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return s;
@@ -51,6 +53,8 @@ bool thunk(Holder* self, const RE::BSFixedString& event) {
     if (name.size() > 64) return taken;
     const auto key = lower(name);
     if (!taken && key == "sneakstart") g_sneakRefused.fetch_add(1, std::memory_order_relaxed);
+    if (key == "jetpackstart" && taken) g_jetpack.store(true, std::memory_order_relaxed);
+    else if (key == "startupwarddrift") g_jetpack.store(false, std::memory_order_relaxed);
     bool first = false;
     bool queued = false;
     {
@@ -85,6 +89,9 @@ bool thunk(Holder* self, const RE::BSFixedString& event) {
 }
 
 }  // namespace
+
+bool jetpackFiring() { return g_jetpack.load(std::memory_order_relaxed); }
+void jetpackOver() { g_jetpack.store(false, std::memory_order_relaxed); }
 
 void configure(bool enabled, const std::vector<std::string>& skip) {
     g_enabled = enabled;

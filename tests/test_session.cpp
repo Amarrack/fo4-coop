@@ -3354,3 +3354,121 @@ TEST_CASE("hazards: a fire one game sees appear is told to every other game") {
     CHECK((std::get<HazardSpawn>(*back) == gas));
     CHECK(isReliable(HazardSpawn{}));
 }
+
+TEST_CASE("suit wear and papers: a player's power armor and the holotapes and notes found reach everyone, also who joins later") {
+    std::vector<SuitWear> hostWear, aWear, bWear, cWear;
+    std::vector<Paper>    hostPaper, aPaper, bPaper, cPaper;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb, cCb;
+    hostCb.onSuitWear = [&](const SuitWear& w) { hostWear.push_back(w); };
+    aCb.onSuitWear = [&](const SuitWear& w) { aWear.push_back(w); };
+    bCb.onSuitWear = [&](const SuitWear& w) { bWear.push_back(w); };
+    cCb.onSuitWear = [&](const SuitWear& w) { cWear.push_back(w); };
+    hostCb.onPaper = [&](const Paper& p) { hostPaper.push_back(p); };
+    aCb.onPaper = [&](const Paper& p) { aPaper.push_back(p); };
+    bCb.onPaper = [&](const Paper& p) { bPaper.push_back(p); };
+    cCb.onPaper = [&](const Paper& p) { cPaper.push_back(p); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb), c(*cNet, cfg("C", 7), cCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    const std::uint32_t helmet = 0x00154ABD, torso = 0x00154AC2, tape = 0x000F7437, note = 0x0001D0F5, tapeRef = 0x000F7440;
+    // A guest in a suit, jetpack firing, core at 43%: told as that guest's, whatever it claims.
+    a.sendSuitWear(SuitWear{kHostPlayer, true, true, 43, {helmet, torso}});
+    pump();
+    REQUIRE(hostWear.size() == 1);
+    CHECK((hostWear[0] == SuitWear{a.playerId(), true, true, 43, {helmet, torso}}));
+    CHECK(aWear.empty());
+    REQUIRE(bWear.size() == 1);
+    CHECK((bWear[0] == hostWear[0]));
+    // Its helmet breaks; a charge out of bounds counts as not known.
+    a.sendSuitWear(SuitWear{a.playerId(), true, false, 180, {torso}});
+    host.sendSuitWear(SuitWear{kNoPlayer, true, false, 0, {helmet}});
+    pump();
+    REQUIRE(bWear.size() == 3);
+    CHECK((hostWear[1] == SuitWear{a.playerId(), true, false, kNoCore, {torso}}));
+    REQUIRE(aWear.size() == 1);
+    CHECK((aWear[0] == SuitWear{kHostPlayer, true, false, 0, {helmet}}));
+
+    // A guest picks a holotape up from the world: everyone hears it once. The other guest
+    // picking up its own world copy of the same record is no news; a second world copy is.
+    a.sendPaper(tape, PaperWhat::Found, tapeRef);
+    pump();
+    REQUIRE(hostPaper.size() == 1);
+    CHECK((hostPaper[0] == Paper{a.playerId(), tape, tapeRef, PaperWhat::Found}));
+    REQUIRE(bPaper.size() == 1);
+    CHECK(aPaper.empty());
+    b.sendPaper(tape, PaperWhat::Found, tapeRef);
+    b.sendPaper(tape, PaperWhat::Found, 0);
+    b.sendPaper(0, PaperWhat::Found, 0);
+    pump();
+    CHECK(hostPaper.size() == 1);
+    CHECK(aPaper.empty());
+    b.sendPaper(tape, PaperWhat::Found, tapeRef + 1);
+    pump();
+    CHECK(hostPaper.size() == 2);
+    CHECK(aPaper.size() == 1);
+    // The host's save had a note before the session; it plays the tape, twice.
+    CHECK(host.sendPaper(note, PaperWhat::Found, true));
+    CHECK_FALSE(host.sendPaper(note, PaperWhat::Found, true));
+    CHECK(host.sendPaper(tape, PaperWhat::Read));
+    CHECK_FALSE(host.sendPaper(tape, PaperWhat::Read));
+    pump();
+    REQUIRE(aPaper.size() == 3);
+    CHECK((aPaper[1] == Paper{kNoPlayer, note, 0, PaperWhat::Found}));
+    CHECK((aPaper[2] == Paper{kHostPlayer, tape, 0, PaperWhat::Read}));
+    CHECK(host.papersKept() == 4);
+
+    // Who joins later hears how the suits stand and gets every paper, from nobody in particular.
+    c.join("host");
+    pump();
+    REQUIRE(cWear.size() == 2);
+    CHECK(std::any_of(cWear.begin(), cWear.end(), [&](const SuitWear& w) { return w == SuitWear{a.playerId(), true, false, kNoCore, {torso}}; }));
+    CHECK(std::any_of(cWear.begin(), cWear.end(), [&](const SuitWear& w) { return w.player == kHostPlayer && w.core == 0; }));
+    REQUIRE(cPaper.size() == 4);
+    CHECK(std::all_of(cPaper.begin(), cPaper.end(), [](const Paper& p) { return p.player == kNoPlayer; }));
+    CHECK((cPaper[0] == Paper{kNoPlayer, tape, tapeRef, PaperWhat::Found}));
+    CHECK((cPaper[3] == Paper{kNoPlayer, tape, 0, PaperWhat::Read}));
+    // A player who leaves takes its suit off the list.
+    a.leave();
+    pump();
+    std::vector<SuitWear> dWear;
+    SessionCallbacks dCb;
+    dCb.onSuitWear = [&](const SuitWear& w) { dWear.push_back(w); };
+    auto dNet = makeLoopbackTransport(hub);
+    ClientSession d(*dNet, cfg("D", 7), dCb);
+    d.join("host");
+    for (int i = 0; i < 3; ++i) {
+        pump();
+        d.update(now);
+    }
+    REQUIRE(dWear.size() == 1);  // only the host's
+    CHECK(dWear[0].player == kHostPlayer);
+
+    const auto wear = decode(encode(SuitWear{2, true, true, 99, {helmet, torso}}));
+    REQUIRE(wear.has_value());
+    CHECK((std::get<SuitWear>(*wear) == SuitWear{2, true, true, 99, {helmet, torso}}));
+    const auto paper = decode(encode(Paper{1, tape, tapeRef, PaperWhat::Read}));
+    REQUIRE(paper.has_value());
+    CHECK((std::get<Paper>(*paper) == Paper{1, tape, tapeRef, PaperWhat::Read}));
+    auto bad = encode(Paper{1, tape, tapeRef, PaperWhat::Read});
+    bad.back() = 9;
+    CHECK_FALSE(decode(bad).has_value());
+    CHECK(isReliable(SuitWear{}));
+    CHECK(isReliable(Paper{}));
+}

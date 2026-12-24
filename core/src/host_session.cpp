@@ -358,6 +358,23 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         fx_[peer.id] = *fx;
         if (cb_.onPlayerFx) cb_.onPlayerFx(*fx);
         broadcast(*fx, peer.id);
+    } else if (auto* wear = std::get_if<SuitWear>(&*msg)) {
+        wear->player = peer.id;           // a player speaks for itself only
+        if (wear->pieces.size() > kMaxSuitPieces) wear->pieces.resize(kMaxSuitPieces);
+        if (wear->core > 100) wear->core = kNoCore;
+        suits_[peer.id] = *wear;
+        if (cb_.onSuitWear) cb_.onSuitWear(*wear);
+        broadcast(*wear, peer.id);
+    } else if (auto* paper = std::get_if<Paper>(&*msg)) {
+        if (!validPaper(*paper)) return;
+        paper->player = peer.id;          // a player speaks for itself only
+        if (!notePaper(*paper)) return;
+        log(LogLevel::Info, std::format("host: player {} {} holotape or note {:08X}{}; the party is told ({} found so far)",
+                                        static_cast<int>(peer.id), paper->what == PaperWhat::Read ? "played or read" : "found",
+                                        paper->item, paper->ref ? std::format(" (world copy {:08X})", paper->ref) : std::string(),
+                                        paperIds_.size()));
+        if (cb_.onPaper) cb_.onPaper(*paper);
+        broadcast(*paper, peer.id);
     } else if (auto* limbs = std::get_if<LimbsOff>(&*msg)) {
         limbs->player = peer.id;          // a player speaks for itself only
         // Limbs another game already reported off are no news.
@@ -766,6 +783,14 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
     // Who has a light on, which chems are at work in whom, whose time is slowed.
     for (const auto& [id, fx] : fx_)
         if (id != peer.id) sendTo(peer, fx);
+    // Who is in power armor, with which pieces and how much fusion core left.
+    for (const auto& [id, wear] : suits_)
+        if (id != peer.id) sendTo(peer, wear);
+    // Every holotape and note the party has: the newcomer gets a copy of each.
+    for (auto p : papers_) {
+        p.player = kNoPlayer;
+        sendTo(peer, p);
+    }
     // Limbs that came off and legendary enemies that mutated before this player came.
     for (const auto& [actor, limbs] : limbsOff_) sendTo(peer, LimbsOff{kNoPlayer, actor, limbs});
     for (const auto& [actor, spell] : mutated_) sendTo(peer, Mutation{actor, spell});
@@ -1018,6 +1043,7 @@ void HostSession::onLeave(ConnId conn) {
     tellVotes(votes_.left(id, now_, votersNow()));
     area_.erase(id);
     fx_.erase(id);
+    suits_.erase(id);
     // The one who left may have been the last one standing.
     down_.erase(id);
     referees_.erase(id);
@@ -1663,6 +1689,33 @@ void HostSession::sendPlayerFx(bool light, float slow, std::vector<std::uint32_t
     PlayerFx fx{self_, light, std::isfinite(slow) ? std::clamp(slow, kMinSlow, 1.0f) : 1.0f, std::move(chems)};
     fx_[self_] = fx;
     broadcast(fx);
+}
+
+void HostSession::sendSuitWear(SuitWear wear) {
+    wear.player = kHostPlayer;
+    if (wear.pieces.size() > kMaxSuitPieces) wear.pieces.resize(kMaxSuitPieces);
+    if (wear.core > 100) wear.core = kNoCore;
+    suits_[kHostPlayer] = wear;
+    broadcast(wear);
+}
+
+bool HostSession::notePaper(const Paper& p) {
+    if (p.what == PaperWhat::Read) {
+        if (!papersRead_.insert(p.item).second) return false;
+    } else {
+        const bool newRecord = paperIds_.insert(p.item).second;
+        const bool newRef = p.ref && paperRefs_.insert(p.ref).second;
+        if (!newRecord && !newRef) return false;
+    }
+    if (papers_.size() < 8192) papers_.push_back(p);
+    return true;
+}
+
+bool HostSession::sendPaper(std::uint32_t item, PaperWhat what, bool before, std::uint32_t ref) {
+    const Paper p{before ? kNoPlayer : kHostPlayer, item, ref, what};
+    if (!validPaper(p) || !notePaper(p)) return false;
+    broadcast(p);
+    return true;
 }
 
 void HostSession::sendLimbsOff(std::uint32_t actor, std::uint32_t limbs) {

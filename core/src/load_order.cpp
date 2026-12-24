@@ -304,6 +304,8 @@ struct Mapper {
         id(m.area);    // as PlayerArea
         lost = before;
     }
+    void operator()(SuitWear& m) const { ids(m.pieces); }
+    void operator()(Paper& m) const { id(m.item); soft(m.ref); }
     void operator()(PartyPing& m) const {
         soft(m.ref);   // the marked enemy: without it the ping is a spot
         const int before = lost;
