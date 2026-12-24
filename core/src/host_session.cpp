@@ -21,6 +21,7 @@ const char* toString(RejectReason r) {
         case RejectReason::SessionFull: return "session is full";
         case RejectReason::Banned: return "you were removed from this session";
         case RejectReason::Malformed: return "bad handshake";
+        case RejectReason::DlcMismatch: return "the players own different DLC";
     }
     return "unknown";
 }
@@ -506,6 +507,19 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
         return reject(peer, RejectReason::ModVersionMismatch, "host runs " + cfg_.modVersion);
     if (hello.loadOrderHash != cfg_.loadOrderHash)
         return reject(peer, RejectReason::LoadOrderMismatch, "plugin lists differ");
+    const auto ourDlc = dlcMask(cfg_.loadOrder);
+    if (!cfg_.loadOrder.plugins.empty()) {
+        if (const auto why = dlcRefusal(ourDlc, hello.dlc, cfg_.dlcRule); !why.empty()) {
+            log(LogLevel::Info, std::format("host: '{}' has other DLC than we do (ours: {}; theirs: {}) and dlc_rule = {} "
+                                            "doesn't allow it",
+                                            hello.name, dlcList(ourDlc), dlcList(hello.dlc), static_cast<int>(cfg_.dlcRule)));
+            return reject(peer, RejectReason::DlcMismatch, why);
+        }
+        if (ourDlc != hello.dlc)
+            log(LogLevel::Warn, std::format("host: '{}' joins with other DLC than ours (ours: {}; theirs: {}); allowed by "
+                                            "dlc_rule = {}. What their game lacks they cannot see",
+                                            hello.name, dlcList(ourDlc), dlcList(hello.dlc), static_cast<int>(cfg_.dlcRule)));
+    }
 
     // Whose seat? Someone who was in this session before and shows the seat's key is the
     // same player again; anyone else gets a free one.
@@ -596,6 +610,9 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
     w.session = sessionId_;
     w.key = seat.key;
     w.resumed = resumed;
+    w.dlc = ourDlc;
+    w.dlcRule = static_cast<std::uint8_t>(cfg_.dlcRule);
+    w.plugins = cfg_.loadOrder.plugins;
     w.players.push_back({self_, cfg_.playerName});
     for (auto& [c, p] : peers_)
         if (p.id != kNoPlayer && p.id != slot) w.players.push_back({p.id, p.name});

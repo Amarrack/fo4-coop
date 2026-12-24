@@ -15,7 +15,8 @@ add_library(wp_core STATIC
   src/anim_filter.cpp
   src/save_book.cpp
   src/drift.cpp
-  src/trade.cpp)
+  src/trade.cpp
+  src/load_order.cpp)
 
 target_include_directories(wp_core PUBLIC include)
 target_include_directories(wp_core PRIVATE ${enet_SOURCE_DIR}/include)

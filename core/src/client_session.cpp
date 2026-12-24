@@ -57,6 +57,7 @@ void ClientSession::sendHello() {
     // Our game went on running since the host last heard us: only tell us what we missed.
     h.resume = state_ == State::Reconnecting;
     h.listenPort = cfg_.listenPort;
+    h.dlc = dlcMask(cfg_.loadOrder);
     send(h);
 }
 
@@ -143,6 +144,15 @@ Takeover ClientSession::takeover() const {
     t.difficulty = hostDifficulty_;
     t.goodbye = goodbye_;
     t.state = backup_;
+    // The old host's copy names records by the old host's numbers. With another load order
+    // here (plugins numbered differently, see load_order.h) those would be the wrong records
+    // in our game, so the copy is left out and the records start anew.
+    if (!toLocal_.identity() && !t.state.empty()) {
+        log(LogLevel::Warn, std::format("guest: the old host's copy of its records ({} bytes) uses its own plugin numbers, "
+                                        "which differ from ours; not taken over",
+                                        t.state.size()));
+        t.state.clear();
+    }
     t.area = ownArea_.value_or(0);
     t.down = ownDown_;
     t.fx = ownFx_;
@@ -255,10 +265,43 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         return;
     }
 
+    if (!mapForms(*msg, toLocal_)) {
+        // About a record of a plugin our game doesn't have (a DLC the host owns and we don't).
+        if (++lostIn_ <= 20 || lostIn_ % 500 == 0)
+            log(LogLevel::Info, std::format("guest: {} from the host is about something our game doesn't have (a plugin "
+                                            "we lack); left out ({} so far)",
+                                            msgTypeName(bytes[0]), lostIn_));
+        return;
+    }
+
     if (auto* w = std::get_if<Welcome>(&*msg)) {
         const bool back = state_ == State::Reconnecting;
         const bool moved = back && w->hostId != hostId_;
         const PlayerId was = id_;
+        hostDlc_ = w->dlc;
+        {
+            LoadOrder hosts;
+            hosts.plugins = w->plugins;
+            toLocal_ = FormMap::between(hosts, cfg_.loadOrder);
+            toHost_ = FormMap::between(cfg_.loadOrder, hosts);
+            auto names = [](const std::vector<std::string>& v) {
+                std::string out;
+                for (std::size_t i = 0; i < v.size() && i < 40; ++i) out += (i ? ", " : "") + v[i];
+                if (v.size() > 40) out += std::format(" and {} more", v.size() - 40);
+                return out.empty() ? std::string("none") : out;
+            };
+            log(LogLevel::Info, std::format("guest: load orders: host {} plugins (DLC: {}), ours {} (DLC: {}); {}",
+                                            hosts.plugins.size(), dlcList(hostDlc_), cfg_.loadOrder.plugins.size(),
+                                            dlcList(dlcMask(cfg_.loadOrder)),
+                                            hosts.plugins.empty() || cfg_.loadOrder.plugins.empty()
+                                                ? "a list is empty, record ids are used as they come"
+                                                : toLocal_.identity() && toHost_.identity()
+                                                      ? "the same plugins with the same numbers, record ids need no matching"
+                                                      : std::format("{} plugins have another number here and are matched by name; "
+                                                                    "the host has and we lack: {}; we have and the host lacks: {}",
+                                                                    toLocal_.renumbered(), names(toLocal_.missing()),
+                                                                    names(toHost_.missing()))));
+        }
         state_ = State::InSession;
         players_.clear();
         id_ = w->yourId;
@@ -798,6 +841,23 @@ void ClientSession::send(const Message& msg) {
     if (!conn_) return;
     // Before the host welcomed us (and while we try to get back in) only Hello goes out.
     if (state_ != State::InSession && !std::holds_alternative<Hello>(msg)) return;
+    if (!toHost_.identity()) {
+        // Record ids leave in the host's numbering.
+        Message hosts = msg;
+        if (!mapForms(hosts, toHost_)) {
+            if (++lostOut_ <= 20 || lostOut_ % 500 == 0)
+                log(LogLevel::Info, std::format("guest: a {} of ours is about something the host's game doesn't have (a "
+                                                "plugin it lacks); not sent ({} so far)",
+                                                msgTypeName(encode(msg)[0]), lostOut_));
+            return;
+        }
+        sendEncoded(hosts);
+        return;
+    }
+    sendEncoded(msg);
+}
+
+void ClientSession::sendEncoded(const Message& msg) {
     const auto bytes = encode(msg);
     const auto ch = isReliable(msg) ? Channel::Reliable : Channel::Unreliable;
     meter_.countOut(bytes);

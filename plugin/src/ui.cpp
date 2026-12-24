@@ -366,7 +366,9 @@ void drawPartyFrames(const CoopStatus& st, float scale) {
         for (const auto* m : others) {
             const auto label = std::format("{}{}{}{}{}", m->isHost ? "* " : "", m->name.empty() ? "(unnamed)" : m->name,
                                            m->down ? "  [DOWN]" : "", m->sneaking && !m->down ? "  [HIDDEN]" : "",
-                                           m->elsewhere ? "  [ELSEWHERE]" : "");
+                                           !m->elsewhere ? std::string()
+                                           : m->where.empty() ? std::string("  [ELSEWHERE]")
+                                                              : std::format("  [IN {}]", m->where));
             ImGui::TextUnformatted(label.c_str());
             healthBar(m->health, 200.f * scale, 14.f * scale);
             ImGui::Spacing();

@@ -10,6 +10,7 @@
 
 #include "crash_log.h"
 #include "diag.h"
+#include "dlc.h"
 #include "intro_skip.h"
 #include "overlay.h"
 #include "party_hits.h"
@@ -34,6 +35,7 @@ std::atomic<bool>          g_on{true}, g_ownDown{false}, g_busy{false};
 std::atomic<std::uint32_t> g_downMask{0};   // one bit per other player who is down
 int   g_key = 0x48;                         // H
 float g_reviveHealth = 30.f;                // percent of full health after a revive, and what a stimpak heals
+bool  g_dlcRespawn = true;                 // INI dlc_respawn: regroup inside the DLC region the party fell in
 float g_wipeCaps = 10.f;                    // percent of our caps left where we fell
 float g_giveUpSec = 3.f;
 float g_range = 3.f;                        // meters to a partner for the key
@@ -152,7 +154,7 @@ void readBenches() {
                 if (!form || !form->Is(RE::ENUM_FORM_ID::kREFR)) continue;
                 auto* ref = form->As<RE::TESObjectREFR>();
                 auto* base = ref ? ref->GetObjectReference() : nullptr;
-                if (base && base->GetFormID() == kWorkbench) g_benches.push_back(form->GetFormID());
+                if (base && dlc::isWorkbenchBase(base->GetFormID())) g_benches.push_back(form->GetFormID());
             }
         }
     }
@@ -174,9 +176,13 @@ bool ownedByPlayer(RE::TESObjectREFR* ref) {
 
 // The settlement our player owns that is nearest to `from` (a spot outdoors in worldspace
 // `world`), as its workbench's id; `known` false = there is nothing to measure from.
-// Sanctuary's workbench when no owned settlement can be reached from there.
+// The Commonwealth, Far Harbor's island and Nuka-World are regions of their own: the party
+// regroups in the one it fell in. With no settlement owned there, that is where everyone
+// first arrives in a DLC's region (the dock, the station), and Sanctuary's workbench in
+// the Commonwealth.
 std::uint32_t pickPlace(const RE::NiPoint3& from, std::uint32_t world, bool known, const char* forWhom) {
     if (!g_benchesRead) readBenches();
+    const auto region = dlc::regionOfWorld(world);
     std::uint32_t best = 0;
     float bestDist = 0.f;
     int owned = 0, elsewhere = 0;
@@ -190,8 +196,10 @@ std::uint32_t pickPlace(const RE::NiPoint3& from, std::uint32_t world, bool know
         auto* cell = ref->parentCell;
         const bool indoors = cell && cell->IsInterior();
         const std::uint32_t itsWorld = cell && !indoors && cell->worldSpace ? cell->worldSpace->GetFormID() : 0u;
-        // Only a settlement outdoors in the same world counts as near.
-        const bool reachable = !indoors && (!world || !itsWorld || itsWorld == world);
+        // Only a settlement outdoors in the same world counts as near; one in another world
+        // of the same region (Nuka-World's market) is at least in reach.
+        const bool sameWorld = !world || !itsWorld || itsWorld == world;
+        const bool reachable = !indoors && (sameWorld || (known && dlc::regionOfWorld(itsWorld) == region));
         const float meters = std::sqrt((pos.x - from.x) * (pos.x - from.x) + (pos.y - from.y) * (pos.y - from.y)) / kUnitsPerMeter;
         if (ownedList.size() < 600)
             ownedList += std::format("{:08X} ({}{:.0f} m), ", id, indoors ? "indoors, " : reachable ? "" : "another world, ", meters);
@@ -204,15 +212,36 @@ std::uint32_t pickPlace(const RE::NiPoint3& from, std::uint32_t world, bool know
             if (!best || id == kSanctuaryBench) best = id;
             continue;
         }
-        if (!best || meters < bestDist) {
+        // Distances only mean something inside one world.
+        const float dist = sameWorld ? meters : id == kSanctuaryBench ? 0.9e9f : 1.0e9f;
+        if (!best || dist < bestDist) {
             best = id;
-            bestDist = meters;
+            bestDist = dist;
         }
     }
-    LOG_I(Sync, "life: respawn place for {}: {} settlements owned [{}], {} of them not reachable from here; picked {:08X}{}",
-          forWhom, owned, ownedList.empty() ? "none" : ownedList, elsewhere, best ? best : kSanctuaryBench,
-          !best ? " (Sanctuary: nothing owned in reach)" : known ? std::format(" ({:.0f} m away)", bestDist) : " (no position to measure from)");
-    return best ? best : kSanctuaryBench;
+    // Nothing owned in reach: the region's own arrival point, when it has one.
+    std::uint32_t fallback = kSanctuaryBench;
+    const char* fallbackName = "Sanctuary";
+    if (known && g_dlcRespawn) {
+        if (const auto arrival = dlc::arrivalPlace(region)) {
+            auto* form = RE::TESForm::GetFormByID(arrival);
+            if (form && form->As<RE::TESObjectREFR>()) {
+                fallback = arrival;
+                fallbackName = region == dlc::Region::FarHarbor ? "Far Harbor's dock" : "Nuka-Station";
+            } else {
+                LOG_W(Sync, "life: the arrival marker {:08X} of {} isn't in our game; Sanctuary instead", arrival,
+                      dlc::regionName(region));
+            }
+        }
+    }
+    LOG_I(Sync, "life: respawn place for {} (fell in {}, world {:08X}): {} settlements owned [{}], {} of them not reachable "
+                "from here; picked {:08X}{}",
+          forWhom, known ? dlc::regionName(region) : "a place not known", world, owned, ownedList.empty() ? "none" : ownedList,
+          elsewhere, best ? best : fallback,
+          !best ? std::format(" ({}: nothing owned in reach)", fallbackName)
+                : known && bestDist < 1.0e8f ? std::format(" ({:.0f} m away)", bestDist)
+                : known ? " (in another part of this region)" : " (no position to measure from)");
+    return best ? best : fallback;
 }
 
 // ---- our own character ------------------------------------------------------------------
@@ -610,6 +639,7 @@ void configure(const Settings& s) {
     g_reviveHealth = s.reviveHealth;
     g_instant = s.reviveInstant;
     g_wipeCaps = s.wipeCaps;
+    g_dlcRespawn = s.dlcRespawn;
     g_giveUpSec = (std::max)(1.f, s.giveUpSeconds);
     g_range = (std::max)(1.f, s.reviveRange);
     static bool logged = false;

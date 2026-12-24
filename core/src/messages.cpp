@@ -133,6 +133,7 @@ struct Encoder {
         w.writeU8(m.was);
         w.writeBool(m.resume);
         w.writeU16(m.listenPort);
+        w.writeU8(m.dlc);
     }
     void operator()(const Succession& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::Succession));
@@ -165,6 +166,14 @@ struct Encoder {
         w.writeU64(m.session);
         w.writeU64(m.key);
         w.writeBool(m.resumed);
+        w.writeU8(m.dlc);
+        w.writeBits(m.dlcRule, 2);
+        w.writeU16(static_cast<std::uint16_t>(m.plugins.size()));
+        for (const auto& p : m.plugins) {
+            w.writeBits(p.light ? 1 : 0, 1);
+            w.writeBits(p.index, 12);
+            w.writeString(p.name);
+        }
     }
     void operator()(const Reject& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::Reject));
@@ -708,6 +717,7 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.was = r.readU8();
             m.resume = r.readBool();
             m.listenPort = r.readU16();
+            m.dlc = r.readU8();
             out = m;
             break;
         }
@@ -754,6 +764,19 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.key = r.readU64();
             m.resumed = r.readBool();
             if (m.hostId >= kMaxPlayers) return std::nullopt;
+            m.dlc = r.readU8();
+            m.dlcRule = static_cast<std::uint8_t>(r.readBits(2));
+            if (m.dlcRule > 2) return std::nullopt;
+            const auto plugins = r.readU16();
+            if (plugins > kMaxPlugins) return std::nullopt;
+            for (int i = 0; i < plugins && !r.overflowed(); ++i) {
+                PluginEntry p;
+                p.light = r.readBits(1) != 0;
+                p.index = static_cast<std::uint16_t>(r.readBits(12));
+                p.name = r.readString();
+                if (p.name.size() > kMaxPluginName || (!p.light && p.index > 0xFD)) return std::nullopt;
+                m.plugins.push_back(std::move(p));
+            }
             out = m;
             break;
         }

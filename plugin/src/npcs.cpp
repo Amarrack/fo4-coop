@@ -1,5 +1,7 @@
 #include "npcs.h"
 #include "diag.h"
+#include "dlc.h"
+#include "intro_skip.h"
 #include "objects.h"
 #include "throwables.h"
 
@@ -66,6 +68,7 @@ std::atomic<bool> g_health{true};   // npc_health: guests show the host's health
 std::atomic<bool> g_deaths{true};   // npc_deaths: an actor dead on the host dies on guests
 std::atomic<bool> g_damage{true};   // npc_damage: a guest's own hits are sent to the host
 std::atomic<bool> g_playerDamage{true};  // player_damage
+std::atomic<bool> g_robotParts{true};    // robot_parts: a robot's built-in parts (Automatron) follow the host's too
 std::atomic<bool> g_gearOn{true};        // npc_gear: guests' copies wear and hold what the host's do
 std::atomic<bool> g_spawned{true};       // npc_spawned: actors created while playing are sent / placed too
 std::atomic<bool> g_suppress{true};      // npc_suppress_local: a guest hides the actors only its own game created
@@ -106,8 +109,21 @@ bool isDead(const RE::Actor* a) { return a->lifeState == 1 || a->lifeState == 2;
 
 // What an actor wears and holds (playable weapons and armour, each with its parts), in one
 // order on every PC so two lists can be compared.
+// The parts built into the actor itself: an Automatron robot is put together from object
+// mods on its own reference (head, torso, arms, legs, weapons, paint). Empty for everyone
+// else, and when Automatron isn't loaded.
+std::vector<std::uint32_t> partsOf(RE::Actor* actor) {
+    std::vector<std::uint32_t> out;
+    if (!g_robotParts || !dlc::has(Dlc::Automatron) || !actor || !actor->extraList) return out;
+    if (auto* inst = actor->extraList->GetByType<RE::BGSObjectInstanceExtra>())
+        for (const auto& m : inst->GetIndexData())
+            if (!m.disabled && out.size() < kMaxModsPerItem) out.push_back(m.objectID);
+    return out;
+}
+
 std::vector<EquippedItem> gearOf(RE::Actor* actor) {
     auto items = looks::readEquipment(actor).items;
+    if (auto parts = partsOf(actor); !parts.empty()) items.push_back({kActorPartsForm, std::move(parts)});
     for (auto& it : items) std::sort(it.mods.begin(), it.mods.end());
     std::sort(items.begin(), items.end(),
               [](const EquippedItem& a, const EquippedItem& b) { return a.form != b.form ? a.form < b.form : a.mods < b.mods; });
@@ -273,6 +289,7 @@ void configure(const Settings& s) {
     g_playerDamage = s.playerDamage;
     g_spawned = s.npcSpawned;
     g_gearOn = s.npcGear;
+    g_robotParts = s.robotParts;
     g_suppress = s.npcSuppressLocal;
     g_restrain = s.npcRestrain;
     g_flingGuard = s.npcFlingGuard;
@@ -1177,7 +1194,11 @@ void dressLike(Mirror& m, NetId id, RE::Actor* actor, clock::time_point now) {
         m.gearMatched = false;
     }
     const auto& wanted = want->second.items;
-    const auto worn = gearOf(actor);
+    auto worn = gearOf(actor);
+    // The host tells a robot's parts only when it has some to tell (robot_parts on, Automatron
+    // loaded there): without them ours are not compared.
+    if (std::none_of(wanted.begin(), wanted.end(), [](const EquippedItem& e) { return e.form == kActorPartsForm; }))
+        std::erase_if(worn, [](const EquippedItem& e) { return e.form == kActorPartsForm; });
     if (worn == wanted) {
         if (!m.gearMatched && m.gearTries > 0 && g_gearLogs < 200) {
             ++g_gearLogs;
@@ -1196,14 +1217,45 @@ void dressLike(Mirror& m, NetId id, RE::Actor* actor, clock::time_point now) {
         return std::find(list.begin(), list.end(), it) != list.end();
     };
     std::string off, on;
+    // A robot's own parts: what the host's has and ours lacks is attached; only once
+    // nothing is missing, what ours has beyond that is taken off (a new head replaces the
+    // old one by itself). Both through the console, on our copy's reference.
+    const auto partsIn = [](const std::vector<EquippedItem>& list) -> const std::vector<std::uint32_t>* {
+        for (const auto& e : list)
+            if (e.form == kActorPartsForm) return &e.mods;
+        return nullptr;
+    };
+    if (const auto* hosts = partsIn(wanted)) {
+        static const std::vector<std::uint32_t> kNone;
+        const auto* ours = partsIn(worn);
+        if (!ours) ours = &kNone;
+        const auto target = std::format("\"{:08X}\"", actor->GetFormID());
+        int attached = 0, removed = 0;
+        for (const auto mod : *hosts)
+            if (std::find(ours->begin(), ours->end(), mod) == ours->end() && RE::TESForm::GetFormByID(mod)) {
+                intro_skip::runConsole(std::format("{}.amod {:08X}", target, mod));
+                ++attached;
+            }
+        if (!attached)
+            for (const auto mod : *ours)
+                if (std::find(hosts->begin(), hosts->end(), mod) == hosts->end()) {
+                    intro_skip::runConsole(std::format("{}.rmod {:08X}", target, mod));
+                    ++removed;
+                }
+        if (attached || removed) {
+            on += std::format(" robot parts: {} attached, {} taken off (host's has {}, ours had {})", attached, removed,
+                              hosts->size(), ours->size());
+            g_gearPieces += static_cast<std::uint64_t>(attached + removed);
+        }
+    }
     for (const auto& w : worn)
-        if (!has(wanted, w)) {
+        if (w.form != kActorPartsForm && !has(wanted, w)) {
             takeOffItem(actor, w.form);
             off += std::format(" {:08X}", w.form);
             ++g_gearPieces;
         }
     for (const auto& w : wanted)
-        if (!has(worn, w)) {
+        if (w.form != kActorPartsForm && !has(worn, w)) {
             const bool ok = equipItemLike(actor, w);
             on += std::format(" {:08X}{}{}", w.form, w.mods.empty() ? "" : std::format(" ({} parts)", w.mods.size()),
                               ok ? "" : " REFUSED");

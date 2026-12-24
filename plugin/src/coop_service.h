@@ -22,6 +22,7 @@ struct PartyMember {
     bool        sneaking = false;
     bool        down = false;   // out of health, waiting for a stimpak
     bool        elsewhere = false;  // in another area than us (indoors while we are outdoors, ...)
+    std::string where;              // elsewhere in a DLC's region: its name ("Far Harbor"), else empty
 };
 
 struct CoopStatus {

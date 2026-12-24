@@ -54,7 +54,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [x] ✅ Steam lobby, invites and Steam relay (no port forwarding)
 - [x] ✅ Direct IP fallback (ENet)
 - [ ] ⬜ Co-op screen on the main menu (today the F6 window does this job)
-- [ ] 🔨 Join handshake: the protocol version is checked; the game version and load order are not compared yet
+- [ ] 🔨 Join handshake: the protocol version and the official DLC are checked (INI `dlc_rule`); record ids are matched by plugin name, so other DLC or Creation Club content doesn't mix up ids. The game version and the rest of the mod list are not compared yet
 - [ ] ⬜ Mod-list check on joining, with a warning that names the differences
 - [ ] 🧪 Host's difficulty applied to guests and locked, Survival rules included (PR 12)
 - [ ] ⬜ Host's save sent to joining guests, with a progress bar
@@ -225,6 +225,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] 🔨 Settlement attacks and Minutemen radiant quests rolled by the host's game only, an attack started at the same settlement in a guest's game; built, untested
 - [ ] 🔨 Crafting shared (`sync_crafting`, protocol 32): what a player makes or modifies at a station is told to the others; a guest's crafting takes its components out of the host's workbench (`workshop_materials`). Built, untested
 - [ ] ⬜ Party stash: a supply crate in every owned settlement
+- [ ] 🧪 DLC: Far Harbor and Nuka-World as regions of their own (respawn there, DLC settlements, party frame says where a partner is), Automatron robot parts on guests' copies, players with different DLC (see [DLC.md](DLC.md))
 - [ ] ⬜ Power armor: damage, fusion cores, paint and mods
 - [ ] ⬜ Shared Vertibird and vehicle rides (one on the minigun)
 - [ ] ⬜ Co-op perk tab

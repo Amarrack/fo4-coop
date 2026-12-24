@@ -15,6 +15,8 @@ inline constexpr std::uint16_t kProtocolVersion = 33;  // 33: a guest who drops 
                                                        //     the session's number and the seat's key; Welcome names the host's player id);
                                                        //     the session goes on when the host leaves (Succession, HandoverState, HostHandover)
                                                        //     PartyScaling (the host's enemy scaling rules for the party size)
+                                                       //     Hello.dlc, Welcome.dlc/dlcRule/plugins (who owns which DLC is checked on joining; ids
+                                                       //     are matched by plugin name, see load_order.h); RejectReason::DlcMismatch
                                                        // 32: FactionState (bounties and factions turned hostile are the same for the whole party);
                                                        //     StoryEvent (who talks to whom, what a talk changed in the world, the host's
                                                        //     scripted scenes, what was made at a crafting station);
@@ -130,6 +132,7 @@ enum class RejectReason : std::uint8_t {
     SessionFull,
     Banned,
     Malformed,
+    DlcMismatch,   // the players own different DLC and the host's rule (dlc_rule) doesn't allow that
 };
 
 enum class InteractAction : std::uint8_t {
@@ -159,6 +162,18 @@ struct Hello {
     // The UDP port our game would listen on if the session were handed to us (direct IP;
     // over Steam the host knows our address already). 0 = we can't host.
     std::uint16_t listenPort = 0;
+    std::uint8_t  dlc = 0;         // which official DLC this game has loaded (one bit per wp::Dlc, load_order.h)
+};
+
+// One plugin of a load order: the number the game gave it (full plugins 00..FD, light
+// ones their own 000..FFF behind FE) and its file name.
+inline constexpr std::size_t kMaxPlugins = 4500;
+inline constexpr std::size_t kMaxPluginName = 160;
+struct PluginEntry {
+    std::uint16_t index = 0;
+    bool          light = false;
+    std::string   name;
+    bool          operator==(const PluginEntry&) const = default;
 };
 
 struct PlayerInfo {
@@ -189,6 +204,11 @@ struct Welcome {
     // We came back into a seat we held before, and said our game went on running: the host
     // told us only what happened while we were away.
     bool                    resumed = false;
+    // The host's DLC (as Hello::dlc), its rule for guests with other DLC (wp::DlcRule) and
+    // its whole load order: the guest matches record ids to its own by plugin name.
+    std::uint8_t             dlc = 0;
+    std::uint8_t             dlcRule = 0;
+    std::vector<PluginEntry> plugins;
 };
 
 struct Reject {
@@ -419,6 +439,11 @@ struct Equipment {
 // Host -> guests: what one of the host's actors wears and holds (weapon and armour, each
 // with its parts), so a guest's copy of a raider carries the same gun and armour as the
 // host's (Dec 21 test: each PC rolled its own). Sent when it changes and every few seconds.
+//
+// An entry whose `form` is kActorPartsForm is not an item: its `mods` are the parts built
+// into the actor itself, as an Automatron robot's head, arms, legs and weapons are (each
+// game would otherwise roll or keep its own).
+inline constexpr std::uint32_t kActorPartsForm = 0x00000007;   // the player's own record, which nothing wears
 struct NpcGear {
     NetId                     npc = kInvalidNetId;
     std::vector<EquippedItem> items;
