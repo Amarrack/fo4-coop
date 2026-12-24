@@ -29,6 +29,8 @@ endif()
 
 if(MSVC)
   target_compile_options(wp_core PRIVATE /W4 /permissive-)
+  # The Message variant has grown past what one object file holds without it (C1128).
+  target_compile_options(wp_core PUBLIC /bigobj)
 else()
   target_compile_options(wp_core PRIVATE -Wall -Wextra -Wpedantic)
 endif()

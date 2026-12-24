@@ -20,6 +20,8 @@ target("wp_core")
     add_includedirs("core/include", { public = true })
     add_packages("enet")
     add_syslinks("ws2_32", "winmm")
+    -- The Message variant has grown past what one object file holds without it (C1128).
+    add_cxflags("/bigobj", { public = true, tools = { "cl", "clang_cl" } })
 
 target("WastelandParty")
     add_rules("commonlibf4.plugin", {
