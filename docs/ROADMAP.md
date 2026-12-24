@@ -154,7 +154,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] ⬜ NPC ownership handoff for split-up players
 - [ ] ⬜ Party fast travel with a ready check (not on Survival)
 - [ ] ⬜ Shared map discovery and fast travel points
-- [ ] 🔨 Shared map markers and pings, ping wheel: found places and fast travel unlocks are shared, late joiners included (PR 84, untested); pings not built
+- [ ] 🔨 Shared map markers and pings, ping wheel: found places and fast travel unlocks are shared, late joiners included (PR 84, untested). Pings built, untested (`pings`, key G, protocol 33): a marker on the spot or the enemy under the crosshair, shown on every player's screen for `ping_seconds` with who set it and the distance, at the screen's edge when off screen; an enemy's marker follows it. Not yet: a ping wheel, pings on the compass and the Pip-Boy map, one colour per player
 - [ ] ⬜ Teleport to party (cooldown; not in combat or Survival)
 - [ ] 🧪 Exact time and weather for everyone (one clock, one sky): whole calendar from the host; a harmful or out-of-region host weather is not forced on a guest (PR 84)
 - [ ] 🧪 Party sleep and wait: lying in a bed is the yes; the first sleeper's hours pass once everyone has slept or waited, two-minute limit, INI `party_sleep` (PR 84)
@@ -185,7 +185,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] 🧪 Locks: one opened in any game (terminal, lockpick, key, quest) is open in every game (PR 66)
 - [ ] 🧪 Terminals: what a terminal (or a script) switches on or off in one game (laser grid, force field, light) is on or off in every game (`sync_fixtures`), its turrets and robots too (`sync_actor_switches`); locks and doors it opens were already shared. Built, untested. Not yet: removed objects
 - [ ] ⬜ Busy indicator for pickpocketing, hacking and lockpicking
-- [ ] ⬜ Player-to-player trading
+- [ ] 🔨 Player-to-player trading: built, untested (`trade`, key J near a player or TRADE in the F6 window, protocol 33): a window where both put items and caps on the table; the host keeps the table, a changed offer clears both "ready", and nothing moves until both are ready. Weapons and armour keep their parts and legendary effect. Not yet: opening it by activating the teammate, keys and holotapes, a renamed item's name
 - [ ] 🧪 Power armor basics: getting in and out, suit shown on the stand-in, one player per suit (PR 44)
 
 ---
@@ -219,7 +219,7 @@ desync, and the desync detector logs nothing it could not correct.
 **Delivers:** the big Fallout systems, and a public release.
 **Gate:** public beta on Nexus Mods.
 
-- [ ] 🔨 Co-op VATS without slow motion (Fallout 76 style): step 1 built, untested (PR 27): no slowdown while picking targets, full damage taken in VATS, game clock held at x1 during shot playback, `vats:` log probe. Still to do: fire on the trigger without the cinematic playback camera; AP drain while locked on
+- [ ] 🔨 Co-op VATS without slow motion (Fallout 76 style): step 1 built, untested (PR 27): no slowdown while picking targets, full damage taken in VATS, game clock held at x1 during shot playback, `vats:` log probe. Step 2 built, untested: while the shots play the view stays the player's own instead of the cinematic camera and kill cam (`vats_no_cinematic`). Still to do: firing on the trigger yourself while locked on (the game still plays the queued shots); AP drain while locked on
 - [ ] 🔨 Shared settlements and Workshop mode: building, moving, scrapping and storing shared, host's settlement as the truth, guest building pays from the host's workbench; built, untested. Wires, switches, a guest's turrets and counting a guest's objects in the host's settlement are built, untested. Still to do: power through snapped connectors without a wire, shared build limit
 - [ ] 🔨 Settlement simulation: the host's ratings (people, food, water, power, defence, beds, happiness) and ownership shown in every game, settler jobs with the host's game deciding; built, untested. Still to do: supply lines on a guest's map, ratings of settlements nobody stands in
 - [ ] 🔨 Settlement attacks and Minutemen radiant quests rolled by the host's game only, an attack started at the same settlement in a guest's game; built, untested

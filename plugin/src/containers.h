@@ -62,6 +62,12 @@ bool sums(std::uint32_t container, std::map<std::uint32_t, std::int32_t>& out);
 // Our own game put `count` of `item` into a container of the world (below zero: took it
 // out) by other means than our character's hands (scrapping, building): told like a take.
 void reportOwn(std::uint32_t container, std::uint32_t item, std::int32_t count);
+// For trade.h (items changing hands between players). Game thread.
+// A weapon's or armour's own parts (OMOD records, sorted) in one stack of an inventory.
+std::vector<std::uint32_t> partsOf(RE::TESBoundObject* obj, RE::BGSInventoryItem::Stack* st);
+// Adds one `obj` built with exactly these parts to `ref`'s inventory. How many parts went
+// on; below zero (and nothing added) when the game functions for parts are unknown.
+int addWithParts(RE::TESObjectREFR* ref, RE::TESBoundObject* obj, const std::vector<std::uint32_t>& mods);
 // Goes up whenever our character's hands or another player's word changed any container.
 std::uint64_t activity();
 // The session is over (game thread).

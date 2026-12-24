@@ -2900,3 +2900,171 @@ TEST_CASE("factions: a bounty or a faction turned hostile in one game is the sam
     CHECK((std::get<FactionState>(*back) == FactionState{3, town, bos, 3, 70000, 12, 2}));
     CHECK(isReliable(FactionState{}));
 }
+
+TEST_CASE("trade: two players put items on the table, both accept, the host says done to both") {
+    std::vector<Trade> hostHeard, aHeard, bHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb;
+    hostCb.onTrade = [&](const Trade& t) { hostHeard.push_back(t); };
+    aCb.onTrade = [&](const Trade& t) { aHeard.push_back(t); };
+    bCb.onTrade = [&](const Trade& t) { bHeard.push_back(t); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+    const auto step = [](PlayerId to, TradeStep s, std::uint16_t rev = 0, std::uint16_t seen = 0,
+                         std::vector<ContainerItem> items = {}) {
+        Trade t;
+        t.to = to;
+        t.step = s;
+        t.revision = rev;
+        t.seen = seen;
+        t.items = std::move(items);
+        return t;
+    };
+    const ContainerItem stimpaks{0x00023736, 3, {}};
+    const ContainerItem rifle{0x0004F46A, 1, {0x0004F21D, 0x001877FB}};
+    const ContainerItem caps{0x0000000F, 120, {}};
+
+    // A guest asks the host; the host agrees.
+    a.sendTrade(step(kHostPlayer, TradeStep::Ask));
+    pump();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK(hostHeard[0].step == TradeStep::Ask);
+    CHECK(hostHeard[0].from == a.playerId());
+    CHECK(bHeard.empty());                          // nobody else hears a trade
+    // B asks A meanwhile: A is busy.
+    b.sendTrade(step(a.playerId(), TradeStep::Ask));
+    pump();
+    REQUIRE(bHeard.size() == 1);
+    CHECK(bHeard[0].step == TradeStep::Cancel);
+    CHECK(bHeard[0].from == a.playerId());
+    host.sendTrade(step(a.playerId(), TradeStep::Agree));
+    pump();
+    REQUIRE(aHeard.size() == 1);
+    CHECK(aHeard[0].step == TradeStep::Agree);
+    CHECK(aHeard[0].from == kHostPlayer);
+
+    // Offers; an entry with no count is dropped.
+    a.sendTrade(step(kHostPlayer, TradeStep::Offer, 1, 0, {stimpaks, rifle, ContainerItem{0x1234, 0, {}}}));
+    host.sendTrade(step(a.playerId(), TradeStep::Offer, 1, 0, {caps}));
+    pump();
+    REQUIRE(hostHeard.size() == 2);
+    CHECK(hostHeard[1].step == TradeStep::Offer);
+    CHECK((hostHeard[1].items == std::vector<ContainerItem>{stimpaks, rifle}));
+    REQUIRE(aHeard.size() == 2);
+    CHECK((aHeard[1].items == std::vector<ContainerItem>{caps}));
+
+    // The guest accepts, then the host lowers its offer: the guest's "ready" is void, and a
+    // "ready" from the host that names the guest's old view does not finish the trade.
+    a.sendTrade(step(kHostPlayer, TradeStep::Ready, 1, 1));
+    pump();
+    CHECK(hostHeard.back().step == TradeStep::Ready);
+    host.sendTrade(step(a.playerId(), TradeStep::Offer, 2, 0, {ContainerItem{0xF, 20, {}}}));
+    host.sendTrade(step(a.playerId(), TradeStep::Ready, 2, 1));
+    pump();
+    CHECK(aHeard.back().step == TradeStep::Ready);
+    for (const auto& t : aHeard) CHECK(t.step != TradeStep::Done);
+    for (const auto& t : hostHeard) CHECK(t.step != TradeStep::Done);
+    a.sendTrade(step(kHostPlayer, TradeStep::Ready, 1, 1));   // still the old view: dropped
+    pump();
+    for (const auto& t : aHeard) CHECK(t.step != TradeStep::Done);
+    a.sendTrade(step(kHostPlayer, TradeStep::Ready, 1, 2));   // the new one
+    pump();
+    REQUIRE(aHeard.back().step == TradeStep::Done);
+    REQUIRE(hostHeard.back().step == TradeStep::Done);
+    CHECK((aHeard.back().items == std::vector<ContainerItem>{ContainerItem{0xF, 20, {}}}));
+    CHECK((aHeard.back().gives == std::vector<ContainerItem>{stimpaks, rifle}));
+    CHECK((hostHeard.back().items == std::vector<ContainerItem>{stimpaks, rifle}));
+    CHECK((hostHeard.back().gives == std::vector<ContainerItem>{ContainerItem{0xF, 20, {}}}));
+
+    // Two guests: both ask each other at once (agreed), then one leaves: cancelled for the other.
+    aHeard.clear();
+    bHeard.clear();
+    a.sendTrade(step(b.playerId(), TradeStep::Ask));
+    b.sendTrade(step(a.playerId(), TradeStep::Ask));
+    pump();
+    CHECK(std::any_of(aHeard.begin(), aHeard.end(), [](const Trade& t) { return t.step == TradeStep::Agree; }));
+    CHECK(std::any_of(bHeard.begin(), bHeard.end(), [](const Trade& t) { return t.step == TradeStep::Agree; }));
+    b.leave();
+    for (int i = 0; i < 4; ++i) pump();
+    REQUIRE(!aHeard.empty());
+    CHECK(aHeard.back().step == TradeStep::Cancel);
+    // A step of a trade that is over closes the sender's window.
+    aHeard.clear();
+    a.sendTrade(step(kHostPlayer, TradeStep::Offer, 5, 0, {caps}));
+    pump();
+    REQUIRE(aHeard.size() == 1);
+    CHECK(aHeard[0].step == TradeStep::Cancel);
+
+    Trade wire = step(2, TradeStep::Done, 3, 4, {rifle});
+    wire.from = 1;
+    wire.gives = {caps, stimpaks};
+    const auto back = decode(encode(wire));
+    REQUIRE(back.has_value());
+    CHECK((std::get<Trade>(*back) == wire));
+    CHECK(isReliable(Trade{}));
+}
+
+TEST_CASE("pings: a mark one player sets reaches every other player") {
+    std::vector<PartyPing> hostHeard, aHeard, bHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb;
+    hostCb.onPartyPing = [&](const PartyPing& p) { hostHeard.push_back(p); };
+    aCb.onPartyPing = [&](const PartyPing& p) { aHeard.push_back(p); };
+    bCb.onPartyPing = [&](const PartyPing& p) { bHeard.push_back(p); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    PartyPing enemy{kNoPlayer, PingKind::Enemy, 0x0001A4D7, 0x0000003C, {100.f, -200.f, 30.f}};
+    a.sendPartyPing(enemy);
+    pump();
+    enemy.player = a.playerId();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK((hostHeard[0] == enemy));
+    CHECK(aHeard.empty());
+    REQUIRE(bHeard.size() == 1);
+    CHECK((bHeard[0] == enemy));
+
+    host.sendPartyPing(PartyPing{7, PingKind::Clear, 0, 0, {}});
+    pump();
+    REQUIRE(aHeard.size() == 1);
+    CHECK(aHeard[0].player == kHostPlayer);
+    CHECK(aHeard[0].kind == PingKind::Clear);
+    CHECK(bHeard.size() == 2);
+
+    const auto back = decode(encode(enemy));
+    REQUIRE(back.has_value());
+    CHECK((std::get<PartyPing>(*back) == enemy));
+    auto bytes = encode(enemy);
+    bytes[2] = 9;  // no such kind
+    CHECK(!decode(bytes).has_value());
+}

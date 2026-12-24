@@ -28,6 +28,8 @@
 #include "encounters.h"
 #include "destruction.h"
 #include "throwables.h"
+#include "trade.h"
+#include "pings.h"
 #include "radio.h"
 #include "furniture.h"
 #include "difficulty.h"
@@ -166,6 +168,8 @@ void CoopService::configure(const Settings& s) {
     xp::configure(s);
     destruction::configure(s);
     throwables::configure(s);
+    trade::configure(s);
+    pings::configure(s);
     workshop::configure(s);
     settlements::configure(s);
     radio::configure(s);
@@ -214,6 +218,8 @@ void CoopService::start(const Settings& s) {
     xp::configure(s);
     destruction::configure(s);
     throwables::configure(s);
+    trade::configure(s);
+    pings::configure(s);
     workshop::configure(s);
     settlements::configure(s);
     radio::configure(s);
@@ -847,6 +853,8 @@ void CoopService::Impl::run(std::stop_token stop) {
     // Barrels, cars... another player's game saw burn or blow up (see destruction.h).
     cb.onDestruction = [](const Destruction& d) { main_thread::postKeep([d] { destruction::apply(d); }); };
     // A grenade or mine another player threw: where it is, how it ended (see throwables.h).
+    cb.onTrade = [](const Trade& t) { main_thread::postKeep([t] { trade::apply(t); }); };
+    cb.onPartyPing = [](const PartyPing& p) { main_thread::post([p] { pings::apply(p); }); };
     cb.onThrown = [](const Thrown& t) { main_thread::postKeep([t] { throwables::apply(t); }); };
     // Something another player built, moved, scrapped or stored in a settlement (see workshop.h).
     cb.onWorkshop = [](const WorkshopChange& w) { main_thread::postKeep([w] { workshop::apply(w); }); };
@@ -1317,6 +1325,18 @@ void CoopService::Impl::run(std::stop_token stop) {
             if (host) host->sendThrown(t);
             else guest->sendThrown(t);
         }
+        // Our own steps of a trade with another player, and our marks for the party.
+        pings::setRole(inSession ? ownPlayer : kNoPlayer, host.has_value());
+        for (auto& t : trade::take()) {
+            if (!inSession || ownPlayer == kNoPlayer) continue;
+            if (host) host->sendTrade(std::move(t));
+            else guest->sendTrade(std::move(t));
+        }
+        for (const auto& p : pings::take()) {
+            if (!inSession || ownPlayer == kNoPlayer) continue;
+            if (host) host->sendPartyPing(p);
+            else guest->sendPartyPing(p);
+        }
         // Breakable things around our own character that burnt or blew up in our game.
         if (inSession && ownPlayer != kNoPlayer) {
             for (const auto& d : destruction::take()) {
@@ -1642,6 +1662,8 @@ void CoopService::Impl::run(std::stop_token stop) {
         encounters::clear();
         destruction::clear();
         throwables::clear();
+        trade::clear();
+        pings::clear();
         workshop::clear();
         settlements::clear();
         radio::clear();
