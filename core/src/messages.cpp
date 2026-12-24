@@ -537,6 +537,19 @@ struct Encoder {
         w.writeFloat(m.pos.y);
         w.writeFloat(m.pos.z);
     }
+    void operator()(const PartyVote& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::PartyVote));
+        w.writeU8(m.player);
+        w.writeU8(static_cast<std::uint8_t>(m.step));
+        w.writeU32(m.id);
+        w.writeU32(m.quest);
+        w.writeU16(m.stage);
+        w.writeU8(m.value);
+        w.writeU8(m.yes);
+        w.writeU8(m.no);
+        w.writeU16(m.seconds);
+        w.writeU8(m.tie ? 1 : 0);
+    }
     void operator()(const LockState& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::LockState));
         w.writeU8(m.player);
@@ -1244,6 +1257,22 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.pos.y = r.readFloat();
             m.pos.z = r.readFloat();
             if (!validPingKind(m.kind)) return std::nullopt;
+            out = m;
+            break;
+        }
+        case MsgType::PartyVote: {
+            PartyVote m;
+            m.player = r.readU8();
+            m.step = static_cast<VoteStep>(r.readU8());
+            m.id = r.readU32();
+            m.quest = r.readU32();
+            m.stage = r.readU16();
+            m.value = r.readU8();
+            m.yes = r.readU8();
+            m.no = r.readU8();
+            m.seconds = r.readU16();
+            m.tie = r.readU8() != 0;
+            if (!validVoteStep(m.step)) return std::nullopt;
             out = m;
             break;
         }

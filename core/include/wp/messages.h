@@ -17,6 +17,7 @@ inline constexpr std::uint16_t kProtocolVersion = 33;  // 33: a guest who drops 
                                                        //     PartyScaling (the host's enemy scaling rules for the party size)
                                                        //     Hello.dlc, Welcome.dlc/dlcRule/plugins (who owns which DLC is checked on joining; ids
                                                        //     are matched by plugin name, see load_order.h); RejectReason::DlcMismatch
+                                                       //     PartyVote (a party vote before a story choice that shuts a faction out for good)
                                                        // 32: FactionState (bounties and factions turned hostile are the same for the whole party);
                                                        //     StoryEvent (who talks to whom, what a talk changed in the world, the host's
                                                        //     scripted scenes, what was made at a crafting station);
@@ -122,6 +123,7 @@ enum class MsgType : std::uint8_t {
     HandoverState = 151, // fixed number, for the same reason
     HostHandover = 152,  // fixed number, for the same reason
     PartyScaling = 170,  // fixed number, for the same reason (130-169 are taken by other open branches)
+    PartyVote = 138,     // fixed number, for the same reason
 };
 
 enum class RejectReason : std::uint8_t {
@@ -1026,6 +1028,29 @@ struct Mutation {
     std::uint32_t spell = 0;
     bool          operator==(const Mutation&) const = default;
 };
+// A party vote before a story choice that cannot be undone (siding with one faction against
+// another). A player's game holds the quest stage that commits the choice and asks; the
+// host opens the vote, counts and closes it (see wp/vote.h): most votes win, the host
+// breaks a tie, and whoever has not answered when the time is up is not counted.
+//   Ask    guest -> host   `player` wants (`quest`, `stage`) to happen.
+//   Open   host -> all     vote `id` is open for `seconds`; `player` asked.
+//   Cast   player -> host -> all   `player` answered `value` (1 yes, 0 no); host adds the count.
+//   Closed host -> all     `value` 1 = the party said yes (the asker's game lets the stage
+//                          through), 0 = no; `tie`: the host's vote decided.
+enum class VoteStep : std::uint8_t { Ask = 1, Open, Cast, Closed };
+struct PartyVote {
+    PlayerId      player = kNoPlayer;
+    VoteStep      step = VoteStep::Ask;
+    std::uint32_t id = 0;          // the vote's number (the host's; 0 in Ask)
+    std::uint32_t quest = 0;       // the quest's record
+    std::uint16_t stage = 0;
+    std::uint8_t  value = 0;
+    std::uint8_t  yes = 0, no = 0; // the count so far (Open, Cast, Closed)
+    std::uint16_t seconds = 0;     // Open: how long the vote stays open from now
+    bool          tie = false;
+    bool          operator==(const PartyVote&) const = default;
+};
+inline bool validVoteStep(VoteStep s) { return s >= VoteStep::Ask && s <= VoteStep::Closed; }
 
 // Host -> guests: which co-op game this is, and "the host's game was just saved". A co-op
 // game ("campaign") is the host's playthrough: the number is made the first time a save
@@ -1163,7 +1188,8 @@ using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, H
                              StateCheck, StateFix,
                              Trade, PartyPing,
                              Succession, HandoverState, HostHandover,
-                             PartyScaling>;
+                             PartyScaling,
+                             PartyVote>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

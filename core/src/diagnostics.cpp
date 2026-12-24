@@ -82,6 +82,7 @@ std::string msgTypeName(std::uint8_t type) {
         case MsgType::Succession: return "Succession";
         case MsgType::HandoverState: return "HandoverState";
         case MsgType::HostHandover: return "HostHandover";
+        case MsgType::PartyVote: return "PartyVote";
         case MsgType::TriggerEnter: return "TriggerEnter";
         case MsgType::Destruction: return "Destruction";
         case MsgType::QuestProgress: return "QuestProgress";

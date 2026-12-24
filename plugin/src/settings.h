@@ -218,6 +218,14 @@ struct Settings {
     bool                     coopSaveOnLeave = true;  // ... and once more when the session is over
     bool                     saveBackup = true;       // copy the quicksave, autosaves and exit save aside when a session starts
     int                      saveBackupKeep = 3;      // ... and keep this many sets of copies
+    bool                     partyVote = true;       // a story choice that shuts a faction out is held until the party has voted (votes.h)
+    int                      voteSeconds = 60;       // host: how long a vote stays open
+    int                      voteRetrySeconds = 120; // after a no, how long until the game may ask for the same choice again
+    int                      voteKeyYes = 0x76;      // virtual-key codes; F7 and F8
+    int                      voteKeyNo = 0x77;
+    std::vector<std::string> voteChoices = {"InstMassFusion:30:brotherhood", "BoS303:20:institute", "BoS302B:30:railroad",
+                                            "RRKickOut:100:railroad",       "RR201:780:institute", "MinDestBoS:300:brotherhood"};
+    std::vector<std::string> voteGrants = {"RRDeaconBetrayal:100:railroad"};  // set by the game when the fight is on already: no vote after it
     bool                     syncLocks = true;       // a lock opened in one game (terminal, lockpick, key) is open in every game
     bool                     syncVendors = true;     // vendor stock, caps and sold items are the same in every game (vendors.h)
     bool                     syncCrimes = true;      // bounties and factions turned hostile are shared by the party (crimes.h)

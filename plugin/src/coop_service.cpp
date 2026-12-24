@@ -24,6 +24,7 @@
 #include "legendary.h"
 #include "map_markers.h"
 #include "saves.h"
+#include "votes.h"
 #include "workshop.h"
 #include "xp.h"
 #include "triggers.h"
@@ -214,6 +215,7 @@ void CoopService::configure(const Settings& s) {
     legendary::configure(s);
     map_markers::configure(s);
     drift_check::configure(s);
+    votes::configure(s);
     xp::configure(s);
     destruction::configure(s);
     throwables::configure(s);
@@ -265,6 +267,7 @@ void CoopService::start(const Settings& s) {
     legendary::configure(s);
     map_markers::configure(s);
     drift_check::configure(s);
+    votes::configure(s);
     xp::configure(s);
     destruction::configure(s);
     throwables::configure(s);
@@ -715,6 +718,7 @@ void CoopService::Impl::run(std::stop_token stop) {
               static_cast<int>(savedTicket.id), savedTicket.session);
     }
     cfg.playerName = settings.name;
+    cfg.voteLimit = static_cast<Tick>(std::clamp(settings.voteSeconds, 10, 600)) * kTickRate;
     cfg.snapshotRepeat = std::clamp(settings.snapshotRepeat, 0, 3);
     cfg.eventRepeat = std::clamp(settings.eventRepeat, 0, 3);
     cfg.timeSkipNeedsAll = settings.partySleep != 0;
@@ -921,6 +925,11 @@ void CoopService::Impl::run(std::stop_token stop) {
     cb.onStateCheck = [](PlayerId p, const StateCheck& c) { main_thread::post([p, c] { drift_check::look(p, c); }); };
     cb.onStateFix = [&ownPlayer](const StateFix& f) {
         main_thread::postKeep([f, we = ownPlayer] { drift_check::fix(f, we); });
+    };
+    // A party vote on a story choice opened, got an answer or closed (see votes.h).
+    cb.onVote = [&names](const PartyVote& v) {
+        const auto it = names.find(v.player);
+        votes::apply(v, it != names.end() ? it->second : std::format("Player {}", static_cast<int>(v.player)));
     };
     // A quest moved on in another player's game: ours does the same (see quests.h).
     cb.onQuest = [&names](const QuestProgress& q) {
@@ -1424,6 +1433,19 @@ void CoopService::Impl::run(std::stop_token stop) {
             }
             for (const auto& m : legendary::take())
                 if (host) host->sendMutation(m.actor, m.spell);
+            // Story choices our game holds back until the party has voted, and our own answers.
+            votes::setSession(host.has_value(), ownPlayer, static_cast<int>(names.size()));
+            {
+                const auto out = votes::take();
+                for (const auto& ask : out.asks) {
+                    if (host) host->askVote(ask.quest, ask.stage);
+                    else guest->askVote(ask.quest, ask.stage);
+                }
+                for (const auto& cast : out.casts) {
+                    if (host) host->castVote(cast.id, cast.yes);
+                    else guest->castVote(cast.id, cast.yes);
+                }
+            }
             // Locks our game saw opened or locked again (before the doors: a gate is unlocked
             // before it swings open).
             for (const auto& l : locks::take()) {
@@ -1846,6 +1868,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         legendary::clear();
         map_markers::clear();
         drift_check::clear();
+        votes::clear();
         xp::clear();
         triggers::clear();
         encounters::clear();

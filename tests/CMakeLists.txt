@@ -8,6 +8,7 @@ add_executable(wp_tests
   test_enet.cpp
   test_diagnostics.cpp
   test_threat.cpp
+  test_vote.cpp
   test_anim_filter.cpp
   test_fling.cpp
   test_calendar.cpp

@@ -470,6 +470,8 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         }
     } else if (auto* scale = std::get_if<PartyScaling>(&*msg)) {
         if (cb_.onPartyScaling) cb_.onPartyScaling(*scale);
+    } else if (auto* vote = std::get_if<PartyVote>(&*msg)) {
+        if (vote->step != VoteStep::Ask && cb_.onVote) cb_.onVote(*vote);
     } else if (auto* lock = std::get_if<LockState>(&*msg)) {
         if (lock->player != id_ && lock->ref && cb_.onLockState) cb_.onLockState(*lock);
     } else if (auto* fac = std::get_if<FactionState>(&*msg)) {
@@ -733,6 +735,24 @@ std::size_t ClientSession::sendStateCheck(std::vector<StateEntry> entries) {
     return sent;
 }
 
+void ClientSession::askVote(std::uint32_t quest, std::uint16_t stage) {
+    if (state_ != State::InSession || !quest) return;
+    PartyVote v;
+    v.player = id_;
+    v.step = VoteStep::Ask;
+    v.quest = quest;
+    v.stage = stage;
+    send(v);
+}
+void ClientSession::castVote(std::uint32_t id, bool yes) {
+    if (state_ != State::InSession || !id) return;
+    PartyVote v;
+    v.player = id_;
+    v.step = VoteStep::Cast;
+    v.id = id;
+    v.value = yes ? 1 : 0;
+    send(v);
+}
 void ClientSession::sendLockState(std::uint32_t ref, bool locked) {
     if (state_ == State::InSession && ref) send(LockState{id_, ref, locked});
 }

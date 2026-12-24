@@ -26,6 +26,7 @@
 #include "steam_net.h"
 #include "steam_probe.h"
 #include "ui_theme.h"
+#include "votes.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #    define WIN32_LEAN_AND_MEAN
@@ -305,6 +306,33 @@ void drawCoopWindow(const CoopStatus& st, float scale) {
         if (st.party.size() > 1 && theme::button("SAVE NOW", 180 * scale)) saves::saveNow();
     }
 
+    // The party vote on a story choice that cannot be undone (votes.h): answer here too,
+    // and what is held back, with a way to ask again.
+    {
+        const auto vote = votes::panel();
+        const auto heldNow = votes::held();
+        if (vote.open || !heldNow.empty()) theme::section("PARTY VOTE");
+        if (vote.open) {
+            ImGui::TextWrapped("%s: %s", vote.asker.c_str(), vote.text.c_str());
+            ImGui::Text("Yes %d   No %d   %d s left", vote.yes, vote.no, vote.secondsLeft);
+            if (theme::button("VOTE YES", 140 * scale)) votes::answer(true);
+            ImGui::SameLine();
+            if (theme::button("VOTE NO", 140 * scale)) votes::answer(false);
+            if (vote.mine >= 0) {
+                ImGui::SameLine();
+                ImGui::TextDisabled(vote.mine ? "you said yes" : "you said no");
+            }
+        }
+        for (const auto& h : heldNow) {
+            ImGui::PushID(static_cast<int>(h.quest ^ (static_cast<std::uint32_t>(h.stage) << 16)));
+            ImGui::TextWrapped("Held back: %s (%s)", h.text.c_str(), h.state.c_str());
+            if (h.canAsk && theme::button(votes::inSession() && st.party.size() > 1 ? "ASK THE PARTY AGAIN" : "DO IT NOW",
+                                          220 * scale))
+                votes::askAgain(h.quest, h.stage);
+            ImGui::PopID();
+        }
+    }
+
     if (active) {
         // For testing: switch how stand-ins follow their players, live.
         int mode = static_cast<int>(Puppets::get().moveMode());
@@ -401,6 +429,41 @@ void drawLifeBanner(float scale) {
     ImGui::PopStyleVar();
 }
 
+// The party vote (votes.h): the question, the count and the time left, top middle, for as
+// long as the vote is open; its outcome for a few seconds after.
+void drawVotePanel(float scale) {
+    const auto v = votes::panel();
+    if (!v.open && v.result.empty()) return;
+    const auto& io = ImGui::GetIO();
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.16f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowBgAlpha(0.70f);
+    const auto flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                       ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
+                       ImGuiWindowFlags_NoSavedSettings;
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.f * scale, 12.f * scale));
+    if (ImGui::Begin("##partyvote", nullptr, flags)) {
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 520.f * scale);
+        if (v.open) {
+            ImGui::SetWindowFontScale(1.5f);
+            ImGui::TextUnformatted("PARTY VOTE");
+            ImGui::SetWindowFontScale(1.0f);
+            ImGui::TextWrapped("%s %s to:", v.asker.c_str(), v.asker == "You" ? "want" : "wants");
+            ImGui::TextWrapped("%s", v.text.empty() ? "..." : v.text.c_str());
+            ImGui::Spacing();
+            ImGui::Text("Yes %d    No %d    %d s left", v.yes, v.no, v.secondsLeft);
+            if (v.mine < 0) ImGui::Text("[%s] yes    [%s] no", v.keyYes.c_str(), v.keyNo.c_str());
+            else ImGui::Text("You said %s.  [%s] yes    [%s] no", v.mine ? "yes" : "no", v.keyYes.c_str(), v.keyNo.c_str());
+            ImGui::TextDisabled(v.host ? "Most votes win. A tie goes your way, as the host."
+                                       : "Most votes win. The host decides a tie. No answer is not counted.");
+        } else {
+            ImGui::TextWrapped("%s", v.result.c_str());
+        }
+        ImGui::PopTextWrapPos();
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
+}
+
 }  // namespace
 
 void draw(bool menuOpen, float scale) {
@@ -416,6 +479,7 @@ void draw(bool menuOpen, float scale) {
     drawLifeBanner(scale);
     // The trade window takes the place of the Co-op window while a trade is open.
     const bool trading = trade::draw(st, scale, menuOpen);
+    drawVotePanel(scale);
     if (menuOpen && !trading) drawCoopWindow(st, scale);
 }
 

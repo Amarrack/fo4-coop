@@ -28,6 +28,19 @@ std::vector<std::string> splitList(const std::string& v) {
 
 bool toBool(const std::string& v) { return v == "1" || v == "true" || v == "on" || v == "yes"; }
 
+// The party vote on story choices (votes.cpp). True when `key` was one of its keys.
+bool voteKey(Settings& s, const std::string& key, const std::string& val) {
+    if (key == "party_vote") s.partyVote = toBool(val);
+    else if (key == "vote_seconds") s.voteSeconds = std::stoi(val);
+    else if (key == "vote_retry_seconds") s.voteRetrySeconds = std::stoi(val);
+    else if (key == "vote_key_yes") s.voteKeyYes = static_cast<int>(std::stoul(val, nullptr, 16));
+    else if (key == "vote_key_no") s.voteKeyNo = static_cast<int>(std::stoul(val, nullptr, 16));
+    else if (key == "vote_choices") s.voteChoices = splitList(val);
+    else if (key == "vote_grants") s.voteGrants = splitList(val);
+    else return false;
+    return true;
+}
+
 // The host's companions and the NPC gait fix (npcs.cpp). True when `key` was one of them.
 bool companionKey(Settings& s, const std::string& key, const std::string& val) {
     if (key == "guest_companion_talk") s.companionTalk = toBool(val);
@@ -149,6 +162,7 @@ void readInto(Settings& s, const std::string& path) {
         // Kept out of the chain below: MSVC refuses an else-if chain nested deeper than this.
         if (companionKey(s, key, val)) continue;
         if (settlementKey(s, key, val)) continue;
+        if (voteKey(s, key, val)) continue;
         if (key == "mode") s.mode = val;
         else if (key == "address") s.address = val;
         else if (key == "port") s.port = static_cast<std::uint16_t>(std::stoi(val));

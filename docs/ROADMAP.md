@@ -195,10 +195,10 @@ desync, and the desync detector logs nothing it could not correct.
 **Delivers:** quests, dialogue and companions shared by the party.
 **Gate:** the group completes the main quest through Diamond City without console commands.
 
-- [ ] 🔨 Host quest sync, guests credited for quest objectives: stages, objectives, completions and rewards shared (PR 28); still missing: reward only for players nearby, quest failure, major-choice vote, holding guests' own quest scripts
+- [ ] 🔨 Host quest sync, guests credited for quest objectives: stages, objectives, completions and rewards shared (PR 28); still missing: reward only for players nearby, quest failure, holding guests' own quest scripts
 - [ ] 🔨 Talks shared (`sync_talks`, protocol 32): the others are told who talks to which NPC (a line on screen), that NPC can't be talked to by anyone else meanwhile (`talk_lock`), the host keeps it standing while a guest talks to it (`talk_hold`), and global variables a talk sets are set in every game (`talk_world_values`). Built, untested
-- [ ] ⬜ Major-choice vote (host breaks a tie)
 - [ ] 🔨 Scripted scenes follow the host (`sync_scenes`, protocol 32): a scene the host's game starts that a guest's did not start by itself is started there; one the host has ended is ended on a guest after `scene_stop_after` seconds. Radio, talks with a player and random encounters left out. Built, untested
+- [ ] 🔨 Party vote on story choices that shut a faction out (host breaks a tie, 60 s, `party_vote`): six base-game choices held until the party has voted; untested in game, DLC endings not listed
 - [ ] ⬜ NPC voice lines heard by nearby players
 - [ ] ⬜ Shared quest log: partners' tracked quests and markers, quest-item carrier
 - [ ] ⬜ Shared kill credit for quests and bounties

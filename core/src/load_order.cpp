@@ -283,6 +283,7 @@ struct Mapper {
         each(m.items, [&](ContainerItem& i) { id(i.item); ids(i.mods); });
         each(m.gives, [&](ContainerItem& i) { id(i.item); ids(i.mods); });
     }
+    void operator()(PartyVote& m) const { id(m.quest); }
     void operator()(PartyPing& m) const {
         soft(m.ref);   // the marked enemy: without it the ping is a spot
         const int before = lost;

@@ -21,6 +21,7 @@
 #include "gore.h"
 #include "legendary.h"
 #include "map_markers.h"
+#include "votes.h"
 #include "workshop.h"
 #include "xp.h"
 #include "triggers.h"
@@ -212,6 +213,8 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::main_thread::everyFrame([] { wp::plugin::world_sync::onFrame(); });
             wp::plugin::drift_check::configure(settings);
             wp::plugin::main_thread::everyFrame([] { wp::plugin::drift_check::onFrame(); });
+            wp::plugin::votes::configure(settings);
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::votes::onFrame(); });
             wp::plugin::xp::configure(settings);
             wp::plugin::xp::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::xp::onFrame(); });
@@ -264,6 +267,7 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
                     wp::plugin::world_sync::afterLoad();
                     wp::plugin::party_life::afterLoad();
                     wp::plugin::quests::afterLoad();
+                    wp::plugin::votes::afterLoad();
                 });
             // The Co-op window (F6) starts sessions. mode = host/join in the INI still
             // auto-starts one on load, for the test bot.
@@ -281,7 +285,7 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
 F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
 {
     // Keep the last five logs (WastelandParty.1.log ...), so a crash's log survives the relaunch.
-    F4SE::Init(a_f4se, { .logRotate = 5, .trampoline = true, .trampolineSize = 64 });
+    F4SE::Init(a_f4se, { .logRotate = 5, .trampoline = true, .trampolineSize = 128 });
     {
         const auto settings = wp::plugin::loadSettings(kIniPath);
         wp::plugin::diag::init(settings, a_f4se->RuntimeVersion(), a_f4se->F4SEVersion());
@@ -296,6 +300,8 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
         const auto settings = wp::plugin::loadSettings(kIniPath);
         wp::plugin::ui_step::install(settings.menusRun && settings.menusRunUIAfterWorld > 0,
                                      a_f4se->RuntimeVersion().pack());
+        // The party vote: the three calls that set a quest stage (votes.h).
+        if (settings.partyVote) wp::plugin::votes::install(a_f4se->RuntimeVersion().pack());
     }
 
     if (!F4SE::GetMessagingInterface()->RegisterListener(onF4SEMessage)) {

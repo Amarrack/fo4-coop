@@ -22,6 +22,7 @@
 #include "wp/messages.h"
 #include "wp/trade.h"
 #include "wp/transport.h"
+#include "wp/vote.h"
 
 namespace wp {
 
@@ -44,6 +45,8 @@ struct SessionConfig {
     // Host only: the difficulty every guest is forced onto (see Welcome::difficulty).
     std::uint8_t  difficulty = kDifficultyNormal;
     Tick          heartbeatEvery = kTickRate;        // 1 s
+    // Host only: how long a party vote stays open (see wp/vote.h).
+    Tick          voteLimit = kTickRate * 60;
     Tick          timeoutAfter = kTickRate * 10;     // 10 s of silence drops a player
     // Guest: how long the host may take to answer our Hello (a Steam relay link can need
     // several seconds to open) before connecting counts as failed.
@@ -152,6 +155,9 @@ struct SessionCallbacks {
     std::function<void(const TimeSkip&)>                 onTimeSkip;
     // Places another player's game has on its map that the party did not have yet.
     std::function<void(const MapMarkers&)>               onMapMarkers;
+    // A party vote opened, got an answer or closed (see PartyVote). The host's own game
+    // hears every step too, its own included.
+    std::function<void(const PartyVote&)>                onVote;
     // A lock was opened or locked again in another player's game (see LockState).
     std::function<void(const LockState&)>                onLockState;
     // Guest: the host's enemy scaling rules, on joining and whenever they change.
@@ -385,6 +391,10 @@ public:
     void sendPartyPing(PartyPing ping);
     std::size_t workshopKept() const { return built_.size() + scrapped_.size(); }
     void sendOpenState(std::uint32_t ref, bool open);
+    // Our own game wants a story choice that cannot be undone: the party votes (see PartyVote).
+    void askVote(std::uint32_t quest, std::uint16_t stage);
+    // Our own answer in the open vote.
+    void castVote(std::uint32_t id, bool yes);
     // A lock our own game saw opened (or locked again): see LockState.
     void sendLockState(std::uint32_t ref, bool locked);
     // The enemy scaling rules of this session: told to every guest now (when they changed)
@@ -618,6 +628,10 @@ private:
     std::unordered_map<std::uint32_t, std::uint32_t> mutated_;
     // The limbs of `l` that are news; 0 = none.
     std::uint32_t noteLimbsOff(const LimbsOff& l);
+    // The party's votes on story choices that cannot be undone.
+    VoteBox votes_;
+    std::vector<PlayerId> votersNow() const;
+    void tellVotes(const std::vector<PartyVote>& steps);
     // How far each breakable thing is broken (highest stage heard): told to whoever joins later.
     std::unordered_map<std::uint32_t, std::uint8_t> destruction_;
     // False when the stage is no news (we already had it or a higher one).
@@ -718,6 +732,10 @@ public:
     // Our own mark for the party (see PartyPing).
     void sendPartyPing(PartyPing ping);
     void sendOpenState(std::uint32_t ref, bool open);
+    // Our own game wants a story choice that cannot be undone: the party votes (see PartyVote).
+    void askVote(std::uint32_t quest, std::uint16_t stage);
+    // Our own answer in the open vote.
+    void castVote(std::uint32_t id, bool yes);
     // A lock our own game saw opened (or locked again): see LockState.
     void sendLockState(std::uint32_t ref, bool locked);
     // A bounty or a faction's stance our own game saw change: see FactionState.
