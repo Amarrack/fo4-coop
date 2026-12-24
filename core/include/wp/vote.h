@@ -30,6 +30,8 @@ class VoteBox {
 public:
     // How long a vote stays open, in ticks.
     void setLimit(Tick limit) { limit_ = limit ? limit : 1; }
+    // Which player hosts (its vote breaks a tie): not player 0 after a handover.
+    void setHost(PlayerId host) { host_ = host; }
     Tick limit() const { return limit_; }
 
     // Every call returns what to tell every player (the host's own game included), in order.
@@ -64,6 +66,7 @@ private:
     void close(bool carried, bool tie, Tick now, const std::vector<PlayerId>& players, std::vector<PartyVote>& out);
 
     Tick                    limit_ = 60 * kTickRate;
+    PlayerId                host_ = kHostPlayer;
     std::uint32_t           nextId_ = 0;
     std::optional<Running>  running_;
     std::deque<Asked>       queue_;

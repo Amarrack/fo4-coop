@@ -43,8 +43,13 @@ std::vector<Steward> elect(const std::vector<Where>& players, const std::vector<
     out.reserve(n);
     for (std::size_t i = 0; i < n; ++i) {
         PlayerId lowest = players[i].player;
-        for (std::size_t j = 0; j < n; ++j)
-            if (root(j) == root(i)) lowest = (std::min)(lowest, players[j].player);
+        bool withHost = false;
+        for (std::size_t j = 0; j < n; ++j) {
+            if (root(j) != root(i)) continue;
+            lowest = (std::min)(lowest, players[j].player);
+            if (players[j].player == rules.host) withHost = true;
+        }
+        if (withHost) lowest = rules.host;   // the host's game runs the world wherever the host is
         out.push_back({players[i].player, lowest});
     }
     std::sort(out.begin(), out.end(), [](const Steward& a, const Steward& b) { return a.player < b.player; });

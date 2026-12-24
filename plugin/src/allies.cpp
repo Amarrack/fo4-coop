@@ -23,6 +23,7 @@
 #include "objects.h"
 #include "overlay.h"
 #include "puppets.h"
+#include "session_role.h"
 
 namespace wp::plugin::allies {
 namespace {
@@ -136,7 +137,7 @@ std::string nameOfForm(std::uint32_t id) {
 
 std::string who(PlayerId p) {
     if (p == g_me.load()) return "you";
-    return p == kHostPlayer ? std::string("the host") : std::format("player {}", static_cast<int>(p) + 1);
+    return p == sessionHost() ? std::string("the host") : std::format("player {}", static_cast<int>(p) + 1);
 }
 
 void hud(const std::string& text) { RE::SendHUDMessage::ShowHUDMessage(text.c_str(), nullptr, false, true); }

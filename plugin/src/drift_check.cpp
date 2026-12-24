@@ -19,6 +19,7 @@
 #include "npcs.h"
 #include "objects.h"
 #include "quests.h"
+#include "session_role.h"
 #include "wp/drift.h"
 
 namespace wp::plugin::drift_check {
@@ -260,15 +261,15 @@ void fix(const StateFix& f, PlayerId we) {
                 destruction::apply(Destruction{kNoPlayer, e.ref, static_cast<std::uint8_t>(e.value > 255 ? 255 : e.value)});
                 break;
             case StateKind::Item:
-                if (e.value == 0) objects::gone(ObjectGone{kHostPlayer, e.ref}, we);
+                if (e.value == 0) objects::gone(ObjectGone{sessionHost(), e.ref}, we);
                 else done = false;
                 break;
             case StateKind::Actor: done = npcs::hostSaysLife(e.ref, e.value != 0); break;
             case StateKind::QuestStage:
-                quests::apply(QuestProgress{kHostPlayer, e.ref, QuestChange::Stage, e.value, false}, "the host's game (drift check)");
+                quests::apply(QuestProgress{sessionHost(), e.ref, QuestChange::Stage, e.value, false}, "the host's game (drift check)");
                 break;
             case StateKind::QuestDone:
-                if (e.value) quests::apply(QuestProgress{kHostPlayer, e.ref, QuestChange::Completed, 0, false}, "the host's game (drift check)");
+                if (e.value) quests::apply(QuestProgress{sessionHost(), e.ref, QuestChange::Completed, 0, false}, "the host's game (drift check)");
                 else done = false;
                 break;
         }

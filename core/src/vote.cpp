@@ -122,8 +122,8 @@ void VoteBox::closeIfDone(Tick now, const std::vector<PlayerId>& players, bool t
         close(yes > no, false, now, players, out);
         return;
     }
-    const auto host = running_->votes.find(kHostPlayer);
-    const bool hostVoted = host != running_->votes.end() && has(players, kHostPlayer);
+    const auto host = running_->votes.find(host_);
+    const bool hostVoted = host != running_->votes.end() && has(players, host_);
     close(hostVoted && host->second, hostVoted, now, players, out);
 }
 

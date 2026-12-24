@@ -99,6 +99,7 @@ void HostSession::update(Tick now) {
         broadcast(Heartbeat{now_});
     }
     votes_.setLimit(cfg_.voteLimit);
+    votes_.setHost(self_);
     tellVotes(votes_.update(now_, votersNow()));
 
     // The heir's copy of what we keep, when it changed.
@@ -946,7 +947,7 @@ bool HostSession::noteWorkshop(const WorkshopChange& c) {
 
 void HostSession::deliverTrades(const std::vector<TradeDesk::Out>& out) {
     for (const auto& o : out) {
-        if (o.to == kHostPlayer) {
+        if (o.to == self_) {
             if (cb_.onTrade) cb_.onTrade(o.msg);
         } else if (Peer* p = peerByPlayer(o.to)) {
             sendTo(*p, o.msg);
@@ -956,7 +957,7 @@ void HostSession::deliverTrades(const std::vector<TradeDesk::Out>& out) {
 
 void HostSession::stepTrade(Trade t) {
     // Asking someone who isn't in the session: the asker's window closes.
-    if (t.step == TradeStep::Ask && t.to != kHostPlayer && !peerByPlayer(t.to)) {
+    if (t.step == TradeStep::Ask && t.to != self_ && !peerByPlayer(t.to)) {
         Trade no;
         no.from = t.to;
         no.to = t.from;
@@ -975,18 +976,18 @@ void HostSession::stepTrade(Trade t) {
 }
 
 void HostSession::sendTrade(Trade trade) {
-    trade.from = kHostPlayer;
+    trade.from = self_;
     stepTrade(std::move(trade));
 }
 
 void HostSession::sendPartyPing(PartyPing ping) {
     if (!validPingKind(ping.kind)) return;
-    ping.player = kHostPlayer;
+    ping.player = self_;
     broadcast(ping);
 }
 
 void HostSession::sendHazard(HazardSpawn hazard) {
-    hazard.player = kHostPlayer;
+    hazard.player = self_;
     if (validHazard(hazard)) broadcast(hazard);
 }
 
@@ -1557,7 +1558,7 @@ std::size_t HostSession::answerStateCheck(PlayerId guest, const StateCheck& gues
 }
 
 std::vector<PlayerId> HostSession::votersNow() const {
-    std::vector<PlayerId> out{kHostPlayer};
+    std::vector<PlayerId> out{self_};
     for (const auto& [conn, p] : peers_)
         if (p.id != kNoPlayer) out.push_back(p.id);
     return out;
@@ -1581,11 +1582,11 @@ void HostSession::tellVotes(const std::vector<PartyVote>& steps) {
 }
 
 void HostSession::askVote(std::uint32_t quest, std::uint16_t stage) {
-    tellVotes(votes_.ask(kHostPlayer, quest, stage, now_, votersNow()));
+    tellVotes(votes_.ask(self_, quest, stage, now_, votersNow()));
 }
 
 void HostSession::castVote(std::uint32_t id, bool yes) {
-    tellVotes(votes_.cast(kHostPlayer, id, yes, now_, votersNow()));
+    tellVotes(votes_.cast(self_, id, yes, now_, votersNow()));
 }
 
 void HostSession::noteLockState(const LockState& l) {
@@ -1647,7 +1648,7 @@ void HostSession::noteAlly(const AllyEvent& e) {
 
 void HostSession::sendAllyEvent(AllyEvent e) {
     if (!validAllyEvent(e)) return;
-    e.player = kHostPlayer;
+    e.player = self_;
     noteAlly(e);
     broadcast(e);
 }
@@ -1706,10 +1707,10 @@ void HostSession::sendPlayerFx(bool light, float slow, std::vector<std::uint32_t
 }
 
 void HostSession::sendSuitWear(SuitWear wear) {
-    wear.player = kHostPlayer;
+    wear.player = self_;
     if (wear.pieces.size() > kMaxSuitPieces) wear.pieces.resize(kMaxSuitPieces);
     if (wear.core > 100) wear.core = kNoCore;
-    suits_[kHostPlayer] = wear;
+    suits_[self_] = wear;
     broadcast(wear);
 }
 
@@ -1726,20 +1727,20 @@ bool HostSession::notePaper(const Paper& p) {
 }
 
 bool HostSession::sendPaper(std::uint32_t item, PaperWhat what, bool before, std::uint32_t ref) {
-    const Paper p{before ? kNoPlayer : kHostPlayer, item, ref, what};
+    const Paper p{before ? kNoPlayer : self_, item, ref, what};
     if (!validPaper(p) || !notePaper(p)) return false;
     broadcast(p);
     return true;
 }
 
 void HostSession::sendPlayerStatus(PlayerStatus status) {
-    auto told = tidyStatus(std::move(status), kHostPlayer);
-    status_[kHostPlayer] = told;
+    auto told = tidyStatus(std::move(status), self_);
+    status_[self_] = told;
     broadcast(told);
 }
 
 void HostSession::sendCombatFx(CombatFx fx) {
-    fx.player = kHostPlayer;
+    fx.player = self_;
     if (validCombatFx(fx)) broadcast(fx);
 }
 
@@ -1829,7 +1830,7 @@ bool HostSession::noteFate(const ActorFate& f) {
 }
 
 bool HostSession::sendFate(std::uint32_t actor, bool dead, bool party) {
-    const ActorFate f{kHostPlayer, actor, dead, party};
+    const ActorFate f{self_, actor, dead, party};
     if (!noteFate(f)) return false;
     broadcast(f);
     return true;
@@ -1841,7 +1842,7 @@ void HostSession::setStewardRules(bool on, stewards::Rules rules) {
 }
 
 void HostSession::dropNpcsOf(PlayerId owner) {
-    if (owner == kHostPlayer) return;
+    if (owner == self_) return;
     for (const auto& e : registry_.list(EntityKind::Npc)) {
         if (e.owner != owner || !claimed_.count(e.id)) continue;
         claimed_.erase(e.id);
@@ -1855,8 +1856,8 @@ void HostSession::electStewards() {
     if (!stewardsOn_) return;
     std::vector<stewards::Where> where;
     {
-        stewards::Where w{kHostPlayer, 0, ownPos_, haveOwnPos_};
-        if (const auto a = area_.find(kHostPlayer); a != area_.end()) w.area = a->second;
+        stewards::Where w{self_, 0, ownPos_, haveOwnPos_};
+        if (const auto a = area_.find(self_); a != area_.end()) w.area = a->second;
         where.push_back(w);
     }
     for (const auto& [c, p] : peers_) {
@@ -1868,20 +1869,21 @@ void HostSession::electStewards() {
                 if (const auto st = r->second.sample(static_cast<double>(*newest), 0.0)) w.pos = st->pos, w.hasPos = true;
         where.push_back(w);
     }
+    stewardRules_.host = self_;
     auto now = stewards::elect(where, stewards_, stewardRules_);
     if (now == stewards_) return;
     std::string text;
     for (const auto& s : now)
-        if (s.player != kHostPlayer)
+        if (s.player != self_)
             text += std::format("{}player {}: {}", text.empty() ? "" : ", ", static_cast<int>(s.player),
-                                s.steward == kHostPlayer ? std::string("the host's game")
+                                s.steward == self_ ? std::string("the host's game")
                                 : s.steward == s.player  ? std::string("its own game")
                                                          : std::format("player {}'s game", static_cast<int>(s.steward)));
     log(LogLevel::Info, std::format("host: whose game runs the NPCs around each guest: {}", text.empty() ? "nobody is here" : text));
     stewards_ = std::move(now);
     // A guest that is no longer its own steward gives up what it ran.
     for (const auto& s : stewards_)
-        if (s.player != kHostPlayer && s.steward != s.player) dropNpcsOf(s.player);
+        if (s.player != self_ && s.steward != s.player) dropNpcsOf(s.player);
     broadcast(Stewards{stewards_});
     if (cb_.onStewards) cb_.onStewards(Stewards{stewards_});
 }

@@ -1611,7 +1611,7 @@ void CoopService::Impl::run(std::stop_token stop) {
                 else guest->sendOpenState(d.ref, d.open);
             }
             // Calmed creatures, companions, who can't die (allies.h).
-            allies::setRole(host.has_value(), host ? kHostPlayer : guest->playerId());
+            allies::setRole(host.has_value(), host ? host->self() : guest->playerId());
             for (auto& e : allies::take()) {
                 if (host) host->sendAllyEvent(std::move(e));
                 else guest->sendAllyEvent(std::move(e));

@@ -35,6 +35,7 @@ struct Where {
 struct Rules {
     float joinUnits = 9000.f;    // about 128 m: closer than this, two players are together
     float splitUnits = 12000.f;  // about 171 m: further than this, they are apart
+    PlayerId host = kHostPlayer; // which player hosts: not player 0 after a handover
 };
 
 // Who runs the world around each player of `players`. `before`: the answer of the last
