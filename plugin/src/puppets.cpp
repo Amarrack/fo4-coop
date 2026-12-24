@@ -2848,5 +2848,6 @@ bool scriptUseBy(RE::TESObjectREFR* ref, RE::TESObjectREFR* by) {
     return ref && by && fire(ref, "Activate", by, false);
 }
 bool scriptSetUnconscious(RE::Actor* actor, bool on) { return actor && fire(actor, "SetUnconscious", on); }
+bool scriptOpenInventory(RE::Actor* actor) { return actor && fire(actor, "OpenInventory", true); }
 
 }  // namespace wp::plugin

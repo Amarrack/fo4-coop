@@ -16,6 +16,7 @@
 #include "anim_drive.h"
 #include "party_hits.h"
 #include "throwables.h"
+#include "allies.h"
 #include "crash_log.h"
 #include "rtti_peek.h"
 
@@ -143,9 +144,18 @@ void read(void* self, Seen& s) {
 void judge(void* self, Seen& s) {
     if (!s.readable || !s.shooterHandle) return;
     // Grenades and mines (throwables.h): the thrower's game is the only one that flies one.
-    const bool thrown = s.table == kGrenadeTable;
+    // A signal gun's shot (the flare gun, allies.h) is followed the same way.
+    const bool thrown = s.table == kGrenadeTable || allies::isCallGun(s.weapon);
     if (s.shooterHandle == g_ownHandle.load(std::memory_order_relaxed)) {
         g_ownShotMs.store(nowMs(), std::memory_order_relaxed);
+        // A signal whose help the host's game has to run (flare gun, artillery smoke): on a
+        // guest it loses its explosion, so our own game calls nobody; the host sets it off
+        // at the spot where ours ends. The others are still told which explosion it was.
+        if (thrown && s.explosion && allies::defuseOwn(s.weapon)) {
+            void* none = nullptr;
+            std::memcpy(static_cast<unsigned char*>(self) + offsetof(RE::Projectile, explosion), &none, sizeof(none));
+            s.defused = true;
+        }
         if (thrown && s.stage == Stage::Start) throwables::ownLaunched(s.ref, s.base, s.weapon, s.explosion);
     } else if (isStandInHandle(s.shooterHandle)) {
         if (g_harmless.load(std::memory_order_relaxed) && s.damage != 0.f) {

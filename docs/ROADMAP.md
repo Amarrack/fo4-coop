@@ -204,6 +204,10 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] ⬜ Shared kill credit for quests and bounties
 - [ ] ⬜ Scripted scenes: offer to teleport to the player who was moved
 - [ ] ⬜ Companions: host only, off by default; companion commands for the owner
+- [ ] 🧪 Companions shared with guests (protocol 34, `allies:` log lines, `companion_share`): a guest next to the host's companion presses K to have it follow them (again to send it back) and L to open what it carries; what is moved goes to the host's companion. Built, untested. Not yet: what the guest has it equip, following a guest into a place the host is not in
+- [ ] 🧪 Calmed and incited creatures (Wasteland Whisperer, Animal Friend, Intimidation; `sync_allies`): the spell one player puts on an enemy is put on everyone's copy, so the host's game calms it. Built, untested. Not yet: the orders of the perks' third rank (attack that, go there)
+- [ ] 🧪 Essential and protected NPCs (`sync_essential`): who can't die is the host's word, guests' copies are made the same. Built, untested
+- [ ] 🧪 Called-in help (`sync_calls`): a flare, artillery smoke or a synth relay grenade is set off by the host's game only, which runs who comes; a vertibird signal only by the caller's own game. Built, untested. Not yet: the others seeing a guest's vertibird
 - [ ] 🔨 Companion affinity: the host's companions' affinity is set in every guest's game, with "liked that" shown there; built, untested. A guest's own deeds don't move it yet
 - [ ] 🔨 Shared faction reputation: faction standing is shared (`sync_crimes`)
 - [ ] 🧪 Simultaneous vendor trading, synced vendor stock and caps: each buy and sale is done to the vendor's chest in every game, and the host's chest is the truth, restocks included (`sync_vendors`). Built, untested. Not yet: vendors whose shop was assigned while playing (settlement stores), a barter screen that is already open does not refresh when someone else buys, legendary effects on sold items

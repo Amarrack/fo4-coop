@@ -185,6 +185,8 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (fac->player != id_ && fac->faction && fac->reaction <= 3 && cb_.onFactionState) cb_.onFactionState(*fac);
     } else if (auto* story = std::get_if<StoryEvent>(&*msg)) {
         if (story->player != id_ && cb_.onStory) cb_.onStory(*story);
+    } else if (auto* ally = std::get_if<AllyEvent>(&*msg)) {
+        if (ally->player != id_ && validAllyEvent(*ally) && cb_.onAllyEvent) cb_.onAllyEvent(*ally);
     } else if (auto* sw = std::get_if<WorldSwitch>(&*msg)) {
         if (sw->player != id_ && validWorldSwitch(*sw) && cb_.onWorldSwitch) cb_.onWorldSwitch(*sw);
     } else if (auto* fact = std::get_if<SettlementFact>(&*msg)) {
@@ -388,6 +390,14 @@ void ClientSession::sendFactionState(FactionState f) {
     if (state_ != State::InSession || !f.faction || f.reaction > 3) return;
     f.player = id_;
     send(f);
+}
+void ClientSession::sendAllyEvent(AllyEvent e) {
+    // Who can't die and what a companion carries are the host's word.
+    if (state_ != State::InSession || !validAllyEvent(e) || e.kind == AllyKind::Standing) return;
+    if (e.kind == AllyKind::Inventory && e.value != 0) return;
+    e.player = id_;
+    e.items.clear();
+    send(e);
 }
 void ClientSession::sendWorldSwitch(WorldSwitch change) {
     if (state_ != State::InSession || !validWorldSwitch(change)) return;

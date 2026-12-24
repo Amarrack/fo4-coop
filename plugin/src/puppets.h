@@ -335,6 +335,9 @@ bool scriptActivateBy(RE::TESObjectREFR* ref, RE::TESObjectREFR* by);
 // scripts on `ref` hear of it (OnActivate), as when a player's character presses a switch
 // or disarms a trap (switches.h).
 bool scriptUseBy(RE::TESObjectREFR* ref, RE::TESObjectREFR* by);
+// Actor.OpenInventory(abForceOpen = true): the trade window with what `actor` carries opens
+// for our own character, whatever it thinks of us (allies.h: the host's companion).
+bool scriptOpenInventory(RE::Actor* actor);
 // Actor.SetUnconscious(on): a turret or robot is switched off (on) or on again.
 bool scriptSetUnconscious(RE::Actor* actor, bool on);
 

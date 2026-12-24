@@ -265,6 +265,15 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         noteWorldSwitch(*sw);
         if (cb_.onWorldSwitch) cb_.onWorldSwitch(*sw);
         broadcast(*sw, peer.id);
+    } else if (auto* ally = std::get_if<AllyEvent>(&*msg)) {
+        // Who can't die is the host's word alone; so is what its companions carry.
+        if (!validAllyEvent(*ally) || ally->kind == AllyKind::Standing) return;
+        if (ally->kind == AllyKind::Inventory && ally->value != 0) return;
+        ally->player = peer.id;           // a player speaks for itself only
+        ally->items.clear();
+        if (cb_.onAllyEvent) cb_.onAllyEvent(*ally);
+        // A wish is for the host only; what a player did to a creature is everyone's.
+        if (ally->kind == AllyKind::Effect) broadcast(*ally, peer.id);
     } else if (auto* fact = std::get_if<SettlementFact>(&*msg)) {
         if (!fact->subject.ref) return;
         fact->player = peer.id;           // a player speaks for itself only
@@ -548,6 +557,8 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
     for (const auto& [ref, open] : openStates_) sendTo(peer, OpenState{kNoPlayer, ref, open});
     // Mines that are gone, fixtures switched on or off, turrets switched off or turned.
     for (const auto& [key, sw] : switches_) sendTo(peer, sw);
+    // Who can't die, and which companion follows whom.
+    for (const auto& [key, e] : allies_) sendTo(peer, e);
     // Barrels, cars... that burnt or blew up before this player came.
     for (const auto& [ref, stage] : destruction_) sendTo(peer, Destruction{kNoPlayer, ref, stage});
     // Items of the world players took before this player came.
@@ -580,6 +591,8 @@ void HostSession::sendCatchUp(Peer& peer) {
     for (const auto& [ref, open] : openStates_) sendTo(peer, OpenState{kNoPlayer, ref, open});
     // Mines that are gone, fixtures switched on or off, turrets switched off or turned.
     for (const auto& [key, sw] : switches_) sendTo(peer, sw);
+    // Who can't die, and which companion follows whom.
+    for (const auto& [key, e] : allies_) sendTo(peer, e);
     for (const auto& [ref, stage] : destruction_) sendTo(peer, Destruction{kNoPlayer, ref, stage});
     std::size_t gone = 0;
     for (const auto& [ref, owner] : worldGone_)
@@ -1130,6 +1143,26 @@ void HostSession::noteWorldSwitch(const WorldSwitch& s) {
     switches_[key] = kept;
 }
 
+void HostSession::noteAlly(const AllyEvent& e) {
+    if (e.kind != AllyKind::Follow && e.kind != AllyKind::Standing) return;
+    const auto key = std::make_pair(e.actor, static_cast<std::uint8_t>(e.kind));
+    // A companion that follows the host again is no news for who joins later.
+    if (e.kind == AllyKind::Follow && e.value == 0) {
+        allies_.erase(key);
+        return;
+    }
+    if (allies_.size() >= 20000 && !allies_.count(key)) return;
+    auto kept = e;
+    kept.player = kNoPlayer;
+    allies_[key] = kept;
+}
+
+void HostSession::sendAllyEvent(AllyEvent e) {
+    if (!validAllyEvent(e)) return;
+    e.player = kHostPlayer;
+    noteAlly(e);
+    broadcast(e);
+}
 void HostSession::sendWorldSwitch(WorldSwitch change) {
     if (!validWorldSwitch(change)) return;
     change.player = kHostPlayer;

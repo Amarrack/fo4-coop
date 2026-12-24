@@ -19,6 +19,7 @@
 #include "fx.h"
 #include "gore.h"
 #include "legendary.h"
+#include "allies.h"
 #include "map_markers.h"
 #include "workshop.h"
 #include "xp.h"
@@ -159,6 +160,7 @@ void CoopService::configure(const Settings& s) {
     fx::configure(s);
     gore::configure(s);
     legendary::configure(s);
+    allies::configure(s);
     map_markers::configure(s);
     xp::configure(s);
     destruction::configure(s);
@@ -206,6 +208,7 @@ void CoopService::start(const Settings& s) {
     fx::configure(s);
     gore::configure(s);
     legendary::configure(s);
+    allies::configure(s);
     map_markers::configure(s);
     xp::configure(s);
     destruction::configure(s);
@@ -789,6 +792,7 @@ void CoopService::Impl::run(std::stop_token stop) {
     cb.onPlayerFx = [](const PlayerFx& f) { main_thread::postKeep([f] { fx::apply(f); }); };
     cb.onLimbsOff = [](const LimbsOff& l) { main_thread::postKeep([l] { gore::apply(l); }); };
     cb.onMutation = [](const Mutation& m) { main_thread::postKeep([m] { legendary::apply(m); }); };
+    cb.onAllyEvent = [](const AllyEvent& e) { main_thread::postKeep([e] { allies::apply(e); }); };
     // Places on another player's map: on ours too (see map_markers.h).
     cb.onMapMarkers = [&names](const MapMarkers& m) {
         std::string who;
@@ -1248,6 +1252,12 @@ void CoopService::Impl::run(std::stop_token stop) {
                 if (host) host->sendOpenState(d.ref, d.open);
                 else guest->sendOpenState(d.ref, d.open);
             }
+            // Calmed creatures, companions, who can't die (allies.h).
+            allies::setRole(host.has_value(), host ? kHostPlayer : guest->playerId());
+            for (auto& e : allies::take()) {
+                if (host) host->sendAllyEvent(std::move(e));
+                else guest->sendAllyEvent(std::move(e));
+            }
             // Traps and mines, switches, turrets and what terminals switch (switches.h).
             switches::setHost(host.has_value());
             for (const auto& w : switches::take()) {
@@ -1598,6 +1608,7 @@ void CoopService::Impl::run(std::stop_token stop) {
         fx::clear();
         gore::clear();
         legendary::clear();
+        allies::clear();
         map_markers::clear();
         xp::clear();
         triggers::clear();

@@ -19,6 +19,7 @@
 #include "fx.h"
 #include "gore.h"
 #include "legendary.h"
+#include "allies.h"
 #include "map_markers.h"
 #include "workshop.h"
 #include "xp.h"
@@ -190,6 +191,9 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::legendary::configure(settings);
             wp::plugin::legendary::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::legendary::onFrame(); });
+            wp::plugin::allies::configure(settings);
+            wp::plugin::allies::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::allies::onFrame(); });
             wp::plugin::map_markers::configure(settings);
             wp::plugin::map_markers::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::map_markers::onFrame(); });

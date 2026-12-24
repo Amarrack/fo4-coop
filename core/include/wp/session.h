@@ -110,6 +110,9 @@ struct SessionCallbacks {
     // Limbs came off an actor in another player's game (or had, before we joined): only the
     // limbs that are news to us are named.
     std::function<void(const LimbsOff&)>                 onLimbsOff;
+    // A creature calmed, a companion's follow or inventory, who can't die (see AllyEvent).
+    // On the host also a guest's wishes (Follow, Inventory with value 0).
+    std::function<void(const AllyEvent&)>                onAllyEvent;
     // Guest: the host's legendary enemy mutated (see Mutation).
     std::function<void(const Mutation&)>                 onMutation;
     // A quest moved on in another player's game (or, on joining, earlier this session:
@@ -285,6 +288,8 @@ public:
     void sendStory(StoryKind kind, std::uint32_t a, std::uint32_t b, float value);
     // Something our own game saw switched: see WorldSwitch.
     void sendWorldSwitch(WorldSwitch change);
+    // Allies (see AllyEvent): what our own game saw or wishes.
+    void sendAllyEvent(AllyEvent e);
     // How something stands in our game's settlements or with our companions (SettlementFact):
     // told to every guest, and kept for whoever joins later.
     void sendFact(SettlementFact fact);
@@ -447,6 +452,9 @@ private:
     // off or turned), per reference and kind: told to whoever joins later.
     std::map<std::pair<std::uint32_t, std::uint8_t>, WorldSwitch> switches_;
     void noteWorldSwitch(const WorldSwitch& s);
+    // Who follows whom and who can't die, per (actor, kind): told to whoever joins later.
+    std::map<std::pair<std::uint32_t, std::uint8_t>, AllyEvent> allies_;
+    void noteAlly(const AllyEvent& e);
     // Settlement facts as they stand (SettlementFact), by kind and subject (and by value for
     // Value): told to whoever joins later and to a guest past a loading screen.
     std::map<std::tuple<std::uint8_t, PlayerId, std::uint32_t, std::uint32_t>, SettlementFact> facts_;
@@ -554,6 +562,8 @@ public:
     void sendStory(StoryKind kind, std::uint32_t a, std::uint32_t b, float value);
     // Something our own game saw switched: see WorldSwitch.
     void sendWorldSwitch(WorldSwitch change);
+    // Allies (see AllyEvent): what our own game saw or wishes.
+    void sendAllyEvent(AllyEvent e);
     // A wire we strung, a switch we flipped, or the job we want a settler to have (SettlementFact).
     void sendFact(SettlementFact fact);
     // Our own character's light, chems and slowed time, whenever they change: see PlayerFx.
