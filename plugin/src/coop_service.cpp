@@ -23,6 +23,8 @@
 #include "gore.h"
 #include "legendary.h"
 #include "allies.h"
+#include "zones.h"
+#include "fates.h"
 #include "map_markers.h"
 #include "saves.h"
 #include "votes.h"
@@ -215,6 +217,8 @@ void CoopService::configure(const Settings& s) {
     gore::configure(s);
     legendary::configure(s);
     allies::configure(s);
+    zones::configure(s);
+    fates::configure(s);
     map_markers::configure(s);
     drift_check::configure(s);
     votes::configure(s);
@@ -268,6 +272,8 @@ void CoopService::start(const Settings& s) {
     gore::configure(s);
     legendary::configure(s);
     allies::configure(s);
+    zones::configure(s);
+    fates::configure(s);
     map_markers::configure(s);
     drift_check::configure(s);
     votes::configure(s);
@@ -906,6 +912,19 @@ void CoopService::Impl::run(std::stop_token stop) {
     cb.onLimbsOff = [](const LimbsOff& l) { main_thread::postKeep([l] { gore::apply(l); }); };
     cb.onMutation = [](const Mutation& m) { main_thread::postKeep([m] { legendary::apply(m); }); };
     cb.onAllyEvent = [](const AllyEvent& e) { main_thread::postKeep([e] { allies::apply(e); }); };
+    // The host's enemy levels, area clocks and cleared places; what its living actors carry;
+    // who died where not every game was looking; whose game runs the NPCs around whom.
+    cb.onZones = [](const ZoneStates& z) { main_thread::postKeep([z] { zones::apply(z); }); };
+    cb.onPlaces = [](const PlaceStates& p) { main_thread::postKeep([p] { zones::apply(p); }); };
+    cb.onNpcLoot = [](const NpcLoot& l) { main_thread::postKeep([l] { containers::applyLoot(l); }); };
+    cb.onFate = [](const ActorFate& f) { main_thread::postKeep([f] { fates::apply(f); }); };
+    cb.onStewards = [](const Stewards& st) {
+        std::string text;
+        for (const auto& w : st.who)
+            text += std::format("{}player {}: player {}'s game", text.empty() ? "" : ", ", static_cast<int>(w.player),
+                                static_cast<int>(w.steward));
+        LOG_I(Sync, "whose game runs the NPCs around each player now: {} (player 0 is the host)", text);
+    };
     // Places on another player's map: on ours too (see map_markers.h).
     cb.onMapMarkers = [&names](const MapMarkers& m) {
         std::string who;
@@ -1043,6 +1062,10 @@ void CoopService::Impl::run(std::stop_token stop) {
     CoopStatus st;
     if (settings.mode == "host") {
         host.emplace(*net, cfg, cb);
+        {
+            const float units = std::clamp(settings.areaStewardRangeMeters, 30.f, 400.f) * 70.f;
+            host->setStewardRules(settings.areaStewards, {units, units * 1.33f});
+        }
         if (steam::netAvailable()) main_thread::post([] { steam::hostLobby(4); });  // invites need a lobby
         if (!host->start(settings.port)) {
             LOG_E(Net, "could not listen on UDP {}", settings.port);
@@ -1104,6 +1127,11 @@ void CoopService::Impl::run(std::stop_token stop) {
     bool npcSending = false, npcViewsPosted = false;
     Tick lastTick = 0;
     bool takeoverFailed = false;
+    // A guest as the steward of its area (wp/stewards.h): the actors it asked the host to
+    // announce, and when.
+    bool stewardNow = false;
+    std::unordered_map<std::uint32_t, Tick> stewardClaims;
+    std::uint64_t stewardSnapshots = 0, stewardEvents = 0;
     std::uint64_t npcEventsSent = 0, npcSnapshotsSent = 0, npcPacketsSent = 0;
     while (!stop.stop_requested()) {
         const Tick tick = static_cast<Tick>((clock::now() - t0) / period) + 1;
@@ -1269,9 +1297,13 @@ void CoopService::Impl::run(std::stop_token stop) {
                   eventsHeld, eventsLate);
 
         // What the host's world did to other players' stand-ins is their damage to take.
+        // The same for a guest whose game runs the world around other guests (a steward).
         if (host)
             for (const auto& hit : Puppets::get().takeHits())
                 host->sendHit(HitEvent{avatar, hit.avatar, 0, 0, hit.points});
+        else if (stewardNow)
+            for (const auto& hit : Puppets::get().takeHits())
+                guest->sendHit(HitEvent{avatar, hit.avatar, 0, 0, hit.points});
 
         // Loose objects our own game is moving go to everyone else (see objects.h).
         const bool inSession = host ? host->connectionCount() > 0 : guest->state() == ClientSession::State::InSession;
@@ -1450,6 +1482,25 @@ void CoopService::Impl::run(std::stop_token stop) {
                     else guest->castVote(cast.id, cast.yes);
                 }
             }
+            // Enemy levels, area clocks and cleared places: the host's are everyone's (zones.h).
+            zones::setHost(host.has_value());
+            if (auto report = zones::take(); report && host) {
+                const auto zonesSent = host->sendZones(report->hostLevel, report->hours, report->zones);
+                const auto placesSent = host->sendPlaces(report->places);
+                if (zonesSent || placesSent)
+                    LOG_D(Sync, "zones (host): {} zones and {} places changed in our game and were told to the guests (our level {}, "
+                                "game hour {})",
+                          zonesSent, placesSent, report->hostLevel, report->hours);
+            }
+            // Deaths our game saw where the others were not looking (fates.h).
+            fates::setHost(host.has_value());
+            for (const auto& f : fates::take()) {
+                if (host) host->sendFate(f.actor, f.dead, f.party);
+                else if (f.dead) guest->sendFate(f.actor, true, f.party);
+            }
+            // What the host's living actors carry (containers.h, npc_loot).
+            for (const auto& l : containers::takeLoot())
+                if (host) host->sendNpcLoot(l);
             // Locks our game saw opened or locked again (before the doors: a gate is unlocked
             // before it swings open).
             for (const auto& l : locks::take()) {
@@ -1669,9 +1720,109 @@ void CoopService::Impl::run(std::stop_token stop) {
         }
         // A guest: its copies of those actors follow the host's.
         if (guest && npcs::enabled() && guest->state() == ClientSession::State::InSession) {
+            // Are we the steward of our area: the host's game has nothing loaded here, other
+            // guests stand with us, and ours is the lowest player number among them? Then our
+            // game's actors go out as the host's do, and the others here follow them. Alone,
+            // our own game simply runs its own world, as it always did.
+            const PlayerId me = guest->playerId();
+            bool steward = false;
+            if (settings.areaStewards) {
+                const auto& who = guest->stewards();
+                if (!who.empty() && stewards::stewardOf(who, me) == me)
+                    for (const auto& w : who) steward = steward || (w.player != me && w.steward == me);
+            }
+            if (steward != stewardNow) {
+                stewardNow = steward;
+                npcs::setSteward(steward);
+                Puppets::get().measureDamage(steward);
+                LOG_I(Sync, "npcs (guest): we are {} the steward of our area{}", steward ? "now" : "no longer",
+                      steward ? "; our game's actors are told to the players around us"
+                              : std::format("; the {} actors we ran are given up", npcIds.size()));
+                if (!steward) {
+                    for (const auto& [ref, sentAs] : npcIds) guest->releaseNpc(sentAs.first);
+                    npcIds.clear();
+                    npcRefs.clear();
+                    stewardClaims.clear();
+                    anim_drive::takeTapped();
+                }
+            }
+            if (stewardNow) {
+                if (tick >= nextNpcRead) {
+                    nextNpcRead = tick + static_cast<Tick>(npcs::every());
+                    main_thread::post([box = npcBox, tick] {
+                        auto samples = npcs::sampleHost(tick);
+                        std::scoped_lock lock(box->mtx);
+                        box->samples = std::move(samples);
+                        box->fresh = true;
+                    });
+                }
+                std::vector<npcs::Sample> samples;
+                bool npcRead = false;
+                {
+                    std::scoped_lock lock(npcBox->mtx);
+                    if (npcBox->fresh) {
+                        npcBox->fresh = false;
+                        samples = std::move(npcBox->samples);
+                        npcBox->samples.clear();
+                        npcRead = true;
+                    }
+                }
+                if (npcRead) {
+                    // The time our game stood still does not count against an actor.
+                    if (npcReadAt && tick > npcReadAt + kTickRate / 2)
+                        for (auto& [ref, sentAs] : npcIds) sentAs.second += tick - npcReadAt;
+                    npcReadAt = tick;
+                }
+                std::vector<ActorState> npcStates;
+                npcStates.reserve(samples.size());
+                for (auto& smp : samples) {
+                    const auto known = guest->registry().findByForm(smp.refForm);
+                    if (!known) {
+                        // Nobody has announced it: we ask the host for a net id, and again
+                        // every two seconds until it answers.
+                        auto& asked = stewardClaims[smp.refForm];
+                        if (!asked || tick > asked + 2 * kTickRate) {
+                            asked = tick;
+                            guest->claimNpc(smp.refForm, smp.baseForm);
+                        }
+                        continue;
+                    }
+                    if (!guest->registry().isOwner(*known, me)) continue;  // another game runs it
+                    stewardClaims.erase(smp.refForm);
+                    npcIds[smp.refForm] = {*known, tick};
+                    npcRefs[*known] = smp.refForm;
+                    smp.state.id = *known;
+                    if (smp.gear) guest->sendNpcGear(NpcGear{*known, std::move(*smp.gear)});
+                    npcStates.push_back(smp.state);
+                    ++stewardSnapshots;
+                }
+                if (!npcStates.empty()) guest->publishMany(npcStates);
+                for (auto it = npcIds.begin(); it != npcIds.end();) {
+                    if (npcReadAt > it->second.second + 2 * kTickRate) {
+                        guest->releaseNpc(it->second.first);
+                        npcRefs.erase(it->second.first);
+                        it = npcIds.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+                if (stewardClaims.size() > 2000) stewardClaims.clear();
+                // What our game told those actors' animation since the last tick.
+                for (const auto& [ref, name] : anim_drive::takeTapped()) {
+                    const auto it = npcIds.find(ref);
+                    if (it == npcIds.end()) continue;
+                    if (guest->sendAnimEvent(it->second.first, name)) ++stewardEvents;
+                }
+                if (tick % (kTickRate * 60) == 0)
+                    LOG_D(Sync, "npcs (guest, steward): {} of our actors told to the players around us, {} snapshots and {} "
+                                "animation events so far",
+                          npcIds.size(), stewardSnapshots, stewardEvents);
+            }
             std::vector<npcs::View> views;
             for (const auto& e : guest->registry().list(EntityKind::Npc)) {
-                if (!e.formId || e.owner != guest->hostId()) continue;
+                // The actors another game runs: the host's, or (where the host's game has
+                // nothing loaded) those of the steward of our area.
+                if (!e.formId || e.owner == me) continue;
                 auto s = guest->sampleRemoteNow(e.id, tick);
                 if (!s) continue;
                 s->id = e.id;
@@ -1877,6 +2028,8 @@ void CoopService::Impl::run(std::stop_token stop) {
         gore::clear();
         legendary::clear();
         allies::clear();
+        zones::clear();
+        fates::clear();
         map_markers::clear();
         drift_check::clear();
         votes::clear();

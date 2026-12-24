@@ -75,6 +75,19 @@ void playEvent(NetId id, const std::string& name);
 // from now on, in place of a placed copy; for anything else only the ids are matched (what
 // hostIdOf/ourIdOf answer). True when this was news.
 bool pair(std::uint32_t hostRef, std::uint32_t ourRef);
+// Guest, any thread: our game runs the NPCs of its area for the players around us (we are
+// the area's steward, wp/stewards.h): sampleHost() reads them for the others, and what only
+// our own game created is no longer hidden. False again: back to a plain guest.
+void setSteward(bool steward);
+// Guest, game thread: is this reference of ours showing another game's actor right now?
+bool mirrored(std::uint32_t ourRef);
+// Game thread (fates.h): our own living, loaded actor `ref` died in another game where ours
+// was not looking, and dies here now, in nobody's name. `attempt` counts from 1; odd tries
+// empty its health and call the script kill, even ones the game's own kill. False when
+// nothing could be tried.
+bool fateKill(std::uint32_t ref, int attempt);
+// Guest, game thread: a death we were chasing is off (the actor lives again in the host's game).
+void forgetDeath(std::uint32_t ourRef);
 // Guest: gives every actor back to our own game (session over).
 void clear();
 // Guest, game thread: the session is ours to host now. Every actor that showed the old

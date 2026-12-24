@@ -44,6 +44,10 @@ void setHost(bool host);
 std::vector<ContainerContents> takeContents();
 // Game thread: everything a container holds in another player's game.
 void applyContents(const ContainerContents& c);
+// What living actors carry (INI npc_loot, see NpcLoot). Session thread, host: what ours
+// carry that the guests have not been told. Game thread, guest: the host's word.
+std::vector<NpcLoot> takeLoot();
+void applyLoot(const NpcLoot& loot);
 // Game thread (host): someone joined, so everything is told again.
 void playerJoined();
 // Game thread (host): a guest is past a loading screen (CatchUp). Everything around the

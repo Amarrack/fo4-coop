@@ -103,6 +103,10 @@ void HostSession::update(Tick now) {
 
     // The heir's copy of what we keep, when it changed.
     if (heir_ != kNoPlayer && !handedOver_ && now_ - lastBackup_ >= cfg_.backupEvery) sendBackup(false);
+    if (now_ - stewardsAt_ >= static_cast<Tick>(kTickRate)) {
+        stewardsAt_ = now_;
+        electStewards();
+    }
 
     // Round trips and loss, per guest.
     const auto ms = nowMs();
@@ -415,6 +419,42 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         if (cb_.onTrigger) cb_.onTrigger(*trig);
     } else if (auto* area = std::get_if<PlayerArea>(&*msg)) {
         setAreaOf(peer.id, area->area);   // a player speaks for itself only
+    } else if (auto* fate = std::get_if<ActorFate>(&*msg)) {
+        fate->player = peer.id;           // a player speaks for itself only
+        if (!noteFate(*fate)) return;
+        log(LogLevel::Info, std::format("host: player {} says actor {:08X} {} where our game was not looking", static_cast<int>(peer.id),
+                                        fate->actor, fate->dead ? "died" : "lives again"));
+        if (cb_.onFate) cb_.onFate(*fate);
+        broadcast(*fate, peer.id);
+    } else if (auto* claim = std::get_if<NpcClaim>(&*msg)) {
+        // Only a steward (a guest whose group the host is not in, and the lowest number of
+        // it) runs actors, and only ones nobody has announced.
+        if (!stewardsOn_ || !claim->refForm || stewardOf(peer.id) != peer.id || registry_.findByForm(claim->refForm)) return;
+        std::size_t held = 0;
+        for (const auto& e : registry_.list(EntityKind::Npc)) held += e.owner == peer.id ? 1 : 0;
+        if (held >= 160) return;
+        const NetId id = registry_.create(EntityKind::Npc, peer.id, claim->refForm, claim->baseForm);
+        claimed_.insert(id);
+        log(LogLevel::Debug, std::format("host: player {} runs actor {:08X} as the steward of its area (net id {})",
+                                         static_cast<int>(peer.id), claim->refForm, id));
+        broadcast(NpcSpawn{id, claim->refForm, claim->baseForm});
+        broadcast(OwnershipChange{id, peer.id});
+        if (cb_.onOwnershipChange) cb_.onOwnershipChange(id, peer.id);
+    } else if (auto* npcGone = std::get_if<NpcGone>(&*msg)) {
+        const auto* e = registry_.find(npcGone->id);
+        if (!e || e->kind != EntityKind::Npc || e->owner != peer.id) return;  // only its steward gives an actor up
+        registry_.remove(npcGone->id);
+        remote_.erase(npcGone->id);
+        claimed_.erase(npcGone->id);
+        broadcast(*npcGone, peer.id);
+    } else if (auto* npcGear = std::get_if<NpcGear>(&*msg)) {
+        const auto* e = registry_.find(npcGear->npc);
+        if (!e || e->kind != EntityKind::Npc || e->owner != peer.id) return;
+        broadcast(*npcGear, peer.id);
+    } else if (auto* loot = std::get_if<NpcLoot>(&*msg)) {
+        const auto id = registry_.findByForm(loot->actor);
+        if (!id || !registry_.isOwner(*id, peer.id)) return;
+        broadcast(*loot, peer.id);
     } else if (auto* life = std::get_if<PlayerLife>(&*msg)) {
         setLifeOf(peer.id, life->down);   // a player speaks for itself only
     } else if (auto* stim = std::get_if<StimpakRequest>(&*msg)) {
@@ -674,6 +714,12 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
     for (const auto& [id, area] : area_)
         if (id != slot) sendTo(peer, PlayerArea{id, area});
 
+    // The level every area's enemies are rolled at and when it refills, which places are
+    // cleared, who died where not everyone was looking, and whose game runs which group.
+    sendZonesTo(peer);
+    for (const auto& [actor, fate] : fates_) sendTo(peer, fate);
+    if (!stewards_.empty()) sendTo(peer, Stewards{stewards_});
+
     // Who is down right now.
     for (PlayerId id : down_) sendTo(peer, PlayerLife{id, true});
 
@@ -755,6 +801,8 @@ void HostSession::sendCatchUp(Peer& peer) {
         if (id != peer.id) sendTo(peer, PlayerArea{id, area});
     for (PlayerId id : down_) sendTo(peer, PlayerLife{id, true});
     if (world_) sendTo(peer, *world_);
+    // Who died where this player's game was not looking.
+    for (const auto& [actor, fate] : fates_) sendTo(peer, fate);
     // Doors and lids as they were left, broken things as far as they are broken, items
     // taken from the world. Each is how it stands now: hearing it twice does no harm.
     // Limbs that came off and legendary enemies that mutated while it was loading.
@@ -938,6 +986,9 @@ void HostSession::onLeave(ConnId conn) {
     peers_.erase(it);
     if (id == kNoPlayer) return;
 
+    // What the one who left ran as a steward is nobody's now: the next steward of that
+    // area (or the host, when it gets there) announces its own.
+    dropNpcsOf(id);
     for (NetId moved : registry_.releasePlayer(id, self_)) {
         log(LogLevel::Info, std::format("host: {} goes back to the host (its owner left)", moved));
         broadcast(OwnershipChange{moved, self_});
@@ -975,6 +1026,7 @@ void HostSession::reject(Peer& peer, RejectReason reason, std::string detail) {
 
 void HostSession::publish(const ActorState& s) {
     if (!registry_.isOwner(s.id, self_)) return;
+    if (s.id == avatar_) ownPos_ = s.pos, haveOwnPos_ = true;
     broadcast(ActorSnapshot{s});
 }
 
@@ -984,7 +1036,17 @@ NetId HostSession::spawnNpc(std::uint32_t formId) {
 }
 
 NetId HostSession::trackNpc(std::uint32_t refForm, std::uint32_t baseForm) {
-    if (auto existing = registry_.findByForm(refForm)) return *existing;
+    if (auto existing = registry_.findByForm(refForm)) {
+        // A guest ran it as the steward of its area, and now our own game has it: ours counts.
+        if (const auto* e = registry_.find(*existing); e && e->kind == EntityKind::Npc && e->owner != self_) {
+            log(LogLevel::Info, std::format("host: actor {:08X} (net id {}) was run by player {}; our own game has it now and takes over",
+                                            refForm, *existing, static_cast<int>(e->owner)));
+            remote_.erase(*existing);
+            claimed_.erase(*existing);
+            transferOwnership(*existing, self_);
+        }
+        return *existing;
+    }
     const NetId id = registry_.create(EntityKind::Npc, self_, refForm, baseForm);
     broadcast(NpcSpawn{id, refForm, baseForm});
     return id;
@@ -1056,8 +1118,10 @@ bool HostSession::sendAnimEvent(NetId actor, const std::string& name, Tick tick)
 
 std::size_t HostSession::publishMany(const std::vector<ActorState>& states) {
     std::vector<ActorState> own;
-    for (const auto& s : states)
+    for (const auto& s : states) {
+        if (s.id == avatar_) ownPos_ = s.pos, haveOwnPos_ = true;
         if (registry_.isOwner(s.id, self_)) own.push_back(s);
+    }
     const auto batches = batchWithRepeats(own, sentPast_, cfg_.snapshotRepeat);
     for (const auto& b : batches) broadcast(b);
     return batches.size();
@@ -1596,6 +1660,143 @@ void HostSession::sendLimbsOff(std::uint32_t actor, std::uint32_t limbs) {
     LimbsOff l{self_, actor, limbs & kLimbBits};
     l.limbs = noteLimbsOff(l);
     if (l.limbs) broadcast(l);
+}
+
+std::size_t HostSession::sendZones(std::uint16_t hostLevel, std::uint32_t hours, const std::vector<ZoneInfo>& zones) {
+    const bool levelNews = hostLevel != zoneHostLevel_;
+    zoneHostLevel_ = hostLevel;
+    zoneHours_ = hours;
+    std::vector<ZoneInfo> news;
+    for (const auto& z : zones) {
+        if (!z.zone) continue;
+        const auto it = zones_.find(z.zone);
+        if (it != zones_.end() && it->second == z) continue;
+        if (it == zones_.end() && zones_.size() >= 4000) continue;
+        zones_[z.zone] = z;
+        news.push_back(z);
+    }
+    // A zone the host has not been in locks at the host's level: when that changes, every
+    // guest hears it, with a zone or without.
+    if (news.empty() && levelNews) broadcast(ZoneStates{hostLevel, hours, {}});
+    for (std::size_t at = 0; at < news.size(); at += kMaxZonesPerMessage) {
+        const auto end = (std::min)(news.size(), at + kMaxZonesPerMessage);
+        broadcast(ZoneStates{hostLevel, hours, {news.begin() + static_cast<std::ptrdiff_t>(at), news.begin() + static_cast<std::ptrdiff_t>(end)}});
+    }
+    return news.size();
+}
+
+void HostSession::sendZonesTo(Peer& peer) {
+    ZoneStates part{zoneHostLevel_, zoneHours_, {}};
+    for (const auto& [id, z] : zones_) {
+        part.zones.push_back(z);
+        if (part.zones.size() >= kMaxZonesPerMessage) {
+            sendTo(peer, part);
+            part.zones.clear();
+        }
+    }
+    if (!part.zones.empty() || (zones_.empty() && zoneHostLevel_)) sendTo(peer, part);
+    PlaceStates places;
+    for (const auto& [location, cleared] : places_) {
+        places.places.push_back({location, cleared});
+        if (places.places.size() >= kMaxPlacesPerMessage) {
+            sendTo(peer, places);
+            places.places.clear();
+        }
+    }
+    if (!places.places.empty()) sendTo(peer, places);
+}
+
+std::size_t HostSession::sendPlaces(const std::vector<PlaceState>& places) {
+    std::vector<PlaceState> news;
+    for (const auto& p : places) {
+        if (!p.location) continue;
+        const auto it = places_.find(p.location);
+        if (it != places_.end() && it->second == p.cleared) continue;
+        if (it == places_.end() && places_.size() >= 8000) continue;
+        places_[p.location] = p.cleared;
+        news.push_back(p);
+    }
+    for (std::size_t at = 0; at < news.size(); at += kMaxPlacesPerMessage) {
+        const auto end = (std::min)(news.size(), at + kMaxPlacesPerMessage);
+        broadcast(PlaceStates{{news.begin() + static_cast<std::ptrdiff_t>(at), news.begin() + static_cast<std::ptrdiff_t>(end)}});
+    }
+    return news.size();
+}
+
+void HostSession::sendNpcLoot(const NpcLoot& loot) {
+    if (loot.actor) broadcast(loot);
+}
+
+bool HostSession::noteFate(const ActorFate& f) {
+    if (!f.actor) return false;
+    const auto it = fates_.find(f.actor);
+    if (!f.dead) {
+        if (it == fates_.end()) return false;
+        fates_.erase(it);
+        return true;
+    }
+    if (it != fates_.end()) return false;
+    if (fates_.size() >= 20000) fates_.clear();  // a very long session: start the list over
+    fates_[f.actor] = f;
+    return true;
+}
+
+bool HostSession::sendFate(std::uint32_t actor, bool dead, bool party) {
+    const ActorFate f{kHostPlayer, actor, dead, party};
+    if (!noteFate(f)) return false;
+    broadcast(f);
+    return true;
+}
+
+void HostSession::setStewardRules(bool on, stewards::Rules rules) {
+    stewardsOn_ = on;
+    stewardRules_ = rules;
+}
+
+void HostSession::dropNpcsOf(PlayerId owner) {
+    if (owner == kHostPlayer) return;
+    for (const auto& e : registry_.list(EntityKind::Npc)) {
+        if (e.owner != owner || !claimed_.count(e.id)) continue;
+        claimed_.erase(e.id);
+        registry_.remove(e.id);
+        remote_.erase(e.id);
+        broadcast(NpcGone{e.id});
+    }
+}
+
+void HostSession::electStewards() {
+    if (!stewardsOn_) return;
+    std::vector<stewards::Where> where;
+    {
+        stewards::Where w{kHostPlayer, 0, ownPos_, haveOwnPos_};
+        if (const auto a = area_.find(kHostPlayer); a != area_.end()) w.area = a->second;
+        where.push_back(w);
+    }
+    for (const auto& [c, p] : peers_) {
+        if (p.id == kNoPlayer) continue;
+        stewards::Where w{p.id, 0, {}, false};
+        if (const auto a = area_.find(p.id); a != area_.end()) w.area = a->second;
+        if (const auto r = remote_.find(p.avatar); r != remote_.end())
+            if (const auto newest = r->second.newestTick())
+                if (const auto st = r->second.sample(static_cast<double>(*newest), 0.0)) w.pos = st->pos, w.hasPos = true;
+        where.push_back(w);
+    }
+    auto now = stewards::elect(where, stewards_, stewardRules_);
+    if (now == stewards_) return;
+    std::string text;
+    for (const auto& s : now)
+        if (s.player != kHostPlayer)
+            text += std::format("{}player {}: {}", text.empty() ? "" : ", ", static_cast<int>(s.player),
+                                s.steward == kHostPlayer ? std::string("the host's game")
+                                : s.steward == s.player  ? std::string("its own game")
+                                                         : std::format("player {}'s game", static_cast<int>(s.steward)));
+    log(LogLevel::Info, std::format("host: whose game runs the NPCs around each guest: {}", text.empty() ? "nobody is here" : text));
+    stewards_ = std::move(now);
+    // A guest that is no longer its own steward gives up what it ran.
+    for (const auto& s : stewards_)
+        if (s.player != kHostPlayer && s.steward != s.player) dropNpcsOf(s.player);
+    broadcast(Stewards{stewards_});
+    if (cb_.onStewards) cb_.onStewards(Stewards{stewards_});
 }
 
 void HostSession::sendMutation(std::uint32_t actor, std::uint32_t spell) {

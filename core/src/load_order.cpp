@@ -289,6 +289,15 @@ struct Mapper {
         if (m.kind == AllyKind::Effect) { id(m.a); soft(m.b); }   // the spell and its effect; else `a` is a player
         each(m.items, [&](AllyItem& i) { id(i.item); });
     }
+    void operator()(Stewards&) const {}
+    void operator()(ZoneStates& m) const { each(m.zones, [&](ZoneInfo& z) { id(z.zone); }); }
+    void operator()(PlaceStates& m) const { each(m.places, [&](PlaceState& p) { id(p.location); }); }
+    void operator()(NpcLoot& m) const {
+        id(m.actor);
+        each(m.items, [&](ContainerItem& i) { id(i.item); ids(i.mods); });
+    }
+    void operator()(ActorFate& m) const { id(m.actor); }
+    void operator()(NpcClaim& m) const { id(m.refForm); id(m.baseForm); }
     void operator()(PartyPing& m) const {
         soft(m.ref);   // the marked enemy: without it the ping is a spot
         const int before = lost;

@@ -21,6 +21,8 @@
 #include "gore.h"
 #include "legendary.h"
 #include "allies.h"
+#include "zones.h"
+#include "fates.h"
 #include "map_markers.h"
 #include "votes.h"
 #include "workshop.h"
@@ -211,6 +213,12 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::allies::configure(settings);
             wp::plugin::allies::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::allies::onFrame(); });
+            wp::plugin::zones::configure(settings);
+            wp::plugin::zones::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::zones::onFrame(); });
+            wp::plugin::fates::configure(settings);
+            wp::plugin::fates::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::fates::onFrame(); });
             wp::plugin::map_markers::configure(settings);
             wp::plugin::map_markers::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::map_markers::onFrame(); });

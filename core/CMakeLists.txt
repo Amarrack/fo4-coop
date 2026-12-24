@@ -17,7 +17,8 @@ add_library(wp_core STATIC
   src/drift.cpp
   src/trade.cpp
   src/load_order.cpp
-  src/vote.cpp)
+  src/vote.cpp
+  src/stewards.cpp)
 
 target_include_directories(wp_core PUBLIC include)
 target_include_directories(wp_core PRIVATE ${enet_SOURCE_DIR}/include)

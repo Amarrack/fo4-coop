@@ -21,6 +21,11 @@ inline constexpr std::uint16_t kProtocolVersion = 33;  // 33: a guest who drops 
                                                        //     AllyEvent (pacified and commanded creatures, who a companion follows, what
                                                        //     it carries, who can't die: the same in every game). 33 is taken by
                                                        //     the branches that were open when this one was written.
+                                                       //     ZoneStates (the level each area's enemies are rolled at and when it refills are the
+                                                       //     host's), PlaceStates (which places count as cleared), NpcLoot (what the host's
+                                                       //     living NPCs carry), ActorFate (who died where the host's game was not looking),
+                                                       //     Stewards and NpcClaim (which player's game runs the NPCs of an area the host
+                                                       //     has not loaded). 33 is left to the branches of the round before.
                                                        // 32: FactionState (bounties and factions turned hostile are the same for the whole party);
                                                        //     StoryEvent (who talks to whom, what a talk changed in the world, the host's
                                                        //     scripted scenes, what was made at a crafting station);
@@ -128,6 +133,12 @@ enum class MsgType : std::uint8_t {
     PartyScaling = 170,  // fixed number, for the same reason (130-169 are taken by other open branches)
     PartyVote = 138,     // fixed number, for the same reason
     AllyEvent = 210,     // fixed number, for the same reason (210-219 kept for allies and called-in help)
+    ZoneStates = 180,    // fixed numbers 180-189: enemy levels, loot, area resets, far-off areas
+    PlaceStates = 181,
+    NpcLoot = 182,
+    ActorFate = 183,
+    Stewards = 184,
+    NpcClaim = 185,
 };
 
 enum class RejectReason : std::uint8_t {
@@ -1225,6 +1236,101 @@ inline bool validAllyEvent(const AllyEvent& e) {
     return false;
 }
 
+// Host -> guests: how the host's game holds its encounter zones (the game's ECZN records: a
+// dungeon, a town, a stretch of the wasteland). A zone decides two things every game would
+// otherwise decide for itself:
+//  - `level`: the level the zone was locked at when its player first came in. Enemies made
+//    from "one of these by level" lists and the loot rolled there are picked for that level,
+//    so two games with players of different levels fill the same place with different
+//    enemies. 0 = the host has not been there: then `hostLevel` (the host character's level)
+//    is what the zone would lock at in the host's game, within the zone's own limits.
+//  - `detach`, `attach`, `reset`: the game hours (counted as the game counts them, since its
+//    start) when the host's game last left the zone, last entered it, and when it is due to
+//    refill. A cleared place refills by these clocks, and each save has its own.
+// A guest writes all of it into its own records, so its game picks for the host's level and
+// refills when the host's does. The host tells every zone on joining and each one again when
+// it changes. `hours`: the host's game hours when this was read (for the log).
+struct ZoneInfo {
+    std::uint32_t zone = 0;
+    std::uint16_t level = 0;
+    std::uint32_t detach = 0, attach = 0, reset = 0;
+    bool          operator==(const ZoneInfo&) const = default;
+};
+inline constexpr std::size_t kMaxZonesPerMessage = 200;
+struct ZoneStates {
+    std::uint16_t         hostLevel = 0;
+    std::uint32_t         hours = 0;
+    std::vector<ZoneInfo> zones;
+    bool                  operator==(const ZoneStates&) const = default;
+};
+
+// Host -> guests: which places (the game's LCTN records) count as cleared in the host's
+// game. The map says "Cleared" by it, and a cleared place takes longer to refill. Told in
+// full on joining (only the cleared ones) and one by one when it changes.
+struct PlaceState {
+    std::uint32_t location = 0;
+    bool          cleared = false;
+    bool          operator==(const PlaceState&) const = default;
+};
+inline constexpr std::size_t kMaxPlacesPerMessage = 250;
+struct PlaceStates {
+    std::vector<PlaceState> places;
+    bool                    operator==(const PlaceStates&) const = default;
+};
+
+// Whoever runs an actor -> the others: everything a LIVING actor of its world carries (not
+// only what it wears, which is NpcGear): the caps, ammo, chems and junk each game rolls for
+// itself when it makes a leveled enemy. A guest makes its own copy carry the same, so a
+// pickpocket finds the same things and the body holds the right loot the moment it falls.
+// `actor` is the reference id in the teller's game (the host's id, as ContainerContents
+// names a body). Told once per actor and again when it changes.
+struct NpcLoot {
+    std::uint32_t              actor = 0;
+    std::vector<ContainerItem> items;
+    bool                       operator==(const NpcLoot&) const = default;
+};
+
+// An actor of the world itself died (or, `dead` false, lives again after its place
+// refilled) in one player's game where no other game was looking: a guest who ran off and
+// cleared a building alone, the host fighting while a guest was elsewhere. The host keeps
+// the list for the session and tells it to everyone, also to who joins later, and every
+// game kills its own copy of that reference when it loads it: nobody walks into a room
+// another player has emptied and finds it full. `player`: whose game saw it (the host fills
+// it in); `party`: a player killed it.
+struct ActorFate {
+    PlayerId      player = kNoPlayer;
+    std::uint32_t actor = 0;
+    bool          dead = true;
+    bool          party = false;
+    bool          operator==(const ActorFate&) const = default;
+};
+
+// Host -> all: whose game runs the NPCs around each player. Players who stand together (the
+// same area, within loading range of each other) share one world: the host's game runs it
+// when the host is among them, else the game of the one who has been in the session
+// longest (the lowest player number). That player is the group's steward: its game's NPCs
+// are the ones the others in the group see, as the host's are everywhere else.
+struct Steward {
+    PlayerId player = kNoPlayer;
+    PlayerId steward = kHostPlayer;
+    bool     operator==(const Steward&) const = default;
+};
+struct Stewards {
+    std::vector<Steward> who;
+    bool                 operator==(const Stewards&) const = default;
+};
+
+// Guest -> host: "I am the steward here and my game runs this actor, which nobody else has
+// announced": the host gives it a net id (NpcSpawn) owned by that guest (OwnershipChange),
+// and the guest's snapshots and animation events for it are passed to the others like the
+// host's own. Refused without a word when the guest is not a steward or the host's game
+// has the actor itself. The guest ends it with NpcGone.
+struct NpcClaim {
+    std::uint32_t refForm = 0;
+    std::uint32_t baseForm = 0;
+    bool          operator==(const NpcClaim&) const = default;
+};
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat, ActorSnapshot,
                              OwnershipChange, InteractRequest, InteractResult, HitEvent, Chat, Appearance,
                              Equipment, Ping, Pong, AnimEvent, NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves,
@@ -1239,7 +1345,8 @@ using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, H
                              Succession, HandoverState, HostHandover,
                              PartyScaling,
                              PartyVote,
-                             AllyEvent>;
+                             AllyEvent,
+                             ZoneStates, PlaceStates, NpcLoot, ActorFate, Stewards, NpcClaim>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.
