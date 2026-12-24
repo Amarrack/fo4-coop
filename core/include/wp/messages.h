@@ -11,7 +11,10 @@
 
 namespace wp {
 
-inline constexpr std::uint16_t kProtocolVersion = 32;  // 32: FactionState (bounties and factions turned hostile are the same for the whole party);
+inline constexpr std::uint16_t kProtocolVersion = 33;  // 33: a guest who drops out comes back into the same seat (Hello and Welcome carry
+                                                       //     the session's number and the seat's key; Welcome names the host's player id);
+                                                       //     the session goes on when the host leaves (Succession, HandoverState, HostHandover)
+                                                       // 32: FactionState (bounties and factions turned hostile are the same for the whole party);
                                                        //     StoryEvent (who talks to whom, what a talk changed in the world, the host's
                                                        //     scripted scenes, what was made at a crafting station);
                                                        //     WorldSwitch (traps and mines disarmed or set off, switches and buttons used,
@@ -111,6 +114,10 @@ enum class MsgType : std::uint8_t {
     StateFix = 161,      // fixed number, for the same reason
     Trade = 140,         // fixed number, for the same reason (140-149 kept for trading and pings)
     PartyPing = 141,     // fixed number, for the same reason
+    Succession = 150,    // fixed number, for the same reason (150-159 kept for rejoining and host handover;
+                         // 130 and 140-141 are taken by other branches of this round)
+    HandoverState = 151, // fixed number, for the same reason
+    HostHandover = 152,  // fixed number, for the same reason
 };
 
 enum class RejectReason : std::uint8_t {
@@ -139,6 +146,17 @@ struct Hello {
     std::string   modVersion;      // e.g. "0.1.0"
     std::uint64_t loadOrderHash = 0;
     std::string   name;
+    // Coming back (see Welcome::session): the number of the session we were in and the key
+    // of our seat in it, both 0 on a first join. A host that runs that session gives us the
+    // same player id again. `resume`: our game went on running since we dropped out, so it
+    // has everything it was told up to then; false = it was started or loaded again.
+    std::uint64_t session = 0;
+    std::uint64_t key = 0;
+    PlayerId      was = kNoPlayer;   // the player id we had in it
+    bool          resume = false;
+    // The UDP port our game would listen on if the session were handed to us (direct IP;
+    // over Steam the host knows our address already). 0 = we can't host.
+    std::uint16_t listenPort = 0;
 };
 
 struct PlayerInfo {
@@ -158,6 +176,17 @@ struct Welcome {
     // session: guests are switched to it and kept there until they leave.
     std::uint8_t            difficulty = kDifficultyNormal;
     std::vector<PlayerInfo> players;  // everyone already in the session
+    // Which player is the host. 0 in a session nobody handed over; after a handover the new
+    // host keeps the id it had as a guest, so nobody is renumbered.
+    PlayerId                hostId = kHostPlayer;
+    // The session's own number (it stays the same through a handover) and the key of our
+    // seat. Sent back in Hello to come back as the same player: after a lost connection, a
+    // crash, or when the session moved to another host.
+    std::uint64_t           session = 0;
+    std::uint64_t           key = 0;
+    // We came back into a seat we held before, and said our game went on running: the host
+    // told us only what happened while we were away.
+    bool                    resumed = false;
 };
 
 struct Reject {
@@ -1054,6 +1083,36 @@ struct PartyPing {
     bool          operator==(const PartyPing&) const = default;
 };
 
+// Keeping a session alive when its host leaves.
+//
+// Host -> all: who takes the session over if the host goes (`heir`, kNoPlayer = nobody) and
+// where the others find that player then ("steam:<id>" or "ip:port"). Sent whenever it changes.
+struct Succession {
+    PlayerId    heir = kNoPlayer;
+    std::string address;
+    bool        operator==(const Succession&) const = default;
+};
+// Host -> heir: what the host keeps for whoever joins later (containers, quests, doors, what
+// was built ...) and the seats of every player, in parts. `backup` numbers the copy; a copy
+// counts once all `parts` of it are here. Sent every so often and once more when the host leaves.
+inline constexpr std::size_t kHandoverPartBytes = 4000;
+inline constexpr std::size_t kMaxHandoverParts = 4000;   // 16 MB
+struct HandoverState {
+    std::uint32_t             backup = 0;
+    std::uint16_t             part = 0;
+    std::uint16_t             parts = 0;
+    std::vector<std::uint8_t> bytes;
+    bool                      operator==(const HandoverState&) const = default;
+};
+// Host -> all: the host is leaving now. `heir` hosts the session from here on; everyone else
+// connects to `address` and says which seat is theirs. kNoPlayer = nobody can take over: the
+// session ends.
+struct HostHandover {
+    PlayerId    heir = kNoPlayer;
+    std::string address;
+    bool        operator==(const HostHandover&) const = default;
+};
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat, ActorSnapshot,
                              OwnershipChange, InteractRequest, InteractResult, HitEvent, Chat, Appearance,
                              Equipment, Ping, Pong, AnimEvent, NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves,
@@ -1064,7 +1123,8 @@ using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, H
                              StoryEvent, WorldSwitch, SettlementFact, PlayerFx, LimbsOff, Mutation, TimeSkip, MapMarkers,
                              CampaignMark,
                              StateCheck, StateFix,
-                             Trade, PartyPing>;
+                             Trade, PartyPing,
+                             Succession, HandoverState, HostHandover>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

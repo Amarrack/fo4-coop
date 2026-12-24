@@ -2,6 +2,12 @@
 #include <cmath>
 #include <format>
 
+#include <chrono>
+#include <random>
+#include <span>
+#include <utility>
+
+#include "wp/bitstream.h"
 #include "wp/session.h"
 
 namespace wp {
@@ -19,6 +25,17 @@ const char* toString(RejectReason r) {
     return "unknown";
 }
 
+namespace {
+// Session numbers and seat keys: not secrets, only unlikely to repeat.
+std::uint64_t randomKey() {
+    static std::mt19937_64 gen{std::random_device{}() ^
+                               static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count())};
+    std::uint64_t k = 0;
+    while (!k) k = gen();
+    return k;
+}
+}  // namespace
+
 HostSession::HostSession(ITransport& transport, SessionConfig cfg, SessionCallbacks cb)
     : transport_(transport), cfg_(std::move(cfg)), cb_(std::move(cb)) {}
 
@@ -27,11 +44,15 @@ bool HostSession::start(std::uint16_t port) {
         log(LogLevel::Error, std::format("host: could not listen on port {}", port));
         return false;
     }
-    avatar_ = registry_.create(EntityKind::PlayerAvatar, kHostPlayer);
+    avatar_ = registry_.create(EntityKind::PlayerAvatar, self_);
+    if (!sessionId_) sessionId_ = cfg_.sessionId ? cfg_.sessionId : randomKey();
+    if (!ownKey_) ownKey_ = randomKey();
+    if (adoptedLook_) publishAppearance(*std::exchange(adoptedLook_, std::nullopt));
+    if (adoptedGear_) publishEquipment(*std::exchange(adoptedGear_, std::nullopt));
     log(LogLevel::Info, std::format("host: listening on port {}, protocol {}, game {}, mod {}, load order {:016X}, "
-                                    "difficulty {}, host avatar {}",
+                                    "difficulty {}, host avatar {}, session {:016X}, we are player {}",
                                     port, kProtocolVersion, cfg_.gameVersion, cfg_.modVersion, cfg_.loadOrderHash,
-                                    static_cast<int>(cfg_.difficulty), avatar_));
+                                    static_cast<int>(cfg_.difficulty), avatar_, sessionId_, static_cast<int>(self_)));
     return true;
 }
 
@@ -43,7 +64,7 @@ void HostSession::update(Tick now) {
     while (transport_.poll(ev)) {
         switch (ev.type) {
             case TransportEvent::Type::Connected:
-                peers_[ev.conn] = Peer{ev.conn, kNoPlayer, {}, kInvalidNetId, now_, LinkMeter{}};
+                peers_[ev.conn] = Peer{ev.conn, kNoPlayer, {}, kInvalidNetId, now_, LinkMeter{}, {}};
                 log(LogLevel::Info, std::format("host: connection {} opened; waiting for its Hello", ev.conn));
                 break;
             case TransportEvent::Type::Disconnected:
@@ -76,6 +97,9 @@ void HostSession::update(Tick now) {
         lastHeartbeat_ = now_;
         broadcast(Heartbeat{now_});
     }
+
+    // The heir's copy of what we keep, when it changed.
+    if (heir_ != kNoPlayer && !handedOver_ && now_ - lastBackup_ >= cfg_.backupEvery) sendBackup(false);
 
     // Round trips and loss, per guest.
     const auto ms = nowMs();
@@ -128,6 +152,19 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         return;
     }
 
+    if (auto* again = std::get_if<Hello>(&*msg)) {
+        // A Hello from a player we hold as connected: its game lost us and came back over the
+        // same link before we noticed (Steam names a link by the player, so there is no new
+        // connection to tell us). It left and is back in one step.
+        const ConnId conn = peer.conn;
+        const Hello hello = *again;
+        log(LogLevel::Info, std::format("host: player {} says Hello again on connection {}: it lost us and is back",
+                                        static_cast<int>(peer.id), conn));
+        onLeave(conn);
+        peers_[conn] = Peer{conn, kNoPlayer, {}, kInvalidNetId, now_, LinkMeter{}, {}};
+        onHello(peers_[conn], hello);
+        return;
+    }
     if (auto* ping = std::get_if<Ping>(&*msg)) {
         sendTo(peer, Pong{ping->seq, ping->sentMs});
         return;
@@ -218,6 +255,7 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
                                         "player gets it",
                                         static_cast<int>(peer.id), reward->count, reward->item, reward->quest));
         if (cb_.onQuestReward) cb_.onQuestReward(*reward);
+        missed(*reward, peer.id);
         broadcast(*reward, peer.id);
     } else if (auto* quest = std::get_if<QuestProgress>(&*msg)) {
         if (!quest->quest || !validQuestChange(quest->what)) return;
@@ -393,7 +431,7 @@ void HostSession::onData(Peer& peer, const std::vector<std::uint8_t>& bytes) {
         }
         log(LogLevel::Debug, std::format("host: hit {} -> {} ({:.1f} damage), target owned by player {}",
                                          hit->attacker, hit->target, hit->damage, static_cast<int>(target->owner)));
-        if (target->owner == kHostPlayer) {
+        if (target->owner == self_) {
             if (cb_.onHit) cb_.onHit(*hit);
         } else if (Peer* owner = peerByPlayer(target->owner)) {
             sendTo(*owner, *hit);
@@ -469,10 +507,64 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
     if (hello.loadOrderHash != cfg_.loadOrderHash)
         return reject(peer, RejectReason::LoadOrderMismatch, "plugin lists differ");
 
+    // Whose seat? Someone who was in this session before and shows the seat's key is the
+    // same player again; anyone else gets a free one.
     PlayerId slot = kNoPlayer;
-    for (PlayerId id = 1; id < kMaxPlayers; ++id)
-        if (!peerByPlayer(id)) { slot = id; break; }
-    if (slot == kNoPlayer) return reject(peer, RejectReason::SessionFull, "");
+    bool back = false;
+    if (hello.session == sessionId_ && hello.key) {
+        for (const auto& [id, seat] : seats_)
+            if (seat.key == hello.key && id != self_) slot = id;
+        if (slot != kNoPlayer) {
+            back = true;
+            if (Peer* old = peerByPlayer(slot)) {
+                // The connection we still held for that player is dead; it only hasn't timed out yet.
+                const ConnId oldConn = old->conn;
+                log(LogLevel::Info, std::format("host: player {} is back on connection {} before its old connection {} "
+                                                "timed out; dropping the old one",
+                                                static_cast<int>(slot), peer.conn, oldConn));
+                transport_.disconnect(oldConn);
+                onLeave(oldConn);  // `peer` stays valid: erasing leaves the map's other elements where they are
+            }
+        } else if (hello.was != kNoPlayer && hello.was < kMaxPlayers && hello.was != self_ && !seats_.count(hello.was)) {
+            // Our session, but we have no record of the seat (we took the session over without
+            // a copy of the old host's seats): the player keeps the id it had.
+            slot = hello.was;
+            Seat seat;
+            seat.key = hello.key;
+            seat.order = ++seatOrder_;
+            seat.collectedTold = collected_.size();
+            seat.questsTold = quests_.size();
+            seats_[slot] = std::move(seat);
+            back = true;
+        }
+    }
+    if (slot == kNoPlayer) {
+        for (PlayerId id = 0; id < kMaxPlayers; ++id)
+            if (id != self_ && !seats_.count(id)) { slot = id; break; }
+        if (slot == kNoPlayer) {
+            // Every seat is taken or kept for someone: the one whose player has been gone
+            // longest makes room.
+            for (const auto& [id, seat] : seats_)
+                if (id != self_ && !peerByPlayer(id) && (slot == kNoPlayer || seat.leftAt < seats_[slot].leftAt)) slot = id;
+            if (slot != kNoPlayer) {
+                log(LogLevel::Info, std::format("host: the seat kept for '{}' (player {}) goes to a new player",
+                                                seats_[slot].name, static_cast<int>(slot)));
+                seats_.erase(slot);
+            }
+        }
+        if (slot == kNoPlayer) return reject(peer, RejectReason::SessionFull, "");
+        Seat seat;
+        seat.key = randomKey();
+        seat.order = ++seatOrder_;
+        seats_[slot] = std::move(seat);
+    }
+    Seat& seat = seats_[slot];
+    // Its game went on running while it was away: it has all it was told up to then.
+    const bool resumed = hello.resume && hello.session == sessionId_ && back;
+    // Its game ran on, but we can't know what it was told (not our session's seat): tell it
+    // how things stand, but not the sums of what went into and out of containers, which
+    // its game would add a second time.
+    const bool ranOn = hello.resume && !resumed;
 
     peer.id = slot;
     // Names only label players (ids tell them apart), but two players called the same
@@ -491,31 +583,41 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
         log(LogLevel::Info, std::format("host: '{}' is taken; calling this player '{}'", hello.name, name));
     }
     peer.name = name;
+    seat.name = name;
     peer.avatar = registry_.create(EntityKind::PlayerAvatar, slot);
+    peer.reach = cfg_.handover ? transport_.peerAddress(peer.conn, hello.listenPort) : std::string();
 
     Welcome w;
     w.yourId = slot;
     w.yourAvatar = peer.avatar;
     w.hostTick = now_;
     w.difficulty = cfg_.difficulty;
-    w.players.push_back({kHostPlayer, cfg_.playerName});
+    w.hostId = self_;
+    w.session = sessionId_;
+    w.key = seat.key;
+    w.resumed = resumed;
+    w.players.push_back({self_, cfg_.playerName});
     for (auto& [c, p] : peers_)
         if (p.id != kNoPlayer && p.id != slot) w.players.push_back({p.id, p.name});
     sendTo(peer, w);
 
     // Tell the newcomer where everyone's avatar is, and about NPCs not owned by the host.
-    sendTo(peer, PlayerJoined{{kHostPlayer, cfg_.playerName}, avatar_});
+    sendTo(peer, PlayerJoined{{self_, cfg_.playerName}, avatar_});
     for (auto& [c, p] : peers_)
         if (p.id != kNoPlayer && p.id != slot) sendTo(peer, PlayerJoined{{p.id, p.name}, p.avatar});
 
     broadcast(PlayerJoined{{slot, peer.name}, peer.avatar}, slot);
-    log(LogLevel::Info, std::format("host: '{}' joined as player {}, avatar {}; {} players now", peer.name,
-                                    static_cast<int>(slot), peer.avatar, players().size()));
+    log(LogLevel::Info, std::format("host: '{}' {} as player {}, avatar {}; {} players now{}", peer.name,
+                                    back ? "is back" : "joined", static_cast<int>(slot), peer.avatar, players().size(),
+                                    resumed  ? "; its game ran on, so it is told only what it missed"
+                                    : ranOn  ? "; its game ran on in a session we have no record of"
+                                    : back   ? "; its game was started again, so it is told everything"
+                                             : ""));
     if (cb_.onPlayerJoined) cb_.onPlayerJoined({slot, peer.name}, peer.avatar);
 
     // The actors of the host's world that are being mirrored right now.
     for (const auto& e : registry_.list(EntityKind::Npc))
-        if (e.owner == kHostPlayer && e.formId) sendTo(peer, NpcSpawn{e.id, e.formId, e.baseForm});
+        if (e.owner == self_ && e.formId) sendTo(peer, NpcSpawn{e.id, e.formId, e.baseForm});
 
     // How everyone already here looks and what they carry.
     for (const auto& [id, a] : appearance_) sendTo(peer, a);
@@ -538,17 +640,32 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
     // Who is down right now.
     for (PlayerId id : down_) sendTo(peer, PlayerLife{id, true});
 
-    // What was taken out of and put into the world's containers before this player came.
-    for (const auto& [key, count] : containers_)
-        if (count != 0) sendTo(peer, ContainerChange{kNoPlayer, key.first, key.second, count});
+    // What was taken out of and put into the world's containers before this player came;
+    // for one whose game ran on, only what happened while it was away.
+    if (resumed) {
+        for (const auto& [key, count] : seat.containers)
+            if (count != 0) sendTo(peer, ContainerChange{kNoPlayer, key.first, key.second, count});
+        // Rewards the others were handed meanwhile.
+        for (const auto& r : seat.rewards) sendTo(peer, r);
+    } else if (!ranOn) {
+        for (const auto& [key, count] : containers_)
+            if (count != 0) sendTo(peer, ContainerChange{kNoPlayer, key.first, key.second, count});
+    }
 
     // Every magazine and bobblehead the party has: the newcomer gets what they give too.
-    for (const auto& got : collected_) sendTo(peer, got);
+    // (One whose game ran on has all up to where it dropped out.)
+    const std::size_t collectedFrom = resumed ? std::min(seat.collectedTold, collected_.size()) : 0;
+    for (std::size_t i = collectedFrom; i < collected_.size(); ++i) sendTo(peer, collected_[i]);
     // How the party's quests moved on this session: the newcomer's game catches up.
-    for (auto q : quests_) {
+    const std::size_t questsFrom = resumed ? std::min(seat.questsTold, quests_.size()) : 0;
+    for (std::size_t i = questsFrom; i < quests_.size(); ++i) {
+        auto q = quests_[i];
         q.late = true;
         sendTo(peer, q);
     }
+    seat.containers.clear();
+    seat.rewards.clear();
+    seat.leftAt = 0;
     // Bounties and how the factions stand, as the host's game and the party left them.
     for (auto [key, f] : factionStates_) {
         f.player = kNoPlayer;
@@ -580,6 +697,13 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
     }
     // The places the party has on its map.
     sendMarkersTo(peer);
+
+    // Who takes the session over if we leave.
+    pickHeir();
+    if (heir_ != kNoPlayer) sendTo(peer, Succession{heir_, heirAddress_});
+    // The game of someone who is back tells it the containers around the players again:
+    // ours are the truth.
+    if ((resumed || ranOn) && cb_.onCatchUp) cb_.onCatchUp(slot);
 }
 
 void HostSession::sendCatchUp(Peer& peer) {
@@ -728,12 +852,12 @@ void HostSession::sendPartyPing(PartyPing ping) {
 
 void HostSession::sendThrown(Thrown thrown) {
     if (!thrown.number || !validThrowPhase(thrown.phase)) return;
-    thrown.player = kHostPlayer;
+    thrown.player = self_;
     broadcast(thrown);
 }
 
 bool HostSession::sendWorkshop(WorkshopChange change) {
-    change.player = kHostPlayer;
+    change.player = self_;
     if (!noteWorkshop(change)) return false;
     broadcast(change);
     return true;
@@ -769,14 +893,23 @@ void HostSession::onLeave(ConnId conn) {
     peers_.erase(it);
     if (id == kNoPlayer) return;
 
-    for (NetId moved : registry_.releasePlayer(id)) {
+    for (NetId moved : registry_.releasePlayer(id, self_)) {
         log(LogLevel::Info, std::format("host: {} goes back to the host (its owner left)", moved));
-        broadcast(OwnershipChange{moved, kHostPlayer});
-        if (cb_.onOwnershipChange) cb_.onOwnershipChange(moved, kHostPlayer);
+        broadcast(OwnershipChange{moved, self_});
+        if (cb_.onOwnershipChange) cb_.onOwnershipChange(moved, self_);
+    }
+    // Its seat is kept: from here on we note what it misses.
+    if (auto seat = seats_.find(id); seat != seats_.end()) {
+        seat->second.leftAt = now_;
+        seat->second.collectedTold = collected_.size();
+        seat->second.questsTold = quests_.size();
+        seat->second.containers.clear();
+        seat->second.rewards.clear();
     }
     broadcast(PlayerLeft{id});
     if (cb_.onPlayerLeft) cb_.onPlayerLeft(id);
     deliverTrades(trades_.playerLeft(id));
+    pickHeir();
     area_.erase(id);
     fx_.erase(id);
     // The one who left may have been the last one standing.
@@ -795,25 +928,25 @@ void HostSession::reject(Peer& peer, RejectReason reason, std::string detail) {
 }
 
 void HostSession::publish(const ActorState& s) {
-    if (!registry_.isOwner(s.id, kHostPlayer)) return;
+    if (!registry_.isOwner(s.id, self_)) return;
     broadcast(ActorSnapshot{s});
 }
 
 NetId HostSession::spawnNpc(std::uint32_t formId) {
     if (auto existing = registry_.findByForm(formId)) return *existing;
-    return registry_.create(EntityKind::Npc, kHostPlayer, formId);
+    return registry_.create(EntityKind::Npc, self_, formId);
 }
 
 NetId HostSession::trackNpc(std::uint32_t refForm, std::uint32_t baseForm) {
     if (auto existing = registry_.findByForm(refForm)) return *existing;
-    const NetId id = registry_.create(EntityKind::Npc, kHostPlayer, refForm, baseForm);
+    const NetId id = registry_.create(EntityKind::Npc, self_, refForm, baseForm);
     broadcast(NpcSpawn{id, refForm, baseForm});
     return id;
 }
 
 bool HostSession::untrackNpc(NetId id) {
     const auto* e = registry_.find(id);
-    if (!e || e->kind != EntityKind::Npc || e->owner != kHostPlayer) return false;
+    if (!e || e->kind != EntityKind::Npc || e->owner != self_) return false;
     registry_.remove(id);
     sentPast_.erase(id);
     broadcast(NpcGone{id});
@@ -821,7 +954,7 @@ bool HostSession::untrackNpc(NetId id) {
 }
 
 bool HostSession::transferOwnership(NetId id, PlayerId to) {
-    if (to != kHostPlayer && !peerByPlayer(to)) return false;
+    if (to != self_ && !peerByPlayer(to)) return false;
     if (!registry_.setOwner(id, to)) return false;
     log(LogLevel::Info, std::format("host: {} now simulated by player {}", id, static_cast<int>(to)));
     broadcast(OwnershipChange{id, to});
@@ -830,7 +963,7 @@ bool HostSession::transferOwnership(NetId id, PlayerId to) {
 }
 
 InteractResult HostSession::interact(const InteractRequest& req) {
-    InteractResult res = decide(req, kHostPlayer);
+    InteractResult res = decide(req, self_);
     broadcast(res);
     return res;
 }
@@ -851,20 +984,20 @@ InteractResult HostSession::decide(const InteractRequest& req, PlayerId by) {
 }
 
 void HostSession::sendHit(const HitEvent& hit) {
-    if (!registry_.isOwner(hit.attacker, kHostPlayer)) return;
+    if (!registry_.isOwner(hit.attacker, self_)) return;
     const auto* target = registry_.find(hit.target);
     if (!target) return;
-    if (target->owner == kHostPlayer) {
+    if (target->owner == self_) {
         if (cb_.onHit) cb_.onHit(hit);
     } else if (Peer* owner = peerByPlayer(target->owner)) {
         sendTo(*owner, hit);
     }
 }
 
-void HostSession::sendChat(const std::string& text) { broadcast(Chat{kHostPlayer, text}); }
+void HostSession::sendChat(const std::string& text) { broadcast(Chat{self_, text}); }
 
 bool HostSession::sendAnimEvent(NetId actor, const std::string& name, Tick tick) {
-    if (name.empty() || !registry_.isOwner(actor, kHostPlayer)) return false;
+    if (name.empty() || !registry_.isOwner(actor, self_)) return false;
     const int copies = std::clamp(cfg_.eventRepeat, 0, 3);
     AnimEvent ev = events_.stamp(AnimEvent{actor, name, tick ? tick : now_}, now_, copies - 1);
     broadcast(ev);
@@ -878,14 +1011,14 @@ bool HostSession::sendAnimEvent(NetId actor, const std::string& name, Tick tick)
 std::size_t HostSession::publishMany(const std::vector<ActorState>& states) {
     std::vector<ActorState> own;
     for (const auto& s : states)
-        if (registry_.isOwner(s.id, kHostPlayer)) own.push_back(s);
+        if (registry_.isOwner(s.id, self_)) own.push_back(s);
     const auto batches = batchWithRepeats(own, sentPast_, cfg_.snapshotRepeat);
     for (const auto& b : batches) broadcast(b);
     return batches.size();
 }
 
 void HostSession::sendObjects(std::vector<ObjectState> objects, bool rest) {
-    for (auto& o : objects) o.owner = kHostPlayer;
+    for (auto& o : objects) o.owner = self_;
     noteObjects(objects);
     for (std::size_t i = 0; i < objects.size(); i += kMaxBatchObjects) {
         std::vector<ObjectState> part(objects.begin() + static_cast<std::ptrdiff_t>(i),
@@ -895,17 +1028,17 @@ void HostSession::sendObjects(std::vector<ObjectState> objects, bool rest) {
     }
 }
 
-void HostSession::setArea(std::uint32_t area) { setAreaOf(kHostPlayer, area); }
+void HostSession::setArea(std::uint32_t area) { setAreaOf(self_, area); }
 
 void HostSession::setAreaOf(PlayerId id, std::uint32_t area) {
     if (const auto it = area_.find(id); it != area_.end() && it->second == area) return;
     area_[id] = area;
     log(LogLevel::Info, std::format("host: player {} is in area {:08X} now", static_cast<int>(id), area));
     broadcast(PlayerArea{id, area}, id);
-    if (id != kHostPlayer && cb_.onArea) cb_.onArea(PlayerArea{id, area});
+    if (id != self_ && cb_.onArea) cb_.onArea(PlayerArea{id, area});
 }
 
-void HostSession::setLife(bool down) { setLifeOf(kHostPlayer, down); }
+void HostSession::setLife(bool down) { setLifeOf(self_, down); }
 
 void HostSession::setLifeOf(PlayerId id, bool down) {
     if ((down_.count(id) != 0) == down) return;
@@ -915,12 +1048,12 @@ void HostSession::setLifeOf(PlayerId id, bool down) {
     log(LogLevel::Info, std::format("host: player {} is {}; {} of {} players down", static_cast<int>(id),
                                     down ? "DOWN" : "up again", down_.size(), players().size()));
     broadcast(PlayerLife{id, down}, id);
-    if (id != kHostPlayer && cb_.onLife) cb_.onLife(PlayerLife{id, down});
+    if (id != self_ && cb_.onLife) cb_.onLife(PlayerLife{id, down});
     checkWipe();
 }
 
 void HostSession::checkWipe() {
-    if (wipeAsked_ || !down_.count(kHostPlayer)) return;
+    if (wipeAsked_ || !down_.count(self_)) return;
     for (const auto& [c, p] : peers_)
         if (p.id != kNoPlayer && !down_.count(p.id)) return;
     wipeAsked_ = true;
@@ -928,10 +1061,10 @@ void HostSession::checkWipe() {
     if (cb_.onWipe) cb_.onWipe();
 }
 
-bool HostSession::useStimpak(PlayerId target) { return decideStimpak(kHostPlayer, target); }
+bool HostSession::useStimpak(PlayerId target) { return decideStimpak(self_, target); }
 
 bool HostSession::decideStimpak(PlayerId by, PlayerId target) {
-    const bool known = target == kHostPlayer || peerByPlayer(target) != nullptr;
+    const bool known = target == self_ || peerByPlayer(target) != nullptr;
     if (by == target || !known || down_.count(by)) {
         log(LogLevel::Debug, std::format("host: player {} can't use a stimpak on player {} ({})", static_cast<int>(by),
                                          static_cast<int>(target),
@@ -984,7 +1117,7 @@ std::vector<MarkerState> HostSession::noteMarkers(const std::vector<MarkerState>
 void HostSession::sendMapMarkers(const std::vector<MarkerState>& markers) {
     for (std::size_t at = 0; at < markers.size(); at += kMaxMarkersPerMessage) {
         const auto end = std::min(markers.size(), at + kMaxMarkersPerMessage);
-        MapMarkers news{kHostPlayer, noteMarkers({markers.begin() + at, markers.begin() + end})};
+        MapMarkers news{self_, noteMarkers({markers.begin() + at, markers.begin() + end})};
         if (!news.markers.empty()) broadcast(news);
     }
 }
@@ -1002,7 +1135,7 @@ void HostSession::sendMarkersTo(Peer& peer) {
 }
 
 void HostSession::askTimeSkip(float hours) {
-    if (hours > 0.f && validTimeSkip(TimeSkip{kHostPlayer, TimeSkipPhase::Asked, hours, 0, 0})) noteTimeSkip(kHostPlayer, hours);
+    if (hours > 0.f && validTimeSkip(TimeSkip{self_, TimeSkipPhase::Asked, hours, 0, 0})) noteTimeSkip(self_, hours);
 }
 
 void HostSession::tellTimeSkip(const TimeSkip& t) {
@@ -1037,7 +1170,7 @@ void HostSession::noteTimeSkip(PlayerId by, float hours) {
 // may have left), drops the ask when its time limit is over.
 void HostSession::checkTimeSkip() {
     if (!skipAsk_) return;
-    bool all = skipAsk_->yes.count(kHostPlayer) != 0;
+    bool all = skipAsk_->yes.count(self_) != 0;
     for (const auto& [conn, peer] : peers_)
         if (peer.id != kNoPlayer && !skipAsk_->yes.count(peer.id)) all = false;
     if (all) {
@@ -1056,14 +1189,14 @@ void HostSession::checkTimeSkip() {
 }
 
 void HostSession::sendObjectGone(std::uint32_t ref, PlayerId owner) {
-    const ObjectGone g{owner == kNoPlayer ? kHostPlayer : owner, ref};
+    const ObjectGone g{owner == kNoPlayer ? self_ : owner, ref};
     if (owner == kNoPlayer) noteGone(g);  // the host's own: of the world, or its own drop
     broadcast(g);
 }
 
 void HostSession::sendContents(ContainerContents contents) {
     if (!contents.container) return;
-    if (contents.from == kNoPlayer) contents.from = kHostPlayer;
+    if (contents.from == kNoPlayer) contents.from = self_;
     broadcast(contents);
 }
 
@@ -1079,7 +1212,7 @@ bool HostSession::noteCollected(const Collected& got) {
 
 bool HostSession::sendCollected(std::uint32_t item, bool before, std::uint32_t ref) {
     if (!item) return false;
-    const Collected got{before ? kNoPlayer : kHostPlayer, item, ref};
+    const Collected got{before ? kNoPlayer : self_, item, ref};
     if (!noteCollected(got)) return false;
     broadcast(got);
     return true;
@@ -1090,7 +1223,7 @@ void HostSession::sendRadio(const RadioLine& line) {
 }
 
 void HostSession::sendKillXp(std::uint32_t actor, std::uint16_t xp) {
-    if (actor && xp && xp <= kMaxKillXp) broadcast(KillXp{kHostPlayer, actor, xp});
+    if (actor && xp && xp <= kMaxKillXp) broadcast(KillXp{self_, actor, xp});
 }
 
 void HostSession::sendCampaign(std::uint64_t campaign, const std::string& hostName, bool saved) {
@@ -1107,8 +1240,10 @@ void HostSession::sendEncounter(const Encounter& encounter) {
 }
 
 void HostSession::sendQuestReward(std::uint32_t item, std::uint32_t count, std::uint32_t quest) {
-    const QuestReward r{kHostPlayer, item, count, quest};
-    if (validQuestReward(r)) broadcast(r);
+    const QuestReward r{self_, item, count, quest};
+    if (!validQuestReward(r)) return;
+    missed(r, self_);
+    broadcast(r);
 }
 
 void HostSession::sendNpcGear(const NpcGear& gear) {
@@ -1127,7 +1262,7 @@ bool HostSession::noteQuest(const QuestProgress& q) {
 
 bool HostSession::sendQuest(std::uint32_t quest, QuestChange what, std::uint16_t value) {
     if (!quest || !validQuestChange(what)) return false;
-    const QuestProgress q{kHostPlayer, quest, what, value, false};
+    const QuestProgress q{self_, quest, what, value, false};
     if (!noteQuest(q)) return false;
     broadcast(q);
     return true;
@@ -1147,12 +1282,21 @@ bool HostSession::noteDestruction(const Destruction& d) {
 
 void HostSession::sendDestruction(std::uint32_t ref, std::uint8_t stage) {
     if (!ref || !stage) return;
-    const Destruction d{kHostPlayer, ref, stage};
+    const Destruction d{self_, ref, stage};
     if (noteDestruction(d)) broadcast(d);
 }
 
 void HostSession::noteContainer(const ContainerChange& c) {
     if (containers_.size() < 20000 || containers_.count({c.container, c.item})) containers_[{c.container, c.item}] += c.count;
+    // Whoever is away right now hears it when back.
+    for (auto& [id, seat] : seats_)
+        if (id != self_ && !peerByPlayer(id) && (seat.containers.size() < 20000 || seat.containers.count({c.container, c.item})))
+            seat.containers[{c.container, c.item}] += c.count;
+}
+
+void HostSession::missed(const QuestReward& r, PlayerId by) {
+    for (auto& [id, seat] : seats_)
+        if (id != self_ && id != by && !peerByPlayer(id) && seat.rewards.size() < 500) seat.rewards.push_back(r);
 }
 
 void HostSession::noteOpenState(const OpenState& o) {
@@ -1264,7 +1408,7 @@ void HostSession::noteFactionState(const FactionState& f) {
 
 void HostSession::sendFactionState(FactionState f) {
     if (!f.faction || f.reaction > 3) return;
-    f.player = kHostPlayer;
+    f.player = self_;
     noteFactionState(f);
     broadcast(f);
 }
@@ -1282,7 +1426,7 @@ bool HostSession::noteStory(const StoryEvent& e) {
 }
 
 void HostSession::sendStory(StoryKind kind, std::uint32_t a, std::uint32_t b, float value) {
-    const StoryEvent e{kHostPlayer, kind, a, b, value};
+    const StoryEvent e{self_, kind, a, b, value};
     if (!validStoryEvent(e) || !noteStory(e)) return;
     broadcast(e);
 }
@@ -1298,7 +1442,7 @@ void HostSession::noteWorldSwitch(const WorldSwitch& s) {
 
 void HostSession::sendWorldSwitch(WorldSwitch change) {
     if (!validWorldSwitch(change)) return;
-    change.player = kHostPlayer;
+    change.player = self_;
     noteWorldSwitch(change);
     broadcast(change);
 }
@@ -1325,7 +1469,7 @@ void HostSession::dropFactsOf(PlayerId maker, std::uint32_t ref) {
 
 void HostSession::sendFact(SettlementFact fact) {
     if (!fact.subject.ref) return;
-    fact.player = kHostPlayer;
+    fact.player = self_;
     noteFact(fact);
     broadcast(fact);
 }
@@ -1345,13 +1489,13 @@ std::uint32_t HostSession::noteLimbsOff(const LimbsOff& l) {
 
 void HostSession::sendPlayerFx(bool light, float slow, std::vector<std::uint32_t> chems) {
     if (chems.size() > kMaxFxChems) chems.resize(kMaxFxChems);
-    PlayerFx fx{kHostPlayer, light, std::isfinite(slow) ? std::clamp(slow, kMinSlow, 1.0f) : 1.0f, std::move(chems)};
-    fx_[kHostPlayer] = fx;
+    PlayerFx fx{self_, light, std::isfinite(slow) ? std::clamp(slow, kMinSlow, 1.0f) : 1.0f, std::move(chems)};
+    fx_[self_] = fx;
     broadcast(fx);
 }
 
 void HostSession::sendLimbsOff(std::uint32_t actor, std::uint32_t limbs) {
-    LimbsOff l{kHostPlayer, actor, limbs & kLimbBits};
+    LimbsOff l{self_, actor, limbs & kLimbBits};
     l.limbs = noteLimbsOff(l);
     if (l.limbs) broadcast(l);
 }
@@ -1365,14 +1509,14 @@ void HostSession::sendMutation(std::uint32_t actor, std::uint32_t spell) {
 
 void HostSession::sendLockState(std::uint32_t ref, bool locked) {
     if (!ref) return;
-    const LockState l{kHostPlayer, ref, locked};
+    const LockState l{self_, ref, locked};
     noteLockState(l);
     broadcast(l);
 }
 
 void HostSession::sendOpenState(std::uint32_t ref, bool open) {
     if (!ref) return;
-    const OpenState o{kHostPlayer, ref, open};
+    const OpenState o{self_, ref, open};
     noteOpenState(o);
     broadcast(o);
 }
@@ -1383,14 +1527,14 @@ void HostSession::sendTriggerRan(std::uint32_t trigger, std::uint8_t slot, Playe
 
 void HostSession::sendContainer(std::uint32_t container, std::uint32_t item, std::int32_t count) {
     if (!container || !item || !count) return;
-    const ContainerChange c{kHostPlayer, container, item, count};
+    const ContainerChange c{self_, container, item, count};
     noteContainer(c);
     broadcast(c);
 }
 
 std::size_t HostSession::sendShots(std::vector<Shot>& shots, const std::vector<ShotImpact>& impacts) {
     std::size_t count = 0;
-    auto packets = shotLedger_.outgoing(shots, impacts, [&](NetId id) { return registry_.isOwner(id, kHostPlayer); },
+    auto packets = shotLedger_.outgoing(shots, impacts, [&](NetId id) { return registry_.isOwner(id, self_); },
                                         now_, count);
     for (auto& p : packets) {
         broadcast(p);
@@ -1579,7 +1723,7 @@ std::vector<NetId> HostSession::remoteAvatars() const {
 }
 
 std::vector<PlayerInfo> HostSession::players() const {
-    std::vector<PlayerInfo> out{{kHostPlayer, cfg_.playerName}};
+    std::vector<PlayerInfo> out{{self_, cfg_.playerName}};
     for (auto& [c, p] : peers_)
         if (p.id != kNoPlayer) out.push_back({p.id, p.name});
     std::sort(out.begin(), out.end(), [](auto& a, auto& b) { return a.id < b.id; });
@@ -1601,6 +1745,355 @@ void HostSession::broadcast(const Message& msg, PlayerId except) {
             count(p, bytes, ch, true);
             transport_.send(c, bytes, ch);
         }
+}
+
+// ---------------------------------------------------------------------------------------
+// A session that outlives its host
+
+std::vector<PlayerInfo> HostSession::away() const {
+    std::vector<PlayerInfo> out;
+    for (const auto& [id, seat] : seats_) {
+        bool here = id == self_;
+        for (const auto& [c, p] : peers_) here = here || p.id == id;
+        if (!here) out.push_back({id, seat.name});
+    }
+    return out;
+}
+
+void HostSession::pickHeir() {
+    // The guest who has been in the session longest and whom the others could reach.
+    PlayerId heir = kNoPlayer;
+    std::string address;
+    if (cfg_.handover && !handedOver_) {
+        std::uint32_t best = 0;
+        for (const auto& [c, p] : peers_) {
+            if (p.id == kNoPlayer || p.reach.empty()) continue;
+            const auto seat = seats_.find(p.id);
+            if (seat == seats_.end()) continue;
+            if (heir == kNoPlayer || seat->second.order < best) {
+                heir = p.id;
+                address = p.reach;
+                best = seat->second.order;
+            }
+        }
+    }
+    if (heir == heir_ && address == heirAddress_) return;
+    heir_ = heir;
+    heirAddress_ = address;
+    log(LogLevel::Info, heir == kNoPlayer ? std::string("host: nobody could take the session over if we left")
+                                          : std::format("host: if we leave, player {} takes the session over (at '{}')",
+                                                        static_cast<int>(heir), address));
+    broadcast(Succession{heir_, heirAddress_});
+    if (cb_.onHeir) cb_.onHeir(heir_);
+    if (heir_ != kNoPlayer) sendBackup(true);
+}
+
+void HostSession::sendBackup(bool evenIfSame) {
+    lastBackup_ = now_;
+    Peer* heir = peerByPlayer(heir_);
+    if (!heir) return;
+    const auto bytes = exportState();
+    std::uint64_t hash = 1469598103934665603ull;
+    for (auto b : bytes) hash = (hash ^ b) * 1099511628211ull;
+    if (!evenIfSame && hash == backupHash_) return;
+    backupHash_ = hash;
+    const std::size_t parts = (bytes.size() + kHandoverPartBytes - 1) / kHandoverPartBytes;
+    if (!parts || parts > kMaxHandoverParts) {
+        log(LogLevel::Warn, std::format("host: what we keep is {} bytes, too much to copy to the heir", bytes.size()));
+        return;
+    }
+    ++backupNo_;
+    for (std::size_t i = 0; i < parts; ++i) {
+        HandoverState part;
+        part.backup = backupNo_;
+        part.part = static_cast<std::uint16_t>(i);
+        part.parts = static_cast<std::uint16_t>(parts);
+        const auto from = bytes.begin() + static_cast<std::ptrdiff_t>(i * kHandoverPartBytes);
+        const auto to = bytes.begin() + static_cast<std::ptrdiff_t>(std::min(bytes.size(), (i + 1) * kHandoverPartBytes));
+        part.bytes.assign(from, to);
+        sendTo(*heir, part);
+    }
+    log(LogLevel::Debug, std::format("host: copy {} of what we keep sent to player {} ({} bytes in {} parts)", backupNo_,
+                                     static_cast<int>(heir_), bytes.size(), parts));
+}
+
+PlayerId HostSession::handOver() {
+    if (handedOver_) return heir_;
+    if (heir_ != kNoPlayer) sendBackup(true);
+    handedOver_ = true;
+    log(LogLevel::Info, heir_ == kNoPlayer
+                            ? std::string("host: we are leaving and nobody can take the session over: it ends")
+                            : std::format("host: we are leaving; player {} hosts the session from here on (at '{}')",
+                                          static_cast<int>(heir_), heirAddress_));
+    broadcast(HostHandover{heir_, heirAddress_});
+    return heir_;
+}
+
+namespace {
+constexpr std::uint32_t kStateMagic = 0x31535057;  // "WPS1"
+// Ids the game made while playing (FF000000 on) are one game's own: the old host's mean
+// nothing to the game that takes over.
+bool ofTheWorld(std::uint32_t ref) { return ref != 0 && ref < 0xFF000000u; }
+
+void putMsg(std::vector<std::uint8_t>& out, std::uint32_t& n, const Message& m) {
+    const auto bytes = encode(m);
+    if (bytes.size() > 0xFFFF) return;
+    out.push_back(static_cast<std::uint8_t>(bytes.size() >> 8));
+    out.push_back(static_cast<std::uint8_t>(bytes.size() & 0xFF));
+    out.insert(out.end(), bytes.begin(), bytes.end());
+    ++n;
+}
+}  // namespace
+
+std::vector<std::uint8_t> HostSession::exportState() const {
+    // First the seats, then what whoever joins later is told, as the very messages a late
+    // joiner would get (with who built what kept).
+    BitWriter head;
+    head.writeU32(kStateMagic);
+    head.writeU16(kProtocolVersion);
+    head.writeU64(sessionId_);
+    head.writeU16(respawns_);
+    head.writeU32(seatOrder_);
+    // Our own seat is one of them: if we come back as a guest we are the same player.
+    std::vector<std::pair<PlayerId, Seat>> seats(seats_.begin(), seats_.end());
+    {
+        Seat own;
+        own.name = cfg_.playerName;
+        own.key = ownKey_;
+        own.order = 0;
+        seats.emplace_back(self_, std::move(own));
+    }
+    head.writeU8(static_cast<std::uint8_t>(seats.size()));
+    for (const auto& [id, seat] : seats) {
+        bool here = id == self_;
+        for (const auto& [c, p] : peers_) here = here || p.id == id;
+        head.writeU8(id);
+        head.writeString(seat.name);
+        head.writeU64(seat.key);
+        head.writeU32(seat.order);
+        // Whoever is here now has been told everything up to now.
+        head.writeU32(static_cast<std::uint32_t>(here ? collected_.size() : seat.collectedTold));
+        head.writeU32(static_cast<std::uint32_t>(here ? quests_.size() : seat.questsTold));
+        head.writeU32(here ? 0u : static_cast<std::uint32_t>(seat.containers.size()));
+        if (!here)
+            for (const auto& [key, count] : seat.containers) {
+                head.writeU32(key.first);
+                head.writeU32(key.second);
+                head.writeU32(static_cast<std::uint32_t>(count));
+            }
+        head.writeU16(here ? std::uint16_t{0} : static_cast<std::uint16_t>(seat.rewards.size()));
+        if (!here)
+            for (const auto& r : seat.rewards) {
+                head.writeU8(r.player);
+                head.writeU32(r.item);
+                head.writeU32(r.count);
+                head.writeU32(r.quest);
+            }
+    }
+    head.writeU32(static_cast<std::uint32_t>(openDoors_.size()));
+    for (auto ref : openDoors_) head.writeU32(ref);
+    head.writeU32(static_cast<std::uint32_t>(takenItems_.size()));
+    for (auto ref : takenItems_) head.writeU32(ref);
+
+    std::vector<std::uint8_t> body;
+    std::uint32_t n = 0;
+    for (const auto& [key, count] : containers_)
+        if (count != 0) putMsg(body, n, ContainerChange{kNoPlayer, key.first, key.second, count});
+    for (const auto& got : collected_) putMsg(body, n, got);
+    for (const auto& q : quests_) putMsg(body, n, q);
+    for (const auto& [key, f] : factionStates_) putMsg(body, n, f);
+    for (const auto& [form, value] : worldValues_) putMsg(body, n, StoryEvent{kNoPlayer, StoryKind::WorldValue, form, 0, value});
+    for (const auto& [ref, locked] : lockStates_) putMsg(body, n, LockState{kNoPlayer, ref, locked});
+    for (const auto& [ref, open] : openStates_) putMsg(body, n, OpenState{kNoPlayer, ref, open});
+    for (const auto& [key, sw] : switches_) putMsg(body, n, sw);
+    for (const auto& [ref, stage] : destruction_) putMsg(body, n, Destruction{kNoPlayer, ref, stage});
+    for (const auto& [ref, owner] : worldGone_) putMsg(body, n, ObjectGone{owner, ref});
+    for (const auto& [key, c] : built_) putMsg(body, n, c);
+    for (const auto ref : scrapped_) {
+        WorkshopChange c;
+        c.what = BuildChange::Removed;
+        c.ref = ref;
+        putMsg(body, n, c);
+    }
+    for (const auto workshop : workshopsTold_) {
+        WorkshopChange c;
+        c.what = BuildChange::AllTold;
+        c.workshop = workshop;
+        putMsg(body, n, c);
+    }
+    for (const auto& [key, f] : facts_) putMsg(body, n, f);
+    for (const auto& [actor, limbs] : limbsOff_)
+        if (ofTheWorld(actor)) putMsg(body, n, LimbsOff{kNoPlayer, actor, limbs});
+    for (const auto& [actor, spell] : mutated_)
+        if (ofTheWorld(actor)) putMsg(body, n, Mutation{actor, spell});
+    {
+        MapMarkers all{kNoPlayer, {}};
+        for (const auto& [ref, flags] : markers_) {
+            all.markers.push_back({ref, flags});
+            if (all.markers.size() == kMaxMarkersPerMessage) {
+                putMsg(body, n, all);
+                all.markers.clear();
+            }
+        }
+        if (!all.markers.empty()) putMsg(body, n, all);
+    }
+
+    std::vector<std::uint8_t> out = head.finish();
+    const std::uint32_t headBytes = static_cast<std::uint32_t>(out.size());
+    // [u32 bytes of head][head][u32 messages][messages]
+    std::vector<std::uint8_t> all;
+    auto put32 = [&all](std::uint32_t v) {
+        for (int i = 0; i < 4; ++i) all.push_back(static_cast<std::uint8_t>(v >> (8 * i)));
+    };
+    put32(headBytes);
+    all.insert(all.end(), out.begin(), out.end());
+    put32(n);
+    all.insert(all.end(), body.begin(), body.end());
+    return all;
+}
+
+bool HostSession::importState(const std::vector<std::uint8_t>& bytes) {
+    auto get32 = [&bytes](std::size_t at) {
+        std::uint32_t v = 0;
+        for (int i = 0; i < 4; ++i) v |= static_cast<std::uint32_t>(bytes[at + i]) << (8 * i);
+        return v;
+    };
+    if (bytes.size() < 8) return false;
+    const std::size_t headBytes = get32(0);
+    if (headBytes > bytes.size() - 8) return false;
+    BitReader head(std::span<const std::uint8_t>(bytes.data() + 4, headBytes));
+    if (head.readU32() != kStateMagic || head.readU16() != kProtocolVersion) return false;
+    const auto session = head.readU64();
+    const auto respawns = head.readU16();
+    const auto seatOrder = head.readU32();
+    std::map<PlayerId, Seat> seats;
+    const int seatCount = head.readU8();
+    if (seatCount > kMaxPlayers) return false;
+    for (int i = 0; i < seatCount && !head.overflowed(); ++i) {
+        const PlayerId id = head.readU8();
+        Seat seat;
+        seat.name = head.readString();
+        seat.key = head.readU64();
+        seat.order = head.readU32();
+        seat.collectedTold = head.readU32();
+        seat.questsTold = head.readU32();
+        const auto boxes = head.readU32();
+        if (boxes > 20000) return false;
+        for (std::uint32_t k = 0; k < boxes && !head.overflowed(); ++k) {
+            const auto container = head.readU32();
+            const auto item = head.readU32();
+            const auto count = static_cast<std::int32_t>(head.readU32());
+            if (ofTheWorld(container)) seat.containers[{container, item}] = count;
+        }
+        const auto rewards = head.readU16();
+        if (rewards > 500) return false;
+        for (std::uint16_t k = 0; k < rewards && !head.overflowed(); ++k) {
+            QuestReward r;
+            r.player = head.readU8();
+            r.item = head.readU32();
+            r.count = head.readU32();
+            r.quest = head.readU32();
+            seat.rewards.push_back(r);
+        }
+        if (id >= kMaxPlayers) return false;
+        // Everyone is away until they show up at our door.
+        seat.leftAt = 0;
+        if (id != self_) seats[id] = std::move(seat);
+    }
+    std::unordered_set<std::uint32_t> openDoors, takenItems;
+    for (auto count = head.readU32(); count > 0 && !head.overflowed(); --count) openDoors.insert(head.readU32());
+    for (auto count = head.readU32(); count > 0 && !head.overflowed(); --count) takenItems.insert(head.readU32());
+    if (head.overflowed()) return false;
+
+    std::size_t at = 4 + headBytes;
+    const std::uint32_t n = get32(at);
+    at += 4;
+    std::vector<Message> msgs;
+    for (std::uint32_t i = 0; i < n; ++i) {
+        if (at + 2 > bytes.size()) return false;
+        const std::size_t len = static_cast<std::size_t>(bytes[at]) << 8 | bytes[at + 1];
+        at += 2;
+        if (at + len > bytes.size()) return false;
+        auto msg = decode(std::vector<std::uint8_t>(bytes.begin() + static_cast<std::ptrdiff_t>(at),
+                                                    bytes.begin() + static_cast<std::ptrdiff_t>(at + len)));
+        at += len;
+        if (!msg) return false;
+        msgs.push_back(std::move(*msg));
+    }
+
+    // All of it reads: take it.
+    (void)session;
+    respawns_ = respawns;
+    seatOrder_ = seatOrder;
+    seats_ = std::move(seats);
+    openDoors_ = std::move(openDoors);
+    takenItems_ = std::move(takenItems);
+    for (auto& m : msgs) {
+        if (auto* box = std::get_if<ContainerChange>(&m)) {
+            if (ofTheWorld(box->container)) containers_[{box->container, box->item}] = box->count;
+        } else if (auto* got = std::get_if<Collected>(&m)) {
+            collectedIds_.insert(got->item);
+            if (got->ref) collectedRefs_.insert(got->ref);
+            collected_.push_back(*got);
+        } else if (auto* q = std::get_if<QuestProgress>(&m)) {
+            q->late = false;
+            quests_.push_back(*q);
+        } else if (auto* f = std::get_if<FactionState>(&m)) {
+            factionStates_[{f->faction, f->other}] = *f;
+        } else if (auto* e = std::get_if<StoryEvent>(&m)) {
+            if (e->kind == StoryKind::WorldValue) worldValues_[e->a] = e->value;
+        } else if (auto* l = std::get_if<LockState>(&m)) {
+            if (ofTheWorld(l->ref)) lockStates_[l->ref] = l->locked;
+        } else if (auto* o = std::get_if<OpenState>(&m)) {
+            if (ofTheWorld(o->ref)) openStates_[o->ref] = o->open;
+        } else if (auto* sw = std::get_if<WorldSwitch>(&m)) {
+            if (ofTheWorld(sw->ref) && switchSlot(sw->kind)) switches_[{sw->ref, switchSlot(sw->kind)}] = *sw;
+        } else if (auto* d = std::get_if<Destruction>(&m)) {
+            if (ofTheWorld(d->ref)) destruction_[d->ref] = d->stage;
+        } else if (auto* g = std::get_if<ObjectGone>(&m)) {
+            if (ofTheWorld(g->ref)) worldGone_[g->ref] = g->owner;
+        } else if (auto* c = std::get_if<WorkshopChange>(&m)) {
+            if (c->what == BuildChange::AllTold) workshopsTold_.insert(c->workshop);
+            else if (c->what == BuildChange::Removed) scrapped_.insert(c->ref);
+            else built_[builtKey(c->maker, c->ref)] = *c;
+        } else if (auto* fact = std::get_if<SettlementFact>(&m)) {
+            noteFact(*fact);
+        } else if (auto* limbs = std::get_if<LimbsOff>(&m)) {
+            limbsOff_[limbs->actor] = limbs->limbs & kLimbBits;
+        } else if (auto* mut = std::get_if<Mutation>(&m)) {
+            mutated_[mut->actor] = mut->spell;
+        } else if (auto* places = std::get_if<MapMarkers>(&m)) {
+            for (const auto& k : places->markers) markers_[k.ref] = k.flags;
+        }
+    }
+    return true;
+}
+
+void HostSession::adopt(const Takeover& from) {
+    self_ = from.self;
+    sessionId_ = from.session;
+    cfg_.difficulty = from.difficulty;
+    const bool read = !from.state.empty() && importState(from.state);
+    // The old host's own seat is in its copy; ours is not a guest's any more.
+    seats_.erase(self_);
+    for (auto& [id, seat] : seats_) seatOrder_ = std::max(seatOrder_, seat.order);
+    log(read ? LogLevel::Info : LogLevel::Warn,
+        std::format("host: taking over session {:016X} as player {} ({}): {}", sessionId_, static_cast<int>(self_),
+                    from.goodbye ? "the old host handed it over" : "the old host vanished",
+                    read ? std::format("{} seats, {} containers changed, {} collectibles, {} quest changes, {} things built "
+                                       "taken from the old host's last copy",
+                                       seats_.size(), containers_.size(), collected_.size(), quests_.size(), built_.size())
+                         : from.state.empty() ? std::string("no copy of what the old host kept; starting its records anew")
+                                              : std::string("the old host's copy could not be read; starting its records anew")));
+    if (from.area) area_[self_] = from.area;
+    if (from.down) down_.insert(self_);
+    if (from.fx) {
+        auto fx = *from.fx;
+        fx.player = self_;
+        fx_[self_] = fx;
+    }
+    adoptedLook_ = from.look;
+    adoptedGear_ = from.gear;
 }
 
 HostSession::Peer* HostSession::peerByPlayer(PlayerId id) {

@@ -128,6 +128,30 @@ struct Encoder {
         w.writeString(m.modVersion);
         w.writeU64(m.loadOrderHash);
         w.writeString(m.name);
+        w.writeU64(m.session);
+        w.writeU64(m.key);
+        w.writeU8(m.was);
+        w.writeBool(m.resume);
+        w.writeU16(m.listenPort);
+    }
+    void operator()(const Succession& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::Succession));
+        w.writeU8(m.heir);
+        w.writeString(m.address.substr(0, 128));
+    }
+    void operator()(const HostHandover& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::HostHandover));
+        w.writeU8(m.heir);
+        w.writeString(m.address.substr(0, 128));
+    }
+    void operator()(const HandoverState& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::HandoverState));
+        w.writeU32(m.backup);
+        w.writeU16(m.part);
+        w.writeU16(m.parts);
+        const auto n = std::min(m.bytes.size(), kHandoverPartBytes);
+        w.writeU16(static_cast<std::uint16_t>(n));
+        for (std::size_t i = 0; i < n; ++i) w.writeU8(m.bytes[i]);
     }
     void operator()(const Welcome& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::Welcome));
@@ -137,6 +161,10 @@ struct Encoder {
         w.writeBits(m.difficulty, 3);
         w.writeU8(static_cast<std::uint8_t>(m.players.size()));
         for (const auto& p : m.players) put(w, p);
+        w.writeU8(m.hostId);
+        w.writeU64(m.session);
+        w.writeU64(m.key);
+        w.writeBool(m.resumed);
     }
     void operator()(const Reject& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::Reject));
@@ -668,6 +696,39 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.modVersion = r.readString();
             m.loadOrderHash = r.readU64();
             m.name = r.readString();
+            m.session = r.readU64();
+            m.key = r.readU64();
+            m.was = r.readU8();
+            m.resume = r.readBool();
+            m.listenPort = r.readU16();
+            out = m;
+            break;
+        }
+        case MsgType::Succession: {
+            Succession m;
+            m.heir = r.readU8();
+            m.address = r.readString();
+            if (m.address.size() > 128) return std::nullopt;
+            out = m;
+            break;
+        }
+        case MsgType::HostHandover: {
+            HostHandover m;
+            m.heir = r.readU8();
+            m.address = r.readString();
+            if (m.address.size() > 128) return std::nullopt;
+            out = m;
+            break;
+        }
+        case MsgType::HandoverState: {
+            HandoverState m;
+            m.backup = r.readU32();
+            m.part = r.readU16();
+            m.parts = r.readU16();
+            const std::size_t n = r.readU16();
+            if (n > kHandoverPartBytes || !m.parts || m.parts > kMaxHandoverParts || m.part >= m.parts) return std::nullopt;
+            m.bytes.resize(n);
+            for (auto& b : m.bytes) b = r.readU8();
             out = m;
             break;
         }
@@ -681,6 +742,11 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             const auto n = r.readU8();
             if (n > kMaxPlayers) return std::nullopt;
             for (int i = 0; i < n; ++i) m.players.push_back(getPlayerInfo(r));
+            m.hostId = r.readU8();
+            m.session = r.readU64();
+            m.key = r.readU64();
+            m.resumed = r.readBool();
+            if (m.hostId >= kMaxPlayers) return std::nullopt;
             out = m;
             break;
         }

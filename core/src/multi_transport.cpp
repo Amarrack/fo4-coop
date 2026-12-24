@@ -39,6 +39,12 @@ public:
         routes_[it->second.first].transport->disconnect(it->second.second);
     }
 
+    std::string peerAddress(ConnId conn, std::uint16_t listenPort) override {
+        const auto it = outer_.find(conn);
+        if (it == outer_.end()) return {};
+        return routes_[it->second.first].transport->peerAddress(it->second.second, listenPort);
+    }
+
     bool poll(TransportEvent& out) override {
         // Round-robin, so one busy transport can't starve the others.
         for (std::size_t n = 0; n < routes_.size(); ++n) {

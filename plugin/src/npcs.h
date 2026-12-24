@@ -77,6 +77,10 @@ void playEvent(NetId id, const std::string& name);
 bool pair(std::uint32_t hostRef, std::uint32_t ourRef);
 // Guest: gives every actor back to our own game (session over).
 void clear();
+// Guest, game thread: the session is ours to host now. Every actor that showed the old
+// host's goes back to our own game, and the copies we placed for actors only the old host's
+// game had stay: from here on they are ours to run and to send.
+void takeOver();
 // A game was just loaded (any thread): a save made during a session keeps the copies we
 // placed and the actors we hid; they are undone a few seconds from now (INI npc_cleanup).
 void afterLoad();

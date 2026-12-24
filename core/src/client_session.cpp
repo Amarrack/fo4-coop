@@ -18,6 +18,14 @@ bool ClientSession::join(const std::string& address) {
     state_ = State::Connecting;
     failure_.clear();
     connectAsked_ = false;
+    address_ = address;
+    left_ = false;
+    if (!session_ && cfg_.rejoinSession && cfg_.rejoinKey) {
+        // Our seat in the session we were in last: if this host runs that session, we are
+        // the same player again.
+        session_ = cfg_.rejoinSession;
+        key_ = cfg_.rejoinKey;
+    }
     log(LogLevel::Info, std::format("guest: connecting to '{}' (connection {}) as '{}', protocol {}, game {}, mod {}, "
                                     "load order {:016X}",
                                     address, conn_, cfg_.playerName, kProtocolVersion, cfg_.gameVersion,
@@ -32,11 +40,142 @@ void ClientSession::leave() {
                                     st.rttAvgMs, st.rttMinMs, st.rttMaxMs, st.lossPercent, st.packetsIn,
                                     st.packetsOut));
     if (conn_) transport_.disconnect(conn_);
+    conn_ = 0;
+    left_ = true;
     state_ = State::Disconnected;
+}
+
+void ClientSession::sendHello() {
+    Hello h;
+    h.gameVersion = cfg_.gameVersion;
+    h.modVersion = cfg_.modVersion;
+    h.loadOrderHash = cfg_.loadOrderHash;
+    h.name = cfg_.playerName;
+    h.session = session_;
+    h.key = key_;
+    h.was = !session_ ? kNoPlayer : id_ != kNoPlayer ? id_ : cfg_.rejoinWas;
+    // Our game went on running since the host last heard us: only tell us what we missed.
+    h.resume = state_ == State::Reconnecting;
+    h.listenPort = cfg_.listenPort;
+    send(h);
+}
+
+void ClientSession::forgetOthers() {
+    // The host's actors go back to our own game, the other players' stand-ins go: whoever
+    // is host when we are back in tells us about all of them again.
+    for (const auto& e : registry_.list(EntityKind::Npc))
+        if (cb_.onNpcGone) cb_.onNpcGone(e.id);
+    std::vector<PlayerId> others;
+    for (const auto& [id, name] : players_)
+        if (id != id_) others.push_back(id);
+    for (PlayerId id : others) {
+        players_.erase(id);
+        if (cb_.onPlayerLeft) cb_.onPlayerLeft(id);
+    }
+    registry_.clear();
+    remote_.clear();
+    appearance_.clear();
+    equipment_.clear();
+    sentPast_.clear();
+}
+
+void ClientSession::endSession(const std::string& why) {
+    if (conn_) transport_.disconnect(conn_);
+    conn_ = 0;
+    failure_ = why;
+    state_ = State::Disconnected;
+    log(LogLevel::Warn, std::format("guest: the session is over for us: {}", why));
+}
+
+void ClientSession::lostHost(const std::string& why) {
+    if (conn_) transport_.disconnect(conn_);
+    conn_ = 0;
+    const bool named = cfg_.handover && heir_ == id_ && id_ != kNoPlayer;
+    if (goodbye_ && named) {
+        // The host left and handed the session to us.
+        forgetOthers();
+        state_ = State::TakingOver;
+        log(LogLevel::Info, std::format("guest: {}; the session is ours to host now (the last copy of what the host "
+                                        "kept is {} bytes)", why, backup_.size()));
+        return;
+    }
+    if (cfg_.rejoinFor == 0 || !session_) {
+        forgetOthers();
+        state_ = State::Disconnected;
+        failure_ = "the connection to the host was lost";
+        log(LogLevel::Warn, std::format("guest: {}; not trying to get back in", why));
+        return;
+    }
+    log(LogLevel::Warn, std::format("guest: {}; trying to get back in for {:.0f} s{}", why,
+                                    static_cast<double>(cfg_.rejoinFor) / kTickRate,
+                                    !moveTo_.empty() ? " at " + moveTo_
+                                    : named          ? " (we take the session over if the host stays away)"
+                                                     : ""));
+    forgetOthers();
+    state_ = State::Reconnecting;
+    lostAt_ = now_;
+    nextTry_ = now_;       // the first try at once
+    tries_ = 0;
+    tryHeir_ = false;
+    if (cb_.onLink) cb_.onLink(true, false);
+}
+
+void ClientSession::tryAgain() {
+    // Where to: the address the host sent us to; else the host we had, and once it has
+    // been away long enough for its heir to have taken over, the heir's address in turns.
+    const bool heirIsUp = moveTo_.empty() && heir_ != kNoPlayer && heir_ != id_ && !heirAddress_.empty() &&
+                          now_ - lostAt_ >= cfg_.takeoverAfter;
+    tryAddress_ = !moveTo_.empty() ? moveTo_ : (heirIsUp && tryHeir_) ? heirAddress_ : address_;
+    tryHeir_ = !tryHeir_;
+    ++tries_;
+    conn_ = transport_.connect(tryAddress_);
+    tryAt_ = now_;
+    nextTry_ = now_ + cfg_.rejoinEvery;
+    log(LogLevel::Info, std::format("guest: try {} to get back in, at '{}'{}", tries_, tryAddress_,
+                                    conn_ ? "" : ": could not start connecting"));
+}
+
+Takeover ClientSession::takeover() const {
+    Takeover t;
+    t.session = session_;
+    t.self = id_;
+    t.oldHost = hostId_;
+    t.difficulty = hostDifficulty_;
+    t.goodbye = goodbye_;
+    t.state = backup_;
+    t.area = ownArea_.value_or(0);
+    t.down = ownDown_;
+    t.fx = ownFx_;
+    t.look = ownLook_;
+    t.gear = ownGear_;
+    return t;
 }
 
 void ClientSession::update(Tick now) {
     now_ = now;
+    if (state_ == State::InSession && cfg_.rejoinFor && now_ - lastHeard_ > cfg_.timeoutAfter)
+        lostHost(std::format("nothing heard from the host for {:.0f} s",
+                             static_cast<double>(now_ - lastHeard_) / kTickRate));
+    if (state_ == State::Reconnecting) {
+        const bool named = cfg_.handover && heir_ == id_ && moveTo_.empty();
+        if (named && now_ - lostAt_ >= cfg_.takeoverAfter) {
+            // The host has been away long enough: the session goes on with us as host.
+            if (conn_) transport_.disconnect(conn_);
+            conn_ = 0;
+            state_ = State::TakingOver;
+            log(LogLevel::Warn, std::format("guest: the host has been away for {:.0f} s; the session is ours to host "
+                                            "now (the last copy of what the host kept is {} bytes)",
+                                            static_cast<double>(now_ - lostAt_) / kTickRate, backup_.size()));
+        } else if (now_ - lostAt_ > cfg_.rejoinFor) {
+            endSession("the connection to the host was lost and could not be made again");
+        } else if (conn_ && now_ - tryAt_ > cfg_.rejoinAttempt) {
+            log(LogLevel::Info, std::format("guest: no answer from '{}'", tryAddress_));
+            transport_.disconnect(conn_);
+            conn_ = 0;
+        } else if (!conn_ && now_ >= nextTry_) {
+            tryAgain();
+        }
+    }
     // The host has to answer our Hello with a welcome or a rejection. Silence (a host
     // that is gone, or one whose rejection got lost) must not look like "connecting" forever.
     if (state_ == State::Connecting) {
@@ -59,15 +198,19 @@ void ClientSession::update(Tick now) {
         switch (ev.type) {
             case TransportEvent::Type::Connected: {
                 log(LogLevel::Info, "guest: connected; sending Hello");
-                Hello h;
-                h.gameVersion = cfg_.gameVersion;
-                h.modVersion = cfg_.modVersion;
-                h.loadOrderHash = cfg_.loadOrderHash;
-                h.name = cfg_.playerName;
-                send(h);
+                sendHello();
                 break;
             }
             case TransportEvent::Type::Disconnected:
+                if (state_ == State::InSession) {
+                    lostHost(goodbye_ ? "the host left" : "the connection to the host closed");
+                    break;
+                }
+                if (state_ == State::Reconnecting) {
+                    log(LogLevel::Info, std::format("guest: '{}' could not be reached", tryAddress_));
+                    conn_ = 0;
+                    break;
+                }
                 log(state_ == State::Rejected ? LogLevel::Info : LogLevel::Warn,
                     std::format("guest: connection to the host closed ({})",
                                 state_ == State::Connecting   ? "while connecting: host unreachable or refused"
@@ -92,9 +235,10 @@ void ClientSession::update(Tick now) {
 }
 
 void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
+    lastHeard_ = now_;
     meter_.countIn(bytes);
     if (cb_.onPacket)
-        cb_.onPacket(PacketTrace{false, kHostPlayer, bytes.empty() ? std::uint8_t{0} : bytes[0], bytes.size(),
+        cb_.onPacket(PacketTrace{false, hostId_, bytes.empty() ? std::uint8_t{0} : bytes[0], bytes.size(),
                                  Channel::Reliable});
     auto msg = decode(bytes);
     if (!msg) {
@@ -112,18 +256,112 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
     }
 
     if (auto* w = std::get_if<Welcome>(&*msg)) {
+        const bool back = state_ == State::Reconnecting;
+        const bool moved = back && w->hostId != hostId_;
+        const PlayerId was = id_;
         state_ = State::InSession;
+        players_.clear();
         id_ = w->yourId;
         avatar_ = w->yourAvatar;
         hostDifficulty_ = w->difficulty;
+        hostId_ = w->hostId;
+        session_ = w->session;
+        key_ = w->key;
+        ++welcomes_;
+        meter_ = LinkMeter{hostId_};
+        if (back) {
+            // The host we are with now names its own heir; what the old one said is void.
+            address_ = tryAddress_;
+            moveTo_.clear();
+            heir_ = kNoPlayer;
+            heirAddress_.clear();
+            goodbye_ = false;
+            backup_.clear();
+            backupParts_.clear();
+            backupHave_ = 0;
+        }
         registry_.insert({avatar_, EntityKind::PlayerAvatar, id_, 0});
         players_[id_] = cfg_.playerName;
         for (const auto& p : w->players) players_[p.id] = p.name;
         log(LogLevel::Info, std::format("guest: welcomed as player {}, avatar {}, host tick {}, host difficulty {}, "
-                                        "{} players in the session",
+                                        "{} players in the session, host is player {}, session {:016X}{}",
                                         static_cast<int>(id_), avatar_, w->hostTick, static_cast<int>(hostDifficulty_),
-                                        players_.size()));
+                                        players_.size(), static_cast<int>(hostId_), session_,
+                                        !back        ? ""
+                                        : w->resumed ? "; back in our seat, told what we missed"
+                                                     : "; back in, told everything again"));
+        if (back) {
+            if (was != id_)
+                log(LogLevel::Warn, std::format("guest: we were player {} and are player {} now", static_cast<int>(was),
+                                                static_cast<int>(id_)));
+            // The host forgot what our character looks like and where it is when we dropped out.
+            if (ownLook_) {
+                ownLook_->avatar = avatar_;
+                send(*ownLook_);
+            }
+            if (ownGear_) {
+                ownGear_->avatar = avatar_;
+                send(*ownGear_);
+            }
+            if (ownArea_) send(PlayerArea{id_, *ownArea_});
+            if (ownDown_) send(PlayerLife{id_, true});
+            if (ownFx_) {
+                ownFx_->player = id_;
+                send(*ownFx_);
+            }
+            if (cb_.onLink) cb_.onLink(false, moved);
+        }
+    } else if (auto* next = std::get_if<Succession>(&*msg)) {
+        heir_ = next->heir;
+        heirAddress_ = next->address;
+        log(LogLevel::Info, heir_ == kNoPlayer
+                                ? std::string("guest: nobody takes the session over if the host leaves")
+                                : std::format("guest: if the host leaves, player {}{} takes the session over (at '{}')",
+                                              static_cast<int>(heir_), heir_ == id_ ? " (us)" : "", heirAddress_));
+    } else if (auto* part = std::get_if<HandoverState>(&*msg)) {
+        if (part->backup != backupNo_ || backupParts_.size() != part->parts) {
+            backupNo_ = part->backup;
+            backupParts_.assign(part->parts, {});
+            backupHave_ = 0;
+        }
+        if (backupParts_[part->part].empty() && !part->bytes.empty()) {
+            backupParts_[part->part] = std::move(part->bytes);
+            if (++backupHave_ == backupParts_.size()) {
+                backup_.clear();
+                for (const auto& p : backupParts_) backup_.insert(backup_.end(), p.begin(), p.end());
+                backupParts_.clear();
+                backupHave_ = 0;
+                log(LogLevel::Debug, std::format("guest: copy {} of what the host keeps is here ({} bytes)", backupNo_,
+                                                 backup_.size()));
+            }
+        }
+    } else if (auto* bye = std::get_if<HostHandover>(&*msg)) {
+        goodbye_ = true;
+        if (bye->heir == kNoPlayer || !cfg_.handover) {
+            forgetOthers();
+            endSession("the host left and nobody could take the session over");
+        } else if (bye->heir == id_) {
+            heir_ = id_;
+            lostHost("the host left and handed the session to us");
+        } else {
+            heir_ = bye->heir;
+            heirAddress_ = bye->address;
+            moveTo_ = bye->address;
+            lostHost(std::format("the host left; player {} hosts the session now", static_cast<int>(bye->heir)));
+            // The new host needs a moment to start listening.
+            nextTry_ = now_ + cfg_.rejoinEvery;
+        }
     } else if (auto* r = std::get_if<Reject>(&*msg)) {
+        if (state_ == State::Reconnecting && moveTo_.empty() && now_ - lostAt_ <= cfg_.rejoinFor &&
+            r->reason == RejectReason::SessionFull) {
+            // Our old connection may not have been dropped yet on the host's side: try again.
+            log(LogLevel::Info, "guest: the host has no free seat yet; trying again");
+            transport_.disconnect(conn_);
+            conn_ = 0;
+            return;
+        }
+        if (conn_) transport_.disconnect(conn_);
+        conn_ = 0;
         state_ = State::Rejected;
         log(LogLevel::Warn, std::format("guest: the host rejected us: {}{}{}", toString(r->reason),
                                         r->detail.empty() ? "" : ": ", r->detail));
@@ -147,12 +385,12 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
         if (cb_.onPlayerLeft) cb_.onPlayerLeft(l->id);
     } else if (auto* s = std::get_if<ActorSnapshot>(&*msg)) {
         if (registry_.isOwner(s->state.id, id_)) return;  // we are the authority; ignore echoes
-        if (!registry_.find(s->state.id)) registry_.insert({s->state.id, EntityKind::Npc, kHostPlayer, 0});
+        if (!registry_.find(s->state.id)) registry_.insert({s->state.id, EntityKind::Npc, hostId_, 0});
         if (remote_[s->state.id].push(s->state, now_) && cb_.onActorState) cb_.onActorState(s->state);
     } else if (auto* batch = std::get_if<SnapshotBatch>(&*msg)) {
         for (const auto& st : batch->states) {
             if (registry_.isOwner(st.id, id_)) continue;  // we are the authority; ignore echoes
-            if (!registry_.find(st.id)) registry_.insert({st.id, EntityKind::Npc, kHostPlayer, 0});
+            if (!registry_.find(st.id)) registry_.insert({st.id, EntityKind::Npc, hostId_, 0});
             if (remote_[st.id].push(st, now_) && cb_.onActorState) cb_.onActorState(st);
         }
     } else if (auto* moves = std::get_if<ObjectMoves>(&*msg)) {
@@ -235,7 +473,7 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
     } else if (auto* n = std::get_if<NpcSpawn>(&*msg)) {
         // A snapshot may have arrived first (other channel) and made a nameless entry.
         registry_.remove(n->id);
-        registry_.insert({n->id, EntityKind::Npc, kHostPlayer, n->refForm, n->baseForm});
+        registry_.insert({n->id, EntityKind::Npc, hostId_, n->refForm, n->baseForm});
         if (cb_.onNpcSpawn) cb_.onNpcSpawn(*n);
     } else if (auto* g = std::get_if<NpcGone>(&*msg)) {
         registry_.remove(g->id);
@@ -307,12 +545,14 @@ void ClientSession::sendHit(const HitEvent& hit) { send(hit); }
 void ClientSession::sendChat(const std::string& text) { send(Chat{id_, text}); }
 
 void ClientSession::setLife(bool down) {
+    ownDown_ = down;
     if (state_ == State::InSession) send(PlayerLife{id_, down});
 }
 void ClientSession::useStimpak(PlayerId target) {
     if (state_ == State::InSession) send(StimpakRequest{target});
 }
 void ClientSession::setArea(std::uint32_t area) {
+    ownArea_ = area;
     if (state_ == State::InSession) send(PlayerArea{id_, area});
 }
 bool ClientSession::catchUp() {
@@ -460,7 +700,8 @@ void ClientSession::sendStory(StoryKind kind, std::uint32_t a, std::uint32_t b, 
 void ClientSession::sendPlayerFx(bool light, float slow, std::vector<std::uint32_t> chems) {
     if (state_ != State::InSession) return;
     if (chems.size() > kMaxFxChems) chems.resize(kMaxFxChems);
-    send(PlayerFx{id_, light, std::isfinite(slow) ? std::clamp(slow, kMinSlow, 1.0f) : 1.0f, std::move(chems)});
+    ownFx_ = PlayerFx{id_, light, std::isfinite(slow) ? std::clamp(slow, kMinSlow, 1.0f) : 1.0f, std::move(chems)};
+    send(*ownFx_);
 }
 
 void ClientSession::sendLimbsOff(std::uint32_t actor, std::uint32_t limbs) {
@@ -501,6 +742,7 @@ std::optional<double> ClientSession::playbackTick(NetId id, double nowTick) cons
 bool ClientSession::publishAppearance(Appearance a) {
     if (state_ != State::InSession) return false;
     a.avatar = avatar_;
+    ownLook_ = a;
     send(a);
     return true;
 }
@@ -508,6 +750,7 @@ bool ClientSession::publishAppearance(Appearance a) {
 bool ClientSession::publishEquipment(Equipment e) {
     if (state_ != State::InSession) return false;
     e.avatar = avatar_;
+    ownGear_ = e;
     send(e);
     return true;
 }
@@ -551,10 +794,12 @@ std::vector<NetId> ClientSession::remoteAvatars() const {
 
 void ClientSession::send(const Message& msg) {
     if (!conn_) return;
+    // Before the host welcomed us (and while we try to get back in) only Hello goes out.
+    if (state_ != State::InSession && !std::holds_alternative<Hello>(msg)) return;
     const auto bytes = encode(msg);
     const auto ch = isReliable(msg) ? Channel::Reliable : Channel::Unreliable;
     meter_.countOut(bytes);
-    if (cb_.onPacket) cb_.onPacket(PacketTrace{true, kHostPlayer, bytes[0], bytes.size(), ch});
+    if (cb_.onPacket) cb_.onPacket(PacketTrace{true, hostId_, bytes[0], bytes.size(), ch});
     transport_.send(conn_, bytes, ch);
 }
 

@@ -25,7 +25,7 @@ struct PartyMember {
 };
 
 struct CoopStatus {
-    enum class Mode { Off, Hosting, Connecting, InSession, Rejected, Disconnected, Blocked };
+    enum class Mode { Off, Hosting, Connecting, InSession, Rejected, Disconnected, Blocked, Reconnecting };
     Mode                     mode = Mode::Off;
     std::string              detail;        // reject reason, error text
     std::vector<PartyMember> party;         // local player first

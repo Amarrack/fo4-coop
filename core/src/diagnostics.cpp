@@ -79,6 +79,9 @@ std::string msgTypeName(std::uint8_t type) {
         case MsgType::StateFix: return "StateFix";
         case MsgType::Trade: return "Trade";
         case MsgType::PartyPing: return "PartyPing";
+        case MsgType::Succession: return "Succession";
+        case MsgType::HandoverState: return "HandoverState";
+        case MsgType::HostHandover: return "HostHandover";
         case MsgType::TriggerEnter: return "TriggerEnter";
         case MsgType::Destruction: return "Destruction";
         case MsgType::QuestProgress: return "QuestProgress";

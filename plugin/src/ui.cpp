@@ -174,6 +174,7 @@ const char* modeText(CoopStatus::Mode m) {
         case CoopStatus::Mode::Rejected: return "Could not join";
         case CoopStatus::Mode::Disconnected: return "Disconnected";
         case CoopStatus::Mode::Blocked: return "Can't start co-op yet";
+        case CoopStatus::Mode::Reconnecting: return "Connection lost. Getting back in...";
     }
     return "";
 }
@@ -183,6 +184,7 @@ ImVec4 modeColor(CoopStatus::Mode m) {
         case CoopStatus::Mode::Rejected:
         case CoopStatus::Mode::Blocked:
         case CoopStatus::Mode::Disconnected: return {0.95f, 0.38f, 0.3f, 1.f};
+        case CoopStatus::Mode::Reconnecting: return {0.95f, 0.75f, 0.3f, 1.f};
         case CoopStatus::Mode::Off: return theme::hudVec(0.6f);
         default: return theme::hudVec(1.f);
     }
@@ -219,7 +221,7 @@ void drawCoopWindow(const CoopStatus& st, float scale) {
     ImGui::Separator();
 
     const bool active = st.mode == CoopStatus::Mode::Hosting || st.mode == CoopStatus::Mode::InSession ||
-                        st.mode == CoopStatus::Mode::Connecting;
+                        st.mode == CoopStatus::Mode::Connecting || st.mode == CoopStatus::Mode::Reconnecting;
     if (!active) {
         // Said before the buttons are pressed, not only after.
         if (st.mode != CoopStatus::Mode::Blocked) {

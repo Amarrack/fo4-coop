@@ -288,6 +288,10 @@ struct Settings {
     float                    giveUpSeconds = 3.f;       // s the key is held, while down, to give up and respawn alone
     bool                     syncWeather = true;        // guests show the host's weather
     bool                     syncTime = true;           // guests run on the host's clock
+    // Coming back and host handover (see docs: "Dropping out and coming back").
+    int                      rejoinSeconds = 120;       // a guest that lost the host keeps trying this long (0 = off)
+    bool                     hostHandover = true;       // the session goes on with a guest as host when the host leaves
+    int                      handoverWaitSeconds = 15;  // host unreachable this long: the named guest takes over
     int                      partySleep = 1;            // 1 = sleep/wait passes time once every player has; 0 = one player is enough
     bool                     syncMapMarkers = true;     // a place one player finds is on everyone's map
     bool                     syncWeapons = true;  // weapons too (armor and clothes only when off)

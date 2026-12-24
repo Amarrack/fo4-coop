@@ -1,4 +1,5 @@
 #include "containers.h"
+#include "session_role.h"
 #include "diag.h"
 
 #include <algorithm>
@@ -528,7 +529,7 @@ bool makeEqual(const ContainerContents& c, clock::time_point now) {
     if (g_truthLogs < 400) {
         ++g_truthLogs;
         LOG_I(Sync, "containers: {:08X} ({}) now holds what {} holds: {} items added, {} taken away ({}{}){}", c.container,
-              nameOfRef(ref), c.from == kHostPlayer ? std::string("the host's") : std::format("player {}'s", static_cast<int>(c.from)),
+              nameOfRef(ref), c.from == sessionHost() ? std::string("the host's") : std::format("player {}'s", static_cast<int>(c.from)),
               added, removed, what, calls > 8 ? ", ..." : "", more ? "; more at the next look" : "");
     }
     return !more;
@@ -683,7 +684,7 @@ void applyContents(const ContainerContents& in) {
         }
         return;
     }
-    if (c.from == kHostPlayer) {
+    if (c.from == sessionHost()) {
         g_heardHost.insert(c.container);
         if (vendors::isChest(c.container) && (g_vendorWord.size() < 400 || g_vendorWord.count(c.container)))
             g_vendorWord[c.container] = c;

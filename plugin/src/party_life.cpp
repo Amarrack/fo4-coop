@@ -1,4 +1,5 @@
 #include "party_life.h"
+#include "session_role.h"
 
 #include <algorithm>
 #include <atomic>
@@ -101,7 +102,7 @@ std::string nameOf(PlayerId id) {
     if (id == g_we) return "you";
     for (const auto& p : g_partners)
         if (p.id == id && !p.name.empty()) return p.name;
-    return id == kHostPlayer ? "the host" : std::format("player {}", static_cast<int>(id));
+    return id == sessionHost() ? "the host" : std::format("player {}", static_cast<int>(id));
 }
 
 std::string keyName() {
@@ -738,7 +739,7 @@ void update(PlayerId we, bool host, const std::vector<Partner>& partners) {
                     LOG_I(Sync, "life: we give up waiting for a stimpak ({} held {:.0f} s)", keyName(), g_giveUpSec);
                     if (g_host) {
                         const auto place = pickPlace(g_lastOutdoors, g_lastWorld, g_haveOutdoors, "us (we gave up)");
-                        post([place](Outbox& o) { o.respawns.push_back({kHostPlayer, place}); });
+                        post([place](Outbox& o) { o.respawns.push_back({sessionHost(), place}); });
                     } else {
                         post([](Outbox& o) { o.giveUp = true; });
                     }

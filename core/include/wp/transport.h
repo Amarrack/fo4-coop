@@ -30,6 +30,14 @@ public:
     virtual void disconnect(ConnId conn) = 0;
     // Pumps the network and returns the next event, if any.
     virtual bool poll(TransportEvent& out) = 0;
+    // Host side: the address at which other players could connect to the player behind
+    // `conn` if that player hosted ("steam:<id>", or its IP with `listenPort`). Empty when
+    // the transport can't tell or `listenPort` is needed and 0.
+    virtual std::string peerAddress(ConnId conn, std::uint16_t listenPort) {
+        (void)conn;
+        (void)listenPort;
+        return {};
+    }
 };
 
 // ENet over UDP. Address format "host:port".
