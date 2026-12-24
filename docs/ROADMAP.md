@@ -86,7 +86,11 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] 🧪 Threat rules: who each enemy attacks (damage, distance, sight, taunt, stealth)
 - [ ] 🔨 Guest world suppression: guest-only spawns are hidden and ambush triggers run on the host (PR 6); guest AI and quest scripts still run (what a guest's quest scripts change is shared with the party, PR 28)
 - [ ] 🔨 Random encounters rolled by the host only (`encounter_sync`) and run in every guest's game too (`encounter_mirror`, protocol 31): a guest's game never rolls its own; the host tells which quest it rolled from which box and who fills its roles, the guest's story manager starts that quest and no other, and the guest's own actors of the same roles show the host's (so they keep their lines and trade). Built, untested. Not yet: encounter things (mines, chests) acting the same on both PCs beyond being there
-- [ ] 🔨 Host-rolled loot: containers show the host's contents; which enemy is legendary and when it mutates is the host's word (built, untested: `legendary:` log lines); other leveled spawns are not rolled by the host yet
+- [ ] 🧪 Host-rolled loot: containers show the host's contents; which enemy is legendary and when it mutates is the host's word (`legendary:` log lines); living enemies carry the host's caps, ammo, chems and junk (`npc_loot`). Built, untested
+- [ ] 🧪 Enemy levels follow the host: every area is locked at the level the host's game locked it at (or would, for the host's character), and an enemy already standing there that is of another kind than the host's is swapped for the host's kind (`sync_zones`, `level_swap`, `zones:` log lines). Built, untested
+- [ ] 🧪 Deaths where not every game was looking: what a guest kills alone, or the host kills while a guest is elsewhere, is dead in every game when it gets there (`sync_fates`, `fates:` log lines). Built, untested
+- [ ] 🧪 An area only guests have loaded: when two or more guests are there, the lowest player number's game runs its NPCs and the others follow it (`area_stewards`). Built, untested, needs three players to test. Not yet: threat rules and legendary mutation there, the host taking over mid-fight keeps its own positions and health
+- [ ] 🧪 NPC daily routines: calm NPCs beyond the full-rate range or limit still follow the host's game, a few times a second (`npc_routine_range`). Built, untested
 - [ ] 🔨 Weapon fire seen by everyone: a shot probe logs projectiles; shots are not sent yet
 - [ ] 🔨 Grenades and explosions: burning and exploding barrels and cars (PR 9); thrown grenades, molotovs and laid mines fly and blow up the same for everyone (thrower's game flies them, untested); missiles not yet
 - [ ] ⬜ NPC combat state: stagger, knockdown, crippled limbs, fleeing
@@ -173,7 +177,7 @@ desync, and the desync detector logs nothing it could not correct.
 - [ ] 🔨 Active effects: chems, poison, fire, radiation on every actor (a stand-in takes the chems, drinks and food its player took, and carries its player's Pip-Boy light; limbs shot off an actor come off in every game: built, untested, `fx:` and `gore:` log lines; poison, fire and radiation not yet)
 - [ ] ⬜ Chems, food and water used on a teammate
 - [ ] 🧪 Crime, bounties and hostility: a bounty any player earns, a faction that turns on the players and factions a quest sets at war are the same in every game; the host's game decides how things stand at the start (`sync_crimes`, protocol 32). Built, untested. Not yet: which factions each player's character is a member of
-- [ ] ⬜ Cell resets, respawn timers and corpse cleanup on the host's clock
+- [ ] 🔨 Cell resets and respawn timers on the host's clock: each area's refill clocks and the "Cleared" marks are the host's (`zone_timers`, `sync_cleared`; built, untested). Missing: single cells outside any encounter zone, corpse cleanup
 
 ### Objects and furniture
 

@@ -248,6 +248,24 @@ The plan has two parts:
 
 **Plain answer for Nick:** the host can't load two places at once, nobody's game can. So the host stays in charge by being the referee: it keeps the record of the whole world and rolls every random result, while the game of whoever is standing in an area runs the enemies there and reports back. In the first playable version, everyone stays near the host, and splitting up comes in Phase 2.
 
+**What is built (Dec 24, untested in game).**
+
+- *Who runs it.* Players who stand together (the same area, within about 128 m of each other) share one world. If the host is among them, the host's game runs the NPCs. If not, the game of the lowest player number in the group does, as the area's steward: it announces the actors its game has loaded, the host hands out their network ids and passes its snapshots, animation events and gear on, and the other guests there follow them exactly as they follow the host's elsewhere. Their hits go to the steward's game, and what its enemies do to them comes back as damage. A guest who is alone simply runs its own game. When the host walks in, the steward gives its actors up and the host's game announces its own.
+- *What is remembered.* Every game reports the deaths it sees happen to actors of the world itself while no other game is running them. The host keeps the list and tells everyone; each game kills its own copy when it gets there. So a building one player cleared is cleared for all. A death comes off the list once the place has had time to refill.
+- *Not yet.* The host taking over in the middle of a fight uses its own positions and health for the living. Threat rules, legendary mutation and body-fall follow run only in the host's game. Actors a steward's game creates while playing are shown, but their deaths are not kept on the list.
+
+### Enemy levels, loot and refills follow the host
+
+Fallout 4 picks most enemies and loot "by level" the first time a player walks into an area, and locks that level for the area until it refills. Each game does this for its own player, so a level 30 host and a level 8 guest get different raiders in the same building, carrying different things, and the building refills for each on its own clock.
+
+- **Levels.** The host tells every guest the level each of its areas is locked at, and the guest's game uses the same. An area the host has not been to yet gets the level it would have for the host's character, so it does not matter who gets there first.
+- **Enemies already there.** An enemy picked before the session may still differ. Where the host's enemy is another kind (another name, level or creature), the guest's own is switched off for the session and a copy of the host's kind is shown, the same way legendary enemies are handled.
+- **What they carry.** What an enemy wears and holds was already the host's. Now the caps, ammo, chems and junk in its pockets are too, while it lives, so the body holds the right loot the moment it falls.
+- **Refills.** A guest's areas refill by the host's clocks, and the "Cleared" marks on the map are the host's.
+- **Daily routines.** NPCs near the players follow the host's game at full rate. Calm NPCs further off, or over the full-rate limit, now follow it too, a few times a second, so a settler sleeps, eats and walks the same in every game.
+
+What a guest's game held before (its own levels, clocks and marks) is put back when the session ends.
+
 ## Co-op gameplay rules
 
 The party shares one world and one story, but each player keeps their own character: quest progress lives in the host's save, rewards and XP land on everyone, and decisions are made by whoever is talking, with a party vote for the few that lock the story.

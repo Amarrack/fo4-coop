@@ -126,6 +126,22 @@ struct Settings {
     float                    npcRangeMeters = 100.f; // around the host's character
     int                      npcMax = 64;            // nearest first
     int                      npcEvery = 1;           // ticks (1/60 s) between two reads on the host (1 = 60 a second)
+    // Daily routines: calm actors beyond npc_range or over npc_max are still told, slowly (npcs.h).
+    float                    npcRoutineRangeMeters = 220.f;  // npc_routine_range: 0 = off
+    int                      npcRoutineMax = 32;             // npc_routine_max
+    int                      npcRoutineMs = 330;             // npc_routine_ms: time between two reads of one of them
+    // Enemy levels and area refills follow the host (zones.h).
+    bool                     syncZones = true;       // sync_zones
+    bool                     zoneLevels = true;      // zone_levels: guests' zones are locked at the host's level
+    bool                     zoneTimers = true;      // zone_timers: guests' zones refill by the host's clocks
+    bool                     zoneUnvisited = true;   // zone_unvisited: a zone the host has not been in gets the host character's level
+    bool                     syncCleared = true;     // sync_cleared: the host's "cleared" marks on places
+    int                      levelSwap = 1;          // level_swap: 0 off | 1 another name, level or race | 2 any other record
+    bool                     npcLoot = true;         // npc_loot: guests' living copies carry what the host's carry
+    // Deaths where not every game was looking (fates.h) and whose game runs a far-off area.
+    bool                     syncFates = true;       // sync_fates
+    bool                     areaStewards = true;    // area_stewards
+    float                    areaStewardRangeMeters = 128.f;  // area_steward_range: closer than this, two players share one world
     // Loose objects moved by physics (objects.h).
     bool                     syncObjects = true;
     float                    objectRangeMeters = 40.f;  // around our character

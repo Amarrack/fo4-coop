@@ -19,6 +19,8 @@
 #include "fx.h"
 #include "gore.h"
 #include "legendary.h"
+#include "zones.h"
+#include "fates.h"
 #include "map_markers.h"
 #include "workshop.h"
 #include "xp.h"
@@ -190,6 +192,12 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::legendary::configure(settings);
             wp::plugin::legendary::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::legendary::onFrame(); });
+            wp::plugin::zones::configure(settings);
+            wp::plugin::zones::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::zones::onFrame(); });
+            wp::plugin::fates::configure(settings);
+            wp::plugin::fates::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::fates::onFrame(); });
             wp::plugin::map_markers::configure(settings);
             wp::plugin::map_markers::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::map_markers::onFrame(); });

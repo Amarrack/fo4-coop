@@ -65,6 +65,26 @@ bool settlementKey(Settings& s, const std::string& key, const std::string& val) 
     return true;
 }
 
+// Enemy levels, loot, area refills, far-off areas and daily routines (zones.cpp, fates.cpp,
+// containers.cpp, npcs.cpp). True when `key` was one of them.
+bool worldRuleKey(Settings& s, const std::string& key, const std::string& val) {
+    if (key == "sync_zones") s.syncZones = toBool(val);
+    else if (key == "zone_levels") s.zoneLevels = toBool(val);
+    else if (key == "zone_timers") s.zoneTimers = toBool(val);
+    else if (key == "zone_unvisited") s.zoneUnvisited = toBool(val);
+    else if (key == "sync_cleared") s.syncCleared = toBool(val);
+    else if (key == "level_swap") s.levelSwap = std::stoi(val);
+    else if (key == "npc_loot") s.npcLoot = toBool(val);
+    else if (key == "sync_fates") s.syncFates = toBool(val);
+    else if (key == "area_stewards") s.areaStewards = toBool(val);
+    else if (key == "area_steward_range") s.areaStewardRangeMeters = std::stof(val);
+    else if (key == "npc_routine_range") s.npcRoutineRangeMeters = std::stof(val);
+    else if (key == "npc_routine_max") s.npcRoutineMax = std::stoi(val);
+    else if (key == "npc_routine_ms") s.npcRoutineMs = std::stoi(val);
+    else return false;
+    return true;
+}
+
 }  // namespace
 
 namespace {
@@ -140,6 +160,7 @@ void readInto(Settings& s, const std::string& path) {
         // Kept out of the chain below: MSVC refuses an else-if chain nested deeper than this.
         if (companionKey(s, key, val)) continue;
         if (settlementKey(s, key, val)) continue;
+        if (worldRuleKey(s, key, val)) continue;
         if (key == "mode") s.mode = val;
         else if (key == "address") s.address = val;
         else if (key == "port") s.port = static_cast<std::uint16_t>(std::stoi(val));

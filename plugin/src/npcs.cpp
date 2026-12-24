@@ -40,6 +40,8 @@
 #include "fx.h"
 #include "gore.h"
 #include "legendary.h"
+#include "zones.h"
+#include "fates.h"
 
 namespace wp::plugin::npcs {
 namespace {
@@ -79,6 +81,15 @@ std::atomic<bool> g_fetch{true};           // npc_fetch: a copy our game keeps s
 std::atomic<bool> g_raise{true};           // npc_raise: a copy dead here but alive on the host is brought back to life
 std::atomic<bool> g_nativeKill{true};      // npc_native_kill: when script kills fail, the game's own kill is called
 std::atomic<int>  g_suppressAfter{2};      // npc_suppress_after: seconds an actor only our game has may stand before it is hidden
+// The routine tier: calm actors beyond npc_range or over npc_max are still sent, a few times a
+// second, so a far-off settler or guard does the same thing in every game.
+std::atomic<float>       g_routineRange{0.f};   // npc_routine_range, in units; 0 = off
+std::atomic<std::size_t> g_routineMax{32};      // npc_routine_max
+std::atomic<int>         g_routineMs{330};      // npc_routine_ms: time between two reads of one of them
+// A guest whose game runs the NPCs of its area for the players around it (wp/stewards.h).
+std::atomic<bool>        g_steward{false};
+// Guest, game thread: our references that show another game's actors right now.
+std::unordered_set<std::uint32_t> g_mirroredRefs;
 
 // The host's companions (game thread): actors in one of these factions, or these references.
 std::vector<std::string>   g_companionFactionNames;
@@ -189,6 +200,7 @@ struct Sent {
     clock::time_point flingAt{};
     float             flingHealth = 0.f;  // its health when it was caught
     int               flingPuts = 0;
+    bool              routine = false;    // in the routine tier: read a few times a second only
 };
 std::unordered_map<std::uint32_t, Sent> g_sent;  // by reference id
 int g_flingCaught = 0, g_flingLogs = 0;
@@ -208,6 +220,7 @@ struct Fallen {
 std::unordered_map<std::uint32_t, Fallen> g_fallen;
 clock::time_point g_hostSummaryAt{};
 int               g_hostRuntime = 0, g_hostFar = 0;
+std::size_t       g_routineNow = 0;  // how many of g_sent are in the routine tier
 
 void sampleGraph(RE::Actor* actor, const std::vector<anim_drive::Var>& vars, ActorState& s) {
     s.animCount = static_cast<std::uint8_t>((std::min)(vars.size(), static_cast<std::size_t>(kMaxAnimFloats)));
@@ -284,6 +297,9 @@ void configure(const Settings& s) {
     g_raise = s.npcRaise;
     g_fetch = s.npcFetch;
     g_suppressAfter = std::clamp(s.npcSuppressAfter, 0, 30);
+    g_routineRange = s.npcRoutineRangeMeters > 0.f ? std::clamp(s.npcRoutineRangeMeters, 20.f, 400.f) * kUnitsPerMeter : 0.f;
+    g_routineMax = static_cast<std::size_t>(std::clamp(s.npcRoutineMax, 0, 64));
+    g_routineMs = std::clamp(s.npcRoutineMs, 50, 2000);
     main_thread::post([names = s.companionFactions, refs = s.companionRefs] {
         g_companionFactionNames = names;
         g_companionRefs = refs;
@@ -466,6 +482,7 @@ std::vector<Sample> sampleHost(Tick tick) {
         RE::Actor*    actor;
         std::uint32_t id;
         float         score;  // distance, a little shorter for actors already being sent
+        bool          routine = false;
     };
     // Around every player, not only the host's own character: a guest who walks ahead
     // into an ambush the host's game started for them (triggers.h) must get its creatures
@@ -475,16 +492,23 @@ std::vector<Sample> sampleHost(Tick tick) {
         const auto p = s.actor->GetPosition();
         centers.push_back({p.x, p.y, p.z});
     }
-    std::vector<Candidate> found;
+    std::vector<Candidate> found, calm;
     int runtime = 0, tooFar = 0;
+    const float routineRange = g_routineRange.load();
+    const std::size_t routineMax = routineRange > 0.f ? g_routineMax.load() : 0;
     for (const auto id : anim_drive::liveActors(1500)) {
         auto* actor = loadedActor(id);
         if (!actor || actor == player || anim_drive::standInBaseOf(actor)) continue;
+        // A steward's game also shows other games' actors (the host's, at the edge of its
+        // range): those are theirs to tell.
+        if (g_mirroredRefs.count(id)) continue;
         const auto p = actor->GetPosition();
         float d = distance(centers[0], p);
         for (std::size_t i = 1; i < centers.size(); ++i) d = (std::min)(d, distance(centers[i], p));
         if (d > g_range.load()) {
-            ++tooFar;
+            // Too far for the full rate, but loaded and going about its day: the routine tier.
+            if (routineMax && d <= routineRange && id < 0xFF000000u && !isDead(actor)) calm.push_back({actor, id, d, true});
+            else ++tooFar;
             continue;
         }
         // Created while playing: this id means another actor, or nothing, on a guest's PC,
@@ -498,8 +522,23 @@ std::vector<Sample> sampleHost(Tick tick) {
     std::sort(found.begin(), found.end(), [](const Candidate& a, const Candidate& b) { return a.score < b.score; });
     const std::size_t limit = g_max.load();
     const float range = g_range.load();
-    const std::size_t over = found.size() > limit ? found.size() - limit : 0;
+    std::size_t over = found.size() > limit ? found.size() - limit : 0;
+    if (over && routineMax) {
+        // Over the limit of the full rate: the rest joins the routine tier, nearest first.
+        for (std::size_t i = limit; i < found.size(); ++i)
+            if (found[i].id < 0xFF000000u && !isDead(found[i].actor)) calm.push_back({found[i].actor, found[i].id, found[i].score, true});
+    }
     if (over) found.resize(limit);
+    if (!calm.empty()) {
+        std::sort(calm.begin(), calm.end(), [](const Candidate& a, const Candidate& b) { return a.score < b.score; });
+        if (calm.size() > routineMax) {
+            tooFar += static_cast<int>(calm.size() - routineMax);
+            calm.resize(routineMax);
+        }
+        over = over > calm.size() ? over - calm.size() : 0;
+    }
+    g_routineNow = calm.size();
+    found.insert(found.end(), calm.begin(), calm.end());
     g_hostRuntime = runtime;
     g_hostFar = tooFar;
 
@@ -510,6 +549,12 @@ std::vector<Sample> sampleHost(Tick tick) {
         auto* actor = c.actor;
         const bool isNew = !g_sent.count(c.id);
         auto& sent = g_sent[c.id];
+        // The routine tier is read a few times a second; in between it stays ours.
+        if (c.routine && !isNew && sent.routine && now - sent.at < std::chrono::milliseconds(g_routineMs.load())) {
+            sent.lastSent = now;
+            continue;
+        }
+        sent.routine = c.routine;
         auto p = actor->GetPosition();
         if (!isNew && g_flingGuard) guardFling(actor, c.id, sent, p, now);
         Sample smp;
@@ -695,6 +740,10 @@ std::vector<Sample> sampleHost(Tick tick) {
         g_hostSummaryAt = now;
         auto line = std::format("npcs (host): sending {} actors within {:.0f} m of any player", g_sent.size(),
                                 range / kUnitsPerMeter);
+        if (g_routineNow)
+            line += std::format("; {} of them are further off or over the limit of {} and told {} times a second (their daily "
+                                "routines)",
+                                g_routineNow, limit, 1000 / (std::max)(g_routineMs.load(), 1));
         if (over) line += std::format("; {} more are near but over the limit of {}", over, limit);
         if (g_flingCaught)
             line += std::format("; {} thrown skywards by physics and held on the ground (put back {} times)", g_flingCaught,
@@ -1365,6 +1414,8 @@ void requestCopy(Mirror& m, const View& v, clock::time_point now) {
 // rolls of the same encounters) are hidden while the session lasts, and come back after.
 void suppressLocalOnly(clock::time_point now) {
     if (!g_suppress || now - g_suppressAt < std::chrono::seconds(1)) return;
+    // As the steward of our area, what our own game creates IS the world the others see.
+    if (g_steward) return;
     g_suppressAt = now;
     auto* player = RE::PlayerCharacter::GetSingleton();
     if (!player || !player->parentCell) return;
@@ -1720,10 +1771,15 @@ void apply(const std::vector<View>& views) {
         // Legendary on one PC, plain on the other: every game rolls that for itself when it fills
         // a leveled spot. The host's kind is the one everyone fights: ours is switched off for
         // the session and a copy from the host's record takes its place (legendary.h).
-        if (!m.met && !m.placed && g_legendarySwap && g_spawned && g_place && v.refForm < 0xFF000000u && m.localRef == v.refForm &&
+        if (!m.met && !m.placed && g_spawned && g_place && v.refForm < 0xFF000000u && m.localRef == v.refForm &&
             !m.hostDead && !isDead(actor) && !g_paired.count(m.localRef)) {
             const auto ownBase = placeableBase(actor);
-            if (legendary::shouldSwap(ownBase, v.baseForm)) {
+            // The same for an enemy picked for another level (a Raider Scum here, a Raider
+            // Veteran on the host): each game picks from the list by its own player's level
+            // (zones.h, level_swap).
+            const bool legendaryDiffers = g_legendarySwap && legendary::shouldSwap(ownBase, v.baseForm);
+            const bool kindDiffers = !legendaryDiffers && zones::otherKind(ownBase, v.baseForm);
+            if (legendaryDiffers || kindDiffers) {
                 letGo(m);
                 const bool sent = scriptEnable(actor, false);
                 g_hidden[m.localRef] = ownBase;
@@ -1731,6 +1787,16 @@ void apply(const std::vector<View>& views) {
                 saveLeftOvers();
                 g_ourIdOfHost.erase(m.refForm);
                 g_hostIdOfOurs.erase(m.localRef);
+                if (kindDiffers) {
+                    auto* theirs = RE::TESForm::GetFormByID(v.baseForm);
+                    const auto* npc = theirs ? theirs->As<RE::TESNPC>() : nullptr;
+                    const auto theirName = npc ? RE::TESFullName::GetFullName(*npc) : std::string_view{};
+                    LOG_I(Sync, "npc {:08X} ({}): the host's game picked another kind of enemy for this spot ({}, record {:08X}; each "
+                                "game picks by level); ours is switched off for the session ({}) and a copy of the host's kind is "
+                                "placed",
+                          v.refForm, nameOf(actor), theirName.empty() ? std::string_view("unnamed") : theirName, v.baseForm,
+                          sent ? "call sent" : "call REFUSED");
+                } else
                 LOG_I(Sync, "npc {:08X} ({}): the host's is {} (record {:08X}), ours is {} (record {:08X}); ours is switched off for "
                             "the session ({}) and a copy of the host's kind is placed",
                       v.refForm, nameOf(actor), legendary::isLegendaryRecord(v.baseForm) ? "LEGENDARY" : "not legendary", v.baseForm,
@@ -1943,6 +2009,9 @@ void apply(const std::vector<View>& views) {
                   m.refForm, m.name, m.events);
         it = g_mirrors.erase(it);
     }
+    g_mirroredRefs.clear();
+    for (const auto& [id, m] : g_mirrors)
+        if (m.localRef) g_mirroredRefs.insert(m.localRef);
 
     chaseDeaths(now);
     suppressLocalOnly(now);
@@ -2160,6 +2229,8 @@ void clear() {
         if (m.placed) removeCopy(m.placed, "session over");
     }
     g_mirrors.clear();
+    g_mirroredRefs.clear();
+    g_steward = false;
     g_deathChase.clear();
     g_deathsFollowed = 0;
     g_deathLagSum = g_deathLagWorst = 0.;
@@ -2189,6 +2260,35 @@ void clear() {
     if (changed) saveLeftOvers();
     publishDebug({});
 }
+
+void setSteward(bool steward) {
+    if (g_steward.exchange(steward) == steward) return;
+    main_thread::post([steward] {
+        LOG_I(Sync, "npcs: our game {} the NPCs of this area for the players around us{}",
+              steward ? "now runs" : "no longer runs",
+              steward ? " (the host's game has nothing loaded here; ours is the lower player number)" : "");
+        if (!steward) stopHost();
+    });
+}
+
+bool mirrored(std::uint32_t ourRef) { return g_mirroredRefs.count(ourRef) != 0; }
+
+bool fateKill(std::uint32_t ref, int attempt) {
+    auto* actor = loadedActor(ref);
+    if (!actor || isDead(actor)) return false;
+    party_hits::noteDying(ref);
+    if (attempt % 2 == 0) return nativeKill(actor, nullptr) || scriptKill(actor, nullptr);
+    bool emptied = false;
+    if (auto* avs = RE::ActorValue::GetSingleton(); avs && avs->health) {
+        const float hp = actor->GetActorValue(*avs->health);
+        const party_hits::RealDamage real;
+        if (hp > -1.f) actor->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, *avs->health, -(hp + 5.f));
+        emptied = true;
+    }
+    return scriptKill(actor, nullptr) || emptied;
+}
+
+void forgetDeath(std::uint32_t ourRef) { g_deathChase.erase(ourRef); }
 
 void applyGear(NetId id, const std::vector<EquippedItem>& items) {
     auto sorted = items;
@@ -2279,6 +2379,8 @@ std::vector<std::string> debugLines() {
     for (auto& line : fx::debugLines()) lines.push_back(std::move(line));
     for (auto& line : gore::debugLines()) lines.push_back(std::move(line));
     for (auto& line : legendary::debugLines()) lines.push_back(std::move(line));
+    for (auto& line : zones::debugLines()) lines.push_back(std::move(line));
+    for (auto& line : fates::debugLines()) lines.push_back(std::move(line));
     return lines;
 }
 
