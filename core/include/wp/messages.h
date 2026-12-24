@@ -18,6 +18,9 @@ inline constexpr std::uint16_t kProtocolVersion = 33;  // 33: a guest who drops 
                                                        //     Hello.dlc, Welcome.dlc/dlcRule/plugins (who owns which DLC is checked on joining; ids
                                                        //     are matched by plugin name, see load_order.h); RejectReason::DlcMismatch
                                                        //     PartyVote (a party vote before a story choice that shuts a faction out for good)
+                                                       //     AllyEvent (pacified and commanded creatures, who a companion follows, what
+                                                       //     it carries, who can't die: the same in every game). 33 is taken by
+                                                       //     the branches that were open when this one was written.
                                                        // 32: FactionState (bounties and factions turned hostile are the same for the whole party);
                                                        //     StoryEvent (who talks to whom, what a talk changed in the world, the host's
                                                        //     scripted scenes, what was made at a crafting station);
@@ -124,6 +127,7 @@ enum class MsgType : std::uint8_t {
     HostHandover = 152,  // fixed number, for the same reason
     PartyScaling = 170,  // fixed number, for the same reason (130-169 are taken by other open branches)
     PartyVote = 138,     // fixed number, for the same reason
+    AllyEvent = 210,     // fixed number, for the same reason (210-219 kept for allies and called-in help)
 };
 
 enum class RejectReason : std::uint8_t {
@@ -1176,6 +1180,51 @@ struct HostHandover {
     bool        operator==(const HostHandover&) const = default;
 };
 
+// Allies: creatures a player calmed or turned on their own kind, the host's companions, and
+// who can die (allies.h). `actor` is the reference in the host's game (an actor the host's
+// game created has another id on a guest; the plugin translates).
+//  - Effect: `player`'s character put the spell `a` (its effect record `b`) on the actor
+//    (value 1: Wasteland Whisperer, Animal Friend, Intimidation, a robot incited), or that
+//    spell ended on it early (value 0). Every other game puts the same spell on its own, cast
+//    by that player's stand-in, so the host's game (which runs the actor) calms it too.
+//  - Follow: from a guest, a wish: the host's companion `actor` should follow me (value 1) or
+//    go back to the host (value 0); only the host hears it. From the host, how it stands: the
+//    companion follows player `a` (value 1) or the host again (value 0). Kept for who joins.
+//  - Standing: only from the host: its actor can't die (value 2, "essential"), can only be
+//    killed by a player (1, "protected") or is mortal (0). A guest's copy is made the same,
+//    so nobody kills in their own game someone who can't die in the host's. Kept for who joins.
+//  - Inventory: from a guest (value 0, no items), a wish to look into the host's companion
+//    `actor`; only the host hears it. From the host (value 1): what that companion carries,
+//    for player `a`, whose game makes its copy carry the same and opens it.
+enum class AllyKind : std::uint8_t { Effect = 1, Follow = 2, Standing = 3, Inventory = 4 };
+struct AllyItem {
+    std::uint32_t item = 0;
+    std::int32_t  count = 0;
+    bool          operator==(const AllyItem&) const = default;
+};
+inline constexpr std::size_t kMaxAllyItems = 400;
+struct AllyEvent {
+    PlayerId              player = kNoPlayer;  // whose game says so (the host fills it in for guests); kNoPlayer: from before
+    AllyKind              kind = AllyKind::Effect;
+    std::uint32_t         actor = 0;
+    std::uint32_t         a = 0;
+    std::uint32_t         b = 0;
+    std::uint8_t          value = 0;
+    std::vector<AllyItem> items;               // Inventory answers only
+    bool                  operator==(const AllyEvent&) const = default;
+};
+inline bool validAllyEvent(const AllyEvent& e) {
+    if (!e.actor || e.kind < AllyKind::Effect || e.kind > AllyKind::Inventory) return false;
+    if (e.items.size() > kMaxAllyItems) return false;
+    switch (e.kind) {
+        case AllyKind::Effect: return e.a != 0 && e.value <= 1 && e.items.empty();
+        case AllyKind::Follow: return e.value <= 1 && e.items.empty();
+        case AllyKind::Standing: return e.value <= 2 && e.items.empty();
+        case AllyKind::Inventory: return e.value <= 1 && (e.value == 1 || e.items.empty());
+    }
+    return false;
+}
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, Heartbeat, ActorSnapshot,
                              OwnershipChange, InteractRequest, InteractResult, HitEvent, Chat, Appearance,
                              Equipment, Ping, Pong, AnimEvent, NpcSpawn, NpcGone, SnapshotBatch, ObjectMoves,
@@ -1189,7 +1238,8 @@ using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, H
                              Trade, PartyPing,
                              Succession, HandoverState, HostHandover,
                              PartyScaling,
-                             PartyVote>;
+                             PartyVote,
+                             AllyEvent>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

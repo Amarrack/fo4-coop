@@ -250,6 +250,18 @@ struct Settings {
     bool                     chemSlowTime = false;   // false: in a session Jet and other slow-time chems don't slow time at all
     bool                     syncSlowTime = true;    // with chemSlowTime: the slowdown holds in every game, not just the taker's
     bool                     syncGore = true;        // a limb that comes off an actor in one game comes off in every game
+    bool                     syncAllies = true;      // a creature one player calms, frightens or incites is so in every game (allies.h)
+    std::vector<int>         allyEffectKinds = {6, 7, 8, 10, 24, 38};  // ... the effect kinds told: calm, demoralize, frenzy, command, turn, rally
+    std::vector<std::uint32_t> allyEffectSpells;     // ... and spells told whatever their kind (hex record ids)
+    bool                     companionShare = true;  // a guest can ask the host's companion to follow it and look into what it carries
+    int                      companionFollowKey = 0x4B;  // virtual-key code; 0x4B = K
+    int                      companionTradeKey = 0x4C;   // virtual-key code; 0x4C = L
+    float                    companionReach = 4.f;   // meters a guest may stand from the companion for those keys
+    bool                     syncEssential = true;   // who can't die (essential, protected) is the host's word; guests' copies follow
+    bool                     syncCalls = true;       // signals that call help are set off by one game only (allies.h)
+    std::vector<std::uint32_t> callGuns = {0x001025AC};                              // flare gun: the host's game sets it off
+    std::vector<std::uint32_t> callThrowsHost = {0x0012E2CA, 0x000589F2, 0x00174F8F};  // artillery smoke, synth relay grenade, Institute beacon
+    std::vector<std::uint32_t> callThrowsOwn = {0x00056917};                         // vertibird signal grenade: the caller's own game
     bool                     syncLegendary = true;   // the host's legendary enemies and their mutations are everyone's
     bool                     legendarySwap = true;   // ... a guest shows the host's kind where its own copy is legendary/plain the other way
     bool                     legendaryHold = true;   // ... a guest's copy never mutates on its own, only when the host's does

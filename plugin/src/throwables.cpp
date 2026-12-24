@@ -1,4 +1,5 @@
 #include "throwables.h"
+#include "allies.h"
 #include "diag.h"
 
 #include <algorithm>
@@ -158,6 +159,8 @@ void ended(Own& o, RE::PlayerCharacter* player, clock::time_point now) {
         // What it does to the enemies around it in the next seconds is our own attack
         // (a guest's hits are sent to the host only while it is attacking: npcs.h).
         shots::noteOwnAttack();
+        // A signal for help that only our own game sets off (a vertibird to ride).
+        if (o.what.weapon) allies::ownCallWentOff(o.what.weapon);
     }
     tell(o, phase);
     LOG_I(Sync, "throws: our {} (throw {}) ended {:.1f} s after it left the hand at ({:.0f}, {:.0f}, {:.0f}), {:.0f} m from "
@@ -387,6 +390,42 @@ void apply(const Thrown& t) {
             LOG_D(Sync, "throws: player {}'s throw {} is in another part of the world; not shown here",
                   static_cast<int>(t.player), t.number);
         return;
+    }
+    // A signal that calls help (allies.h) goes off in one game only: the host's for a flare
+    // or artillery smoke (its game runs who comes), the caller's own for a vertibird. A
+    // signal gun's shot is no thrown thing either: no copy of the gun flies through the air.
+    if (allies::isCall(t.weapon)) {
+        const bool gun = allies::isCallGun(t.weapon);
+        if (t.phase == ThrowPhase::Exploded) {
+            if (it != g_copies.end()) {
+                g_leaving.push_back({it->second.ref, now});
+                g_copies.erase(it);
+            }
+            const auto explosion = t.explosion ? t.explosion : explosionOf(t.projectile);
+            auto* form = explosion ? RE::TESForm::GetFormByID(explosion) : nullptr;
+            if (!allies::setOffHere(t.weapon)) {
+                LOG_I(Sync, "throws: player {}'s signal {} (throw {}) went off at ({:.0f}, {:.0f}, {:.0f}); not set off in our "
+                            "game: {}",
+                      static_cast<int>(t.player), nameOf(t.weapon), t.number, t.pos.x, t.pos.y, t.pos.z,
+                      allies::hostRuns(t.weapon) ? "the host's game sets it off and runs who comes"
+                                                 : "only the caller's own game sets it off (it is their ride)");
+            } else if (form && form->Is(RE::ENUM_FORM_ID::kEXPL)) {
+                const auto blast = placeObjectAt(explosion, RE::NiPoint3(t.pos.x, t.pos.y, t.pos.z), RE::NiPoint3());
+                ++g_blasts;
+                if (blast) ++g_blastsNative;
+                LOG_I(Sync, "throws: player {}'s signal {} (throw {}) went off at ({:.0f}, {:.0f}, {:.0f}); we host, so its "
+                            "explosion {} is set off there in our game and who it calls comes here: {}",
+                      static_cast<int>(t.player), nameOf(t.weapon), t.number, t.pos.x, t.pos.y, t.pos.z, nameOf(explosion),
+                      blast ? std::format("made by the engine as {:08X}", blast) : std::string("the engine made NOTHING"));
+            } else {
+                ++g_blastsNoRecord;
+                LOG_W(Sync, "throws: player {}'s signal {} (throw {}) went off, but its explosion {:08X} is not a record of our "
+                            "game; nobody is called",
+                      static_cast<int>(t.player), nameOf(t.weapon), t.number, explosion);
+            }
+            return;
+        }
+        if (gun) return;  // in flight or gone: nothing to show
     }
     if (t.phase == ThrowPhase::Gone) {
         if (it == g_copies.end()) return;

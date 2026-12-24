@@ -99,6 +99,7 @@ std::string msgTypeName(std::uint8_t type) {
         case MsgType::LimbsOff: return "LimbsOff";
         case MsgType::Mutation: return "Mutation";
         case MsgType::CampaignMark: return "CampaignMark";
+        case MsgType::AllyEvent: return "AllyEvent";
     }
     return "type " + std::to_string(type);
 }

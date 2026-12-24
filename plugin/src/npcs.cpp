@@ -42,6 +42,7 @@
 #include "xp.h"
 #include "fx.h"
 #include "gore.h"
+#include "allies.h"
 #include "legendary.h"
 
 namespace wp::plugin::npcs {
@@ -1046,6 +1047,7 @@ std::unordered_set<std::uint32_t> g_swapped;
 std::unordered_map<std::uint32_t, std::uint32_t> g_talkBlocked;
 std::unordered_map<std::uint32_t, clock::time_point> g_localSeen;
 clock::time_point g_suppressAt{};
+std::unordered_set<std::uint32_t> g_keptOwn;  // actors only our game has that are help we called ourselves: never hidden
 
 // A save made during a session keeps what we did to our own world: the copies we placed
 // and the actors we hid. Both lists are written to a small file as they change, and after
@@ -1452,7 +1454,16 @@ void suppressLocalOnly(clock::time_point now) {
             continue;
         }
         auto& first = g_localSeen[id];
-        if (first == clock::time_point{}) first = now;
+        if (first == clock::time_point{}) {
+            first = now;
+            // Help we called into our own game a moment ago (a vertibird to ride and its
+            // crew, allies.h): ours to keep, though the host's game doesn't have it.
+            if (allies::keepOwnSpawns() && g_keptOwn.size() < 64 && g_keptOwn.insert(id).second)
+                LOG_I(Sync, "npcs: {:08X} ({}) exists only in our own game, created right after our own signal for help; "
+                            "kept (the others don't see it)",
+                      id, nameOf(actor));
+        }
+        if (g_keptOwn.count(id)) continue;
         // A moment (npc_suppress_after, 2 s) for the host to announce it, and for a copy of
         // ours to report in. Only a copy being placed from the same record holds it longer: the
         // first build waited while ANY copy was on its way, and a raider only the guest had
@@ -2166,7 +2177,8 @@ void applyHit(std::uint32_t refForm, float fraction, NetId attacker) {
     // dies" for Dogmeat at -30 health).
     const auto life = static_cast<unsigned>(actor->lifeState);
     const auto* npcRecord = actor->GetNPC();
-    const bool onlyDowned = life == 7u || life == 8u || (npcRecord && npcRecord->IsEssential());
+    // (Essential by its record, or made so by a quest for this one actor: allies.h.)
+    const bool onlyDowned = life == 7u || life == 8u || (npcRecord && npcRecord->IsEssential()) || allies::cantDie(actor);
     const bool kill = after <= (std::max)(0.5f, maxHp * 0.01f) && !isDead(actor) && !onlyDowned;
     if (kill && after > 0.f) actor->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, *avs->health, -(after + 1.f));
     if (kill) party_hits::noteDying(actor->GetFormID());
@@ -2239,6 +2251,7 @@ void clear() {
     g_swapped.clear();
     g_placed.clear();  // what is left are bodies, which stay
     g_localSeen.clear();
+    g_keptOwn.clear();
     if (changed) saveLeftOvers();
     publishDebug({});
 }
@@ -2398,6 +2411,7 @@ std::vector<std::string> debugLines() {
     for (auto& line : fx::debugLines()) lines.push_back(std::move(line));
     for (auto& line : gore::debugLines()) lines.push_back(std::move(line));
     for (auto& line : legendary::debugLines()) lines.push_back(std::move(line));
+    for (auto& line : allies::debugLines()) lines.push_back(std::move(line));
     return lines;
 }
 

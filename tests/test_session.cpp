@@ -3197,3 +3197,85 @@ TEST_CASE("party vote: a guest asks, everyone hears each step, the host breaks t
     bad[2] = 9;                          // not a step
     CHECK_FALSE(decode(bad).has_value());
 }
+
+TEST_CASE("allies: a calmed creature is everyone's, wishes about a companion reach only the host, who can't die is the host's word") {
+    std::vector<AllyEvent> hostHeard, aHeard, bHeard, cHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb, cCb;
+    hostCb.onAllyEvent = [&](const AllyEvent& e) { hostHeard.push_back(e); };
+    aCb.onAllyEvent = [&](const AllyEvent& e) { aHeard.push_back(e); };
+    bCb.onAllyEvent = [&](const AllyEvent& e) { bHeard.push_back(e); };
+    cCb.onAllyEvent = [&](const AllyEvent& e) { cHeard.push_back(e); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb), c(*cNet, cfg("C", 7), cCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    const std::uint32_t molerat = 0xFF001234, dogmeat = 0x0001D162, preston = 0x0001A4D7, calm = 0x000ABCDE, effect = 0x000ABCDF;
+    // A guest calms a creature: the host and the other guest hear it, with the guest's id.
+    a.sendAllyEvent({kNoPlayer, AllyKind::Effect, molerat, calm, effect, 1, {}});
+    pump();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK((hostHeard[0] == AllyEvent{a.playerId(), AllyKind::Effect, molerat, calm, effect, 1, {}}));
+    REQUIRE(bHeard.size() == 1);
+    CHECK((bHeard[0] == hostHeard[0]));
+    CHECK(aHeard.empty());
+
+    // Wishes are for the host only; a guest can't say who is essential or what a companion carries.
+    a.sendAllyEvent({kNoPlayer, AllyKind::Follow, dogmeat, 0, 0, 1, {}});
+    a.sendAllyEvent({kNoPlayer, AllyKind::Inventory, dogmeat, 0, 0, 0, {}});
+    a.sendAllyEvent({kNoPlayer, AllyKind::Standing, preston, 0, 0, 0, {}});
+    a.sendAllyEvent({kNoPlayer, AllyKind::Inventory, dogmeat, 0, 0, 1, {{0x0000000F, 500}}});
+    a.sendAllyEvent({kNoPlayer, AllyKind::Effect, 0, calm, effect, 1, {}});
+    pump();
+    REQUIRE(hostHeard.size() == 3);
+    CHECK((hostHeard[1] == AllyEvent{a.playerId(), AllyKind::Follow, dogmeat, 0, 0, 1, {}}));
+    CHECK((hostHeard[2] == AllyEvent{a.playerId(), AllyKind::Inventory, dogmeat, 0, 0, 0, {}}));
+    CHECK(bHeard.size() == 1);
+    CHECK(aHeard.empty());
+
+    // The host's answers go to everyone.
+    host.sendAllyEvent({kNoPlayer, AllyKind::Follow, dogmeat, a.playerId(), 0, 1, {}});
+    host.sendAllyEvent({kNoPlayer, AllyKind::Inventory, dogmeat, a.playerId(), 0, 1, {{0x0000000F, 12}, {0x00023736, 2}}});
+    host.sendAllyEvent({kNoPlayer, AllyKind::Standing, preston, 0, 0, 2, {}});
+    pump();
+    REQUIRE(aHeard.size() == 3);
+    CHECK((aHeard[0] == AllyEvent{kHostPlayer, AllyKind::Follow, dogmeat, a.playerId(), 0, 1, {}}));
+    CHECK(aHeard[1].items.size() == 2);
+    CHECK((aHeard[2] == AllyEvent{kHostPlayer, AllyKind::Standing, preston, 0, 0, 2, {}}));
+    CHECK(bHeard.size() == 4);
+
+    // Who joins later hears who follows whom and who can't die; not the calm, not the items.
+    c.join("host");
+    pump();
+    REQUIRE(cHeard.size() == 2);
+    const auto heard = [&](const AllyEvent& e) { return std::find(cHeard.begin(), cHeard.end(), e) != cHeard.end(); };
+    CHECK(heard(AllyEvent{kNoPlayer, AllyKind::Follow, dogmeat, a.playerId(), 0, 1, {}}));
+    CHECK(heard(AllyEvent{kNoPlayer, AllyKind::Standing, preston, 0, 0, 2, {}}));
+    // A companion that went back to the host is no news later.
+    host.sendAllyEvent({kNoPlayer, AllyKind::Follow, dogmeat, a.playerId(), 0, 0, {}});
+    pump();
+
+    const AllyEvent full{3, AllyKind::Inventory, dogmeat, 2, 0, 1, {{0x0000000F, 12}, {0x00023736, -2}}};
+    const auto back = decode(encode(full));
+    REQUIRE(back.has_value());
+    CHECK((std::get<AllyEvent>(*back) == full));
+    auto bad = encode(AllyEvent{3, AllyKind::Standing, preston, 0, 0, 2, {}});
+    bad[2] = 9;  // no such kind
+    CHECK(!decode(bad).has_value());
+    CHECK(isReliable(AllyEvent{}));
+}

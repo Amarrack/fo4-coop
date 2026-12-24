@@ -58,6 +58,37 @@ bool companionKey(Settings& s, const std::string& key, const std::string& val) {
     return true;
 }
 
+// Hex record ids, comma separated.
+std::vector<std::uint32_t> idList(const std::string& val) {
+    std::vector<std::uint32_t> out;
+    for (const auto& id : splitList(val))
+        if (!id.empty()) out.push_back(static_cast<std::uint32_t>(std::stoul(id, nullptr, 16)));
+    return out;
+}
+
+// Calmed creatures, shared companions, who can't die, signals for help (allies.cpp). True
+// when `key` was one of them.
+bool allyKey(Settings& s, const std::string& key, const std::string& val) {
+    if (key == "sync_allies") s.syncAllies = toBool(val);
+    else if (key == "ally_effect_kinds") {
+        s.allyEffectKinds.clear();
+        for (const auto& k : splitList(val))
+            if (!k.empty()) s.allyEffectKinds.push_back(std::stoi(k));
+    }
+    else if (key == "ally_effect_spells") s.allyEffectSpells = idList(val);
+    else if (key == "companion_share") s.companionShare = toBool(val);
+    else if (key == "companion_follow_key") s.companionFollowKey = static_cast<int>(std::stoul(val, nullptr, 16));
+    else if (key == "companion_trade_key") s.companionTradeKey = static_cast<int>(std::stoul(val, nullptr, 16));
+    else if (key == "companion_reach") s.companionReach = std::stof(val);
+    else if (key == "sync_essential") s.syncEssential = toBool(val);
+    else if (key == "sync_calls") s.syncCalls = toBool(val);
+    else if (key == "call_guns") s.callGuns = idList(val);
+    else if (key == "call_throws_host") s.callThrowsHost = idList(val);
+    else if (key == "call_throws_own") s.callThrowsOwn = idList(val);
+    else return false;
+    return true;
+}
+
 // Settlements, companions' affinity and the quests only the host's game rolls
 // (settlements.cpp, encounters.cpp). True when `key` was one of them.
 bool settlementKey(Settings& s, const std::string& key, const std::string& val) {
@@ -161,6 +192,7 @@ void readInto(Settings& s, const std::string& path) {
         }
         // Kept out of the chain below: MSVC refuses an else-if chain nested deeper than this.
         if (companionKey(s, key, val)) continue;
+        if (allyKey(s, key, val)) continue;
         if (settlementKey(s, key, val)) continue;
         if (voteKey(s, key, val)) continue;
         if (key == "mode") s.mode = val;

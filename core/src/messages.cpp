@@ -483,6 +483,21 @@ struct Encoder {
         w.writeU32(m.actor);
         w.writeU32(m.limbs);
     }
+    void operator()(const AllyEvent& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::AllyEvent));
+        w.writeU8(m.player);
+        w.writeU8(static_cast<std::uint8_t>(m.kind));
+        w.writeU32(m.actor);
+        w.writeU32(m.a);
+        w.writeU32(m.b);
+        w.writeU8(m.value);
+        const auto n = std::min(m.items.size(), kMaxAllyItems);
+        w.writeU16(static_cast<std::uint16_t>(n));
+        for (std::size_t i = 0; i < n; ++i) {
+            w.writeU32(m.items[i].item);
+            w.writeU32(static_cast<std::uint32_t>(m.items[i].count));
+        }
+    }
     void operator()(const Mutation& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::Mutation));
         w.writeU32(m.actor);
@@ -1304,6 +1319,25 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.b = r.readU32();
             m.value = r.readFloat();
             if (!validStoryEvent(m)) return std::nullopt;
+            out = m;
+            break;
+        }
+        case MsgType::AllyEvent: {
+            AllyEvent m;
+            m.player = r.readU8();
+            m.kind = static_cast<AllyKind>(r.readU8());
+            m.actor = r.readU32();
+            m.a = r.readU32();
+            m.b = r.readU32();
+            m.value = r.readU8();
+            const auto n = r.readU16();
+            if (n > kMaxAllyItems) return std::nullopt;
+            m.items.resize(n);
+            for (auto& it : m.items) {
+                it.item = r.readU32();
+                it.count = static_cast<std::int32_t>(r.readU32());
+            }
+            if (!validAllyEvent(m)) return std::nullopt;
             out = m;
             break;
         }
