@@ -12,7 +12,13 @@ add_library(wp_core STATIC
   src/diagnostics.cpp
   src/zip_writer.cpp
   src/threat.cpp
-  src/anim_filter.cpp)
+  src/anim_filter.cpp
+  src/save_book.cpp
+  src/drift.cpp
+  src/trade.cpp
+  src/load_order.cpp
+  src/vote.cpp
+  src/stewards.cpp)
 
 target_include_directories(wp_core PUBLIC include)
 target_include_directories(wp_core PRIVATE ${enet_SOURCE_DIR}/include)
@@ -23,6 +29,8 @@ endif()
 
 if(MSVC)
   target_compile_options(wp_core PRIVATE /W4 /permissive-)
+  # The Message variant has grown past what one object file holds without it (C1128).
+  target_compile_options(wp_core PUBLIC /bigobj)
 else()
   target_compile_options(wp_core PRIVATE -Wall -Wextra -Wpedantic)
 endif()

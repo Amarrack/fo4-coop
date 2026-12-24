@@ -6,9 +6,12 @@
 #include "collectibles.h"
 #include "quests.h"
 #include "rewards.h"
+#include "scaling.h"
+#include "wp/scaling.h"
 #include "containers.h"
 #include "doors.h"
 #include "crimes.h"
+#include "drift_check.h"
 #include "locks.h"
 #include "vendors.h"
 #include "crafting.h"
@@ -17,15 +20,28 @@
 #include "switches.h"
 #include "settlements.h"
 #include "fx.h"
+#include "papers.h"
+#include "suit.h"
+#include "status.h"
+#include "combat_fx.h"
 #include "gore.h"
 #include "legendary.h"
+#include "allies.h"
+#include "zones.h"
+#include "fates.h"
 #include "map_markers.h"
+#include "saves.h"
+#include "votes.h"
 #include "workshop.h"
 #include "xp.h"
 #include "triggers.h"
 #include "encounters.h"
 #include "destruction.h"
 #include "throwables.h"
+#include "trade.h"
+#include "pings.h"
+#include "hazards.h"
+#include "shot_sync.h"
 #include "radio.h"
 #include "furniture.h"
 #include "difficulty.h"
@@ -36,7 +52,9 @@
 #include <chrono>
 #include <cmath>
 #include <deque>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <thread>
@@ -45,6 +63,7 @@
 #include <utility>
 
 #include "diag.h"
+#include "dlc.h"
 #include "frame_pace.h"
 #include "looks.h"
 #include "main_thread.h"
@@ -53,6 +72,7 @@
 #include "party_life.h"
 #include "party_hits.h"
 #include "puppets.h"
+#include "session_role.h"
 #include "steam_net.h"
 #include "world_sync.h"
 #include "wp/session.h"
@@ -64,6 +84,49 @@ const char* difficultyName(std::uint8_t d) {
                                             "Very Hard", "Survival (legacy)", "Survival"};
     return d < std::size(names) ? names[d] : "Unknown";
 }
+
+namespace {
+
+// Our place in the session we were in last (SessionTicket), kept next to the INI so that
+// it survives a crash: joining the same session again makes us the same player. Random
+// numbers only; nothing in it names anyone.
+std::string ticketPath() {
+    const std::filesystem::path ini = userIniPath().empty() ? "Data/F4SE/Plugins/WastelandParty.ini" : userIniPath();
+    return (ini.parent_path() / "WastelandParty.session").string();
+}
+
+void saveTicket(const SessionTicket& t) {
+    std::ofstream out(ticketPath(), std::ios::trunc);
+    if (!out) {
+        LOG_W(Net, "could not write {}: after a crash we would join as a new player", ticketPath());
+        return;
+    }
+    const auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    out << std::format("{:016X} {:016X} {} {}\n", t.session, t.key, static_cast<int>(t.id), now);
+    LOG_I(Net, "our place in session {:016X} (player {}) noted in {}", t.session, static_cast<int>(t.id), ticketPath());
+}
+
+// The ticket of a session we were in during the last day; anything else is no use.
+SessionTicket loadTicket() {
+    SessionTicket t;
+    std::ifstream in(ticketPath());
+    std::string session, key;
+    int id = -1;
+    long long when = 0;
+    if (!(in >> session >> key >> id >> when)) return {};
+    try {
+        t.session = std::stoull(session, nullptr, 16);
+        t.key = std::stoull(key, nullptr, 16);
+    } catch (...) {
+        return {};
+    }
+    const auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    if (id < 0 || id >= kMaxPlayers || now - when > 24 * 3600 || now < when) return {};
+    t.id = static_cast<PlayerId>(id);
+    return t;
+}
+
+}  // namespace
 
 struct CoopService::Impl {
     CoopService&      owner;
@@ -157,17 +220,31 @@ void CoopService::configure(const Settings& s) {
     crafting::configure(s);
     switches::configure(s);
     fx::configure(s);
+    suit::configure(s);
+    papers::configure(s);
+    status::configure(s);
+    combat_fx::configure(s);
     gore::configure(s);
     legendary::configure(s);
+    allies::configure(s);
+    zones::configure(s);
+    fates::configure(s);
     map_markers::configure(s);
+    drift_check::configure(s);
+    votes::configure(s);
     xp::configure(s);
     destruction::configure(s);
     throwables::configure(s);
+    trade::configure(s);
+    pings::configure(s);
+    hazards::configure(s);
+    shot_sync::configure(s);
     workshop::configure(s);
     settlements::configure(s);
     radio::configure(s);
     furniture::configure(s);
     difficulty::configure(s);
+    scaling::configure(s);
     world_sync::configure(s);
     party_life::configure(s);
 }
@@ -204,17 +281,31 @@ void CoopService::start(const Settings& s) {
     crafting::configure(s);
     switches::configure(s);
     fx::configure(s);
+    suit::configure(s);
+    papers::configure(s);
+    status::configure(s);
+    combat_fx::configure(s);
     gore::configure(s);
     legendary::configure(s);
+    allies::configure(s);
+    zones::configure(s);
+    fates::configure(s);
     map_markers::configure(s);
+    drift_check::configure(s);
+    votes::configure(s);
     xp::configure(s);
     destruction::configure(s);
     throwables::configure(s);
+    trade::configure(s);
+    pings::configure(s);
+    hazards::configure(s);
+    shot_sync::configure(s);
     workshop::configure(s);
     settlements::configure(s);
     radio::configure(s);
     furniture::configure(s);
     difficulty::configure(s);
+    scaling::configure(s);
     world_sync::configure(s);
     party_life::configure(s);
     {
@@ -628,17 +719,33 @@ void CoopService::Impl::requestLocalSample(NetId avatar, Tick tick) {
 void CoopService::Impl::run(std::stop_token stop) {
     // Steam's relay and direct IP side by side: a host takes guests from both, and a
     // guest's address picks one ("steam:<id>" from an invite, else host:port).
-    std::unique_ptr<ITransport> net;
-    if (auto steamNet = steam::netAvailable() ? steam::makeSteamTransport() : nullptr) {
-        std::vector<TransportRoute> routes;
-        routes.push_back({steam::kAddressPrefix, std::move(steamNet)});
-        routes.push_back({"", makeEnetTransport()});
-        net = makeMultiTransport(std::move(routes));
-    } else {
-        net = makeEnetTransport();
-    }
+    const auto makeNet = []() -> std::unique_ptr<ITransport> {
+        if (auto steamNet = steam::netAvailable() ? steam::makeSteamTransport() : nullptr) {
+            std::vector<TransportRoute> routes;
+            routes.push_back({steam::kAddressPrefix, std::move(steamNet)});
+            routes.push_back({"", makeEnetTransport()});
+            return makeMultiTransport(std::move(routes));
+        }
+        return makeEnetTransport();
+    };
+    std::unique_ptr<ITransport> net = makeNet();
     SessionConfig cfg;
+    // Dropping out and coming back; a session that goes on without its first host.
+    cfg.rejoinFor = static_cast<Tick>(std::clamp(settings.rejoinSeconds, 0, 3600)) * kTickRate;
+    cfg.handover = settings.hostHandover;
+    cfg.takeoverAfter = static_cast<Tick>(std::clamp(settings.handoverWaitSeconds, 5, 600)) * kTickRate;
+    cfg.listenPort = settings.port;
+    SessionTicket savedTicket = loadTicket();
+    if (settings.mode == "join" && savedTicket.valid()) {
+        cfg.rejoinSession = savedTicket.session;
+        cfg.rejoinKey = savedTicket.key;
+        cfg.rejoinWas = savedTicket.id;
+        LOG_I(Net, "we were player {} in session {:016X} within the last day: if this host runs that session, we are "
+                   "the same player again",
+              static_cast<int>(savedTicket.id), savedTicket.session);
+    }
     cfg.playerName = settings.name;
+    cfg.voteLimit = static_cast<Tick>(std::clamp(settings.voteSeconds, 10, 600)) * kTickRate;
     cfg.snapshotRepeat = std::clamp(settings.snapshotRepeat, 0, 3);
     cfg.eventRepeat = std::clamp(settings.eventRepeat, 0, 3);
     cfg.timeSkipNeedsAll = settings.partySleep != 0;
@@ -658,6 +765,14 @@ void CoopService::Impl::run(std::stop_token stop) {
     // Later: fill gameVersion from REL::Module and loadOrderHash from the data handler.
 
     cfg.loadOrderHash = 0;  // the join check doesn't compare load orders (diag logs the hash)
+    // Our plugins: the host sends its list to every guest, which matches record ids by
+    // plugin name. The official DLC are compared on joining (dlc_rule).
+    cfg.loadOrder = dlc::loadOrder();
+    cfg.dlcRule = static_cast<DlcRule>(std::clamp(settings.dlcRule, 0, 2));
+    LOG_I(Net, "dlc: ours: {}; as a host, dlc_rule = {} ({})", dlcList(dlc::mask()), settings.dlcRule,
+          cfg.dlcRule == DlcRule::Same ? "guests need the same DLC"
+          : cfg.dlcRule == DlcRule::HostsDlc ? "guests need every DLC we have and may have more"
+                                             : "anyone may join");
     LOG_I(Net, "transport: {}; our load order hash {:016X} (logged, not enforced)",
           steam::netAvailable() ? "Steam relay + direct IP" : "direct IP only", diag::loadOrderHash());
 
@@ -689,11 +804,17 @@ void CoopService::Impl::run(std::stop_token stop) {
             objects::playerJoined("a guest is past a loading screen");
         });
     };
-    cb.onPlayerLeft = [this, &areas](PlayerId id) {
+    cb.onPlayerLeft = [this, &areas, &names](PlayerId id) {
         areas.erase(id);
-        main_thread::postKeep([id] { fx::playerLeft(id); });
+        main_thread::postKeep([id] {
+            fx::playerLeft(id);
+            suit::playerLeft(id);
+            status::playerLeft(id);
+        });
         LOG_I(Net, "player {} left", static_cast<int>(id));
-        owner.addChatLine(std::format("* player {} left", static_cast<int>(id)));
+        const auto it = names.find(id);
+        owner.addChatLine(it != names.end() ? std::format("* {} left", it->second)
+                                            : std::format("* player {} left", static_cast<int>(id)));
     };
     // Why we could not join, shown in the Co-op window, the chat and as a message on screen:
     // a failed join must never look like "connecting" (fourth Steam test).
@@ -702,12 +823,23 @@ void CoopService::Impl::run(std::stop_token stop) {
         owner.addChatLine("* " + text);
         main_thread::post([text] { RE::SendHUDMessage::ShowHUDMessage(text.c_str(), nullptr, false, true); });
     };
+    // Guest: the connection to the host broke and we are trying to get back in; or we are back.
+    cb.onLink = [sayOnScreen](bool lost, bool moved) {
+        sayOnScreen(lost    ? "Connection to the host lost. Trying to get back in..."
+                    : moved ? "Back in the session. It has a new host."
+                            : "Back in the session.");
+    };
     cb.onRejected = [&rejectText, sayOnScreen](const Reject& r) {
         switch (r.reason) {
             case RejectReason::ProtocolMismatch:
             case RejectReason::ModVersionMismatch:
                 rejectText = std::format("Could not join: the host runs another version of WastelandParty ({}). Both players "
                                          "need the same version; update the mod with the launcher.",
+                                         r.detail);
+                break;
+            case RejectReason::DlcMismatch:
+                rejectText = std::format("Could not join: {}. Both players need the same DLC installed, or the host can "
+                                         "allow it with dlc_rule in WastelandParty.ini.",
                                          r.detail);
                 break;
             default:
@@ -721,7 +853,11 @@ void CoopService::Impl::run(std::stop_token stop) {
     cb.onRefused = [sayOnScreen](const std::string& name, const Reject& r) {
         const std::string who = name.empty() ? "A player" : name;
         const bool version = r.reason == RejectReason::ProtocolMismatch || r.reason == RejectReason::ModVersionMismatch;
-        const auto text = version ? std::format("{} could not join: they run another version of WastelandParty ({}). Both "
+        const auto text = r.reason == RejectReason::DlcMismatch
+                              ? std::format("{} could not join: they don't have the same DLC as you (told them: {}). "
+                                            "dlc_rule in WastelandParty.ini decides who may join.",
+                                            who, r.detail)
+                          : version ? std::format("{} could not join: they run another version of WastelandParty ({}). Both "
                                                 "players need the same version.",
                                                 who, r.detail)
                                   : std::format("{} could not join: {}{}{}.", who, toString(r.reason),
@@ -768,6 +904,14 @@ void CoopService::Impl::run(std::stop_token stop) {
         main_thread::postKeep([g, who] { collectibles::apply(g, who); });
     };
     cb.onOpenState = [](const OpenState& o) { main_thread::postKeep([o] { doors::apply(o); }); };
+    cb.onPartyScaling = [this](const PartyScaling& r) {
+        scaling::sessionRules(r, false);
+        const wp::scaling::Rules rules = wp::scaling::clamped({r.healthStep, r.damageStep, r.legendaryStep, r.rangeMeters});
+        if (rules.on())
+            owner.addChatLine(std::format("* Co-op: enemies scale with the party. Each extra player nearby gives them "
+                                          "{}% more health and {}% more damage.",
+                                          rules.healthStep, rules.damageStep));
+    };
     cb.onLockState = [](const LockState& l) { main_thread::postKeep([l] { locks::apply(l); }); };
     cb.onFactionState = [](const FactionState& f) { main_thread::postKeep([f] { crimes::apply(f); }); };
     // Talks, scripted scenes and crafting (talks.h, scenes.h, crafting.h).
@@ -787,8 +931,44 @@ void CoopService::Impl::run(std::stop_token stop) {
     cb.onWorldSwitch = [](const WorldSwitch& w) { main_thread::postKeep([w] { switches::apply(w); }); };
     // Another player's light, chems and slowed time; limbs off; the host's legendary mutated.
     cb.onPlayerFx = [](const PlayerFx& f) { main_thread::postKeep([f] { fx::apply(f); }); };
+    // Another player's power armor wear; a holotape or note another player found or plays.
+    cb.onSuitWear = [&names](const SuitWear& w) {
+        const auto it = names.find(w.player);
+        std::string who = it != names.end() ? it->second : std::string();
+        main_thread::postKeep([w, who] { suit::apply(w, who); });
+    };
+    cb.onPaper = [&names](const Paper& p) {
+        std::string who;
+        if (p.player != kNoPlayer) {
+            const auto it = names.find(p.player);
+            who = it != names.end() ? it->second : std::format("Player {}", static_cast<int>(p.player));
+        }
+        main_thread::postKeep([p, who] { papers::apply(p, who); });
+    };
     cb.onLimbsOff = [](const LimbsOff& l) { main_thread::postKeep([l] { gore::apply(l); }); };
+    // Another player's crippled limbs, radiation, addictions, illnesses and perks (status.h);
+    // its stagger or knockdown, a perk of its that went off, what its hit set off (combat_fx.h).
+    cb.onPlayerStatus = [](const PlayerStatus& st) { main_thread::postKeep([st] { status::apply(st); }); };
+    cb.onCombatFx = [&names](const CombatFx& f) {
+        const auto it = names.find(f.player);
+        std::string who = it != names.end() ? it->second : std::format("Player {}", static_cast<int>(f.player));
+        main_thread::postKeep([f, who = std::move(who)] { combat_fx::apply(f, who); });
+    };
     cb.onMutation = [](const Mutation& m) { main_thread::postKeep([m] { legendary::apply(m); }); };
+    cb.onAllyEvent = [](const AllyEvent& e) { main_thread::postKeep([e] { allies::apply(e); }); };
+    // The host's enemy levels, area clocks and cleared places; what its living actors carry;
+    // who died where not every game was looking; whose game runs the NPCs around whom.
+    cb.onZones = [](const ZoneStates& z) { main_thread::postKeep([z] { zones::apply(z); }); };
+    cb.onPlaces = [](const PlaceStates& p) { main_thread::postKeep([p] { zones::apply(p); }); };
+    cb.onNpcLoot = [](const NpcLoot& l) { main_thread::postKeep([l] { containers::applyLoot(l); }); };
+    cb.onFate = [](const ActorFate& f) { main_thread::postKeep([f] { fates::apply(f); }); };
+    cb.onStewards = [](const Stewards& st) {
+        std::string text;
+        for (const auto& w : st.who)
+            text += std::format("{}player {}: player {}'s game", text.empty() ? "" : ", ", static_cast<int>(w.player),
+                                static_cast<int>(w.steward));
+        LOG_I(Sync, "whose game runs the NPCs around each player now: {} (player 0 is the host)", text);
+    };
     // Places on another player's map: on ours too (see map_markers.h).
     cb.onMapMarkers = [&names](const MapMarkers& m) {
         std::string who;
@@ -803,6 +983,20 @@ void CoopService::Impl::run(std::stop_token stop) {
         const auto it = names.find(t.player);
         const std::string who = it != names.end() ? it->second : std::format("Player {}", static_cast<int>(t.player));
         main_thread::postKeep([t, who, ours = t.player == ownPlayer] { world_sync::onTimeSkip(t, who, ours); });
+    };
+    // Guest: which co-op game the host's is, and when the host's game saves (saves.h).
+    cb.onCampaign = [](const CampaignMark& m) { saves::onCampaign(m); };
+    // Games that drifted apart (drift_check.h). Host: a guest told how things stand in its
+    // game; ours looks at the same things on the game thread, and the session compares
+    // (takeAnswers below). Guest: what the host's game has differently is put right here.
+    cb.onStateCheck = [](PlayerId p, const StateCheck& c) { main_thread::post([p, c] { drift_check::look(p, c); }); };
+    cb.onStateFix = [&ownPlayer](const StateFix& f) {
+        main_thread::postKeep([f, we = ownPlayer] { drift_check::fix(f, we); });
+    };
+    // A party vote on a story choice opened, got an answer or closed (see votes.h).
+    cb.onVote = [&names](const PartyVote& v) {
+        const auto it = names.find(v.player);
+        votes::apply(v, it != names.end() ? it->second : std::format("Player {}", static_cast<int>(v.player)));
     };
     // A quest moved on in another player's game: ours does the same (see quests.h).
     cb.onQuest = [&names](const QuestProgress& q) {
@@ -834,7 +1028,13 @@ void CoopService::Impl::run(std::stop_token stop) {
     // Barrels, cars... another player's game saw burn or blow up (see destruction.h).
     cb.onDestruction = [](const Destruction& d) { main_thread::postKeep([d] { destruction::apply(d); }); };
     // A grenade or mine another player threw: where it is, how it ended (see throwables.h).
+    cb.onTrade = [](const Trade& t) { main_thread::postKeep([t] { trade::apply(t); }); };
+    cb.onPartyPing = [](const PartyPing& p) { main_thread::post([p] { pings::apply(p); }); };
     cb.onThrown = [](const Thrown& t) { main_thread::postKeep([t] { throwables::apply(t); }); };
+    cb.onHazard = [](const HazardSpawn& h) { main_thread::postKeep([h] { hazards::apply(h); }); };
+    cb.onShots = [](const std::vector<Shot>& shots, const std::vector<ShotImpact>& impacts) {
+        main_thread::postKeep([shots, impacts] { shot_sync::apply(shots, impacts); });
+    };
     // Something another player built, moved, scrapped or stored in a settlement (see workshop.h).
     cb.onWorkshop = [](const WorkshopChange& w) { main_thread::postKeep([w] { workshop::apply(w); }); };
     cb.onFact = [](const SettlementFact& f) { main_thread::postKeep([f] { settlements::apply(f); }); };
@@ -910,6 +1110,10 @@ void CoopService::Impl::run(std::stop_token stop) {
     CoopStatus st;
     if (settings.mode == "host") {
         host.emplace(*net, cfg, cb);
+        {
+            const float units = std::clamp(settings.areaStewardRangeMeters, 30.f, 400.f) * 70.f;
+            host->setStewardRules(settings.areaStewards, {units, units * 1.33f});
+        }
         if (steam::netAvailable()) main_thread::post([] { steam::hostLobby(4); });  // invites need a lobby
         if (!host->start(settings.port)) {
             LOG_E(Net, "could not listen on UDP {}", settings.port);
@@ -965,15 +1169,28 @@ void CoopService::Impl::run(std::stop_token stop) {
     const auto worldBox = std::make_shared<WorldBox>();
     Tick nextWorldRead = 0, nextLifeLook = 0;
     bool worldSessionTold = false;
+    Tick nextCampaignLook = 0;
+    std::uint64_t campaignTold = 0;
     bool ownCollectionAsked = false;
+    Tick ownPapersAt = 0;       // when what we carry is told to the party; 0 = not set yet
+    bool ownPapersAsked = false;
     bool npcSending = false, npcViewsPosted = false;
+    Tick lastTick = 0;
+    bool takeoverFailed = false;
+    // A guest as the steward of its area (wp/stewards.h): the actors it asked the host to
+    // announce, and when.
+    bool stewardNow = false;
+    std::unordered_map<std::uint32_t, Tick> stewardClaims;
+    std::uint64_t stewardSnapshots = 0, stewardEvents = 0;
     std::uint64_t npcEventsSent = 0, npcSnapshotsSent = 0, npcPacketsSent = 0;
     while (!stop.stop_requested()) {
         const Tick tick = static_cast<Tick>((clock::now() - t0) / period) + 1;
         const NetId avatar = host ? host->avatar() : guest->avatar();
         ownAvatar = avatar;
         eventClock = tick;
-        ownPlayer = host ? kHostPlayer : guest->playerId();
+        ownPlayer = host ? host->self() : guest->playerId();
+        g_sessionHost = host ? host->self() : guest->hostId();
+        lastTick = tick;
         const auto ownD = ownDifficulty.load();
 
         if (host) {
@@ -981,6 +1198,61 @@ void CoopService::Impl::run(std::stop_token stop) {
             host->update(tick);
         } else {
             guest->update(tick);
+        }
+
+        // The session is ours to host: the host handed it to us when it left, or it has been
+        // gone too long. Our game goes from guest to host in place: the session keeps its
+        // number, everyone keeps their player id, and the others find us by themselves.
+        if (guest && guest->state() == ClientSession::State::TakingOver) {
+            const Takeover t = guest->takeover();
+            LOG_I(Net, "taking the session over as host ({}): we stay player {}, the old host's last copy of its records is "
+                       "{} bytes",
+                  t.goodbye ? "the host left" : "the host is gone", static_cast<int>(t.self), t.state.size());
+            guest.reset();
+            net.reset();  // only one Steam transport may exist at a time
+            net = makeNet();
+            host.emplace(*net, cfg, cb);
+            host->adopt(t);
+            if (!host->start(settings.port)) {
+                LOG_E(Net, "could not listen on UDP {} to take the session over", settings.port);
+                st = {};
+                st.mode = CoopStatus::Mode::Disconnected;
+                st.detail = std::format("The host left, and this game could not take the session over: UDP port {} is in use.",
+                                        settings.port);
+                owner.publishStatus(st);
+                sayOnScreen(st.detail);
+                takeoverFailed = true;
+                break;
+            }
+            g_sessionHost = host->self();
+            main_thread::postKeep([] {
+                npcs::takeOver();
+                if (steam::netAvailable()) {
+                    // The old lobby may belong to anyone now; invites need one that is ours.
+                    steam::leaveLobby();
+                    steam::hostLobby(4);
+                }
+            });
+            Puppets::get().measureDamage(true);
+            hostNpcs.clear();
+            npcIds.clear();
+            npcRefs.clear();
+            npcSending = false;
+            worldSessionTold = false;
+            ownCollectionAsked = false;
+            lookSent = gearSent = false;
+            areaSent = 0;
+            sayOnScreen(t.goodbye ? "The host left. You are hosting the session now."
+                                  : "The host can't be reached. You are hosting the session now.");
+            continue;
+        }
+        // Our place in the session, noted on disk when it is new.
+        if (tick % kTickRate == 0) {
+            const SessionTicket ours = host ? host->ticket() : guest->ticket();
+            if (ours.valid() && ours != savedTicket) {
+                savedTicket = ours;
+                saveTicket(ours);
+            }
         }
 
         // Names for chat lines and party frames.
@@ -998,6 +1270,12 @@ void CoopService::Impl::run(std::stop_token stop) {
         if (guest && guest->state() == ClientSession::State::InSession && ownD != 255) {
             const auto hostD = guest->hostDifficulty();
             if (!difficultyWarned) {
+                // Let in with other DLC than the host's: say once what that means.
+                if (const auto warn = dlcWarning(guest->hostDlc(), guest->ownDlc()); !warn.empty()) {
+                    LOG_W(Net, "dlc: host has {}, we have {}; shown to the player: {}", dlcList(guest->hostDlc()),
+                          dlcList(guest->ownDlc()), warn);
+                    sayOnScreen(warn);
+                }
                 difficultyWarned = true;
                 LOG_I(Core, "host difficulty {} ({}), ours {} ({})", hostD, difficultyName(hostD), ownD,
                       difficultyName(ownD));
@@ -1069,16 +1347,32 @@ void CoopService::Impl::run(std::stop_token stop) {
                   eventsHeld, eventsLate);
 
         // What the host's world did to other players' stand-ins is their damage to take.
+        // The same for a guest whose game runs the world around other guests (a steward).
         if (host)
             for (const auto& hit : Puppets::get().takeHits())
                 host->sendHit(HitEvent{avatar, hit.avatar, 0, 0, hit.points});
+        else if (stewardNow)
+            for (const auto& hit : Puppets::get().takeHits())
+                guest->sendHit(HitEvent{avatar, hit.avatar, 0, 0, hit.points});
 
         // Loose objects our own game is moving go to everyone else (see objects.h).
         const bool inSession = host ? host->connectionCount() > 0 : guest->state() == ClientSession::State::InSession;
         // The host's sky and clock go to the guests every five seconds (see world_sync.h).
         if (inSession && !worldSessionTold) {
+            saves::sessionStarted(host.has_value(), settings.name);
             worldSessionTold = true;
             main_thread::post([isHost = host.has_value()] { world_sync::sessionStarted(isHost); });
+        }
+        // The host names its co-op game (again when a save of another one was loaded) and
+        // says when its game saved: the guests' games save then too (saves.h).
+        if (host && tick >= nextCampaignLook) {
+            nextCampaignLook = tick + kTickRate;
+            const auto campaign = saves::hostCampaign();
+            const bool saved = saves::takeHostSaved();
+            if (campaign != campaignTold || saved) {
+                campaignTold = campaign;
+                host->sendCampaign(campaign, settings.name, saved);
+            }
         }
         if (host && inSession && world_sync::enabled()) {
             if (world_sync::takeSendNow()) nextWorldRead = tick;  // the sky or the clock jumped
@@ -1195,6 +1489,12 @@ void CoopService::Impl::run(std::stop_token stop) {
             // Kill XP our own game paid: every player gets the same (xp.h).
             xp::setHost(host.has_value());
             party_hits::setHost(host.has_value());
+            // The host's enemy scaling rules: ours apply here, and go to the guests (scaling.h).
+            if (host) {
+                const PartyScaling rules = scaling::hostRules();
+                host->setPartyScaling(rules);
+                scaling::sessionRules(rules, true);
+            }
             for (const auto& k : xp::take()) {
                 if (host) host->sendKillXp(k.actor, k.xp);
                 else guest->sendKillXp(k.actor, k.xp);
@@ -1210,6 +1510,36 @@ void CoopService::Impl::run(std::stop_token stop) {
                 if (host) host->sendPlayerFx(own->light, own->slow, own->chems);
                 else guest->sendPlayerFx(own->light, own->slow, own->chems);
             }
+            // Our own power armor: fusion core, pieces on the frame, jetpack (suit.h).
+            if (auto own = suit::take()) {
+                if (host) host->sendSuitWear(std::move(*own));
+                else guest->sendSuitWear(std::move(*own));
+            }
+            // Holotapes and notes belong to the party. What we carry already counts too, told
+            // a few seconds in: by then a guest has heard what the party has.
+            if (!ownPapersAsked) {
+                if (!ownPapersAt) ownPapersAt = tick + static_cast<Tick>(5 * kTickRate);
+                else if (tick >= ownPapersAt) {
+                    ownPapersAsked = true;
+                    main_thread::post([] { papers::reportOwn(); });
+                }
+            }
+            for (const auto& f : papers::take()) {
+                if (host) host->sendPaper(f.item, f.what, f.before, f.ref);
+                else guest->sendPaper(f.item, f.what, f.ref);
+            }
+            // How our own character is, when that changed (status.h), and what happened to it
+            // or what it set off since the last tick (combat_fx.h).
+            status::setHost(host.has_value());
+            combat_fx::setHost(host.has_value());
+            if (auto own = status::take()) {
+                if (host) host->sendPlayerStatus(std::move(*own));
+                else guest->sendPlayerStatus(std::move(*own));
+            }
+            for (auto& f : combat_fx::take()) {
+                if (host) host->sendCombatFx(std::move(f));
+                else guest->sendCombatFx(std::move(f));
+            }
             // Limbs our game saw come off (gore.h), and our legendary enemies that mutated.
             gore::setHost(host.has_value());
             legendary::setHost(host.has_value());
@@ -1219,6 +1549,38 @@ void CoopService::Impl::run(std::stop_token stop) {
             }
             for (const auto& m : legendary::take())
                 if (host) host->sendMutation(m.actor, m.spell);
+            // Story choices our game holds back until the party has voted, and our own answers.
+            votes::setSession(host.has_value(), ownPlayer, static_cast<int>(names.size()));
+            {
+                const auto out = votes::take();
+                for (const auto& ask : out.asks) {
+                    if (host) host->askVote(ask.quest, ask.stage);
+                    else guest->askVote(ask.quest, ask.stage);
+                }
+                for (const auto& cast : out.casts) {
+                    if (host) host->castVote(cast.id, cast.yes);
+                    else guest->castVote(cast.id, cast.yes);
+                }
+            }
+            // Enemy levels, area clocks and cleared places: the host's are everyone's (zones.h).
+            zones::setHost(host.has_value());
+            if (auto report = zones::take(); report && host) {
+                const auto zonesSent = host->sendZones(report->hostLevel, report->hours, report->zones);
+                const auto placesSent = host->sendPlaces(report->places);
+                if (zonesSent || placesSent)
+                    LOG_D(Sync, "zones (host): {} zones and {} places changed in our game and were told to the guests (our level {}, "
+                                "game hour {})",
+                          zonesSent, placesSent, report->hostLevel, report->hours);
+            }
+            // Deaths our game saw where the others were not looking (fates.h).
+            fates::setHost(host.has_value());
+            for (const auto& f : fates::take()) {
+                if (host) host->sendFate(f.actor, f.dead, f.party);
+                else if (f.dead) guest->sendFate(f.actor, true, f.party);
+            }
+            // What the host's living actors carry (containers.h, npc_loot).
+            for (const auto& l : containers::takeLoot())
+                if (host) host->sendNpcLoot(l);
             // Locks our game saw opened or locked again (before the doors: a gate is unlocked
             // before it swings open).
             for (const auto& l : locks::take()) {
@@ -1248,12 +1610,27 @@ void CoopService::Impl::run(std::stop_token stop) {
                 if (host) host->sendOpenState(d.ref, d.open);
                 else guest->sendOpenState(d.ref, d.open);
             }
+            // Calmed creatures, companions, who can't die (allies.h).
+            allies::setRole(host.has_value(), host ? host->self() : guest->playerId());
+            for (auto& e : allies::take()) {
+                if (host) host->sendAllyEvent(std::move(e));
+                else guest->sendAllyEvent(std::move(e));
+            }
             // Traps and mines, switches, turrets and what terminals switch (switches.h).
             switches::setHost(host.has_value());
             for (const auto& w : switches::take()) {
                 if (host) host->sendWorldSwitch(w);
                 else guest->sendWorldSwitch(w);
             }
+        }
+        // Games that drifted apart (drift_check.h): a guest sends what its game saw at its
+        // last look; the host compares what its own game saw of a guest's things and tells
+        // that guest what to put right.
+        drift_check::setRole(!host && inSession, host && inSession);
+        if (host) {
+            for (const auto& a : drift_check::takeAnswers()) host->answerStateCheck(a.guest, a.said, a.ours);
+        } else if (auto seen = drift_check::take(); !seen.empty() && inSession) {
+            guest->sendStateCheck(std::move(seen));
         }
         // Trigger boxes our character walked into: the host's game runs them (triggers.h).
         // And every box the host's game runs, the guests' games run too.
@@ -1280,6 +1657,46 @@ void CoopService::Impl::run(std::stop_token stop) {
             if (!inSession || ownPlayer == kNoPlayer) continue;
             if (host) host->sendThrown(t);
             else guest->sendThrown(t);
+        }
+        // Our own steps of a trade with another player, and our marks for the party.
+        pings::setRole(inSession ? ownPlayer : kNoPlayer, host.has_value());
+        for (auto& t : trade::take()) {
+            if (!inSession || ownPlayer == kNoPlayer) continue;
+            if (host) host->sendTrade(std::move(t));
+            else guest->sendTrade(std::move(t));
+        }
+        for (const auto& p : pings::take()) {
+            if (!inSession || ownPlayer == kNoPlayer) continue;
+            if (host) host->sendPartyPing(p);
+            else guest->sendPartyPing(p);
+        }
+        // Every projectile our own character fired and where each landed (shot_sync.h), and
+        // the fire, gas or radiation our game saw appear (hazards.h). Taken every tick, like
+        // the throws above.
+        {
+            std::vector<Shot> fired;
+            shot_sync::take(inSession ? avatar : kInvalidNetId, fired);
+            if (inSession && ownPlayer != kNoPlayer) {
+                if (!fired.empty()) {
+                    if (host) host->sendShots(fired, {});
+                    else guest->sendShots(fired, {});
+                    shot_sync::sent(fired);
+                }
+                const auto landed = shot_sync::takeImpacts(avatar);
+                if (!landed.empty()) {
+                    std::vector<Shot> none;
+                    if (host) host->sendShots(none, landed);
+                    else guest->sendShots(none, landed);
+                }
+            } else {
+                (void)shot_sync::takeImpacts(kInvalidNetId);
+            }
+        }
+        hazards::setHost(host.has_value());
+        for (const auto& h : hazards::take()) {
+            if (!inSession || ownPlayer == kNoPlayer) continue;
+            if (host) host->sendHazard(h);
+            else guest->sendHazard(h);
         }
         // Breakable things around our own character that burnt or blew up in our game.
         if (inSession && ownPlayer != kNoPlayer) {
@@ -1411,9 +1828,109 @@ void CoopService::Impl::run(std::stop_token stop) {
         }
         // A guest: its copies of those actors follow the host's.
         if (guest && npcs::enabled() && guest->state() == ClientSession::State::InSession) {
+            // Are we the steward of our area: the host's game has nothing loaded here, other
+            // guests stand with us, and ours is the lowest player number among them? Then our
+            // game's actors go out as the host's do, and the others here follow them. Alone,
+            // our own game simply runs its own world, as it always did.
+            const PlayerId me = guest->playerId();
+            bool steward = false;
+            if (settings.areaStewards) {
+                const auto& who = guest->stewards();
+                if (!who.empty() && stewards::stewardOf(who, me) == me)
+                    for (const auto& w : who) steward = steward || (w.player != me && w.steward == me);
+            }
+            if (steward != stewardNow) {
+                stewardNow = steward;
+                npcs::setSteward(steward);
+                Puppets::get().measureDamage(steward);
+                LOG_I(Sync, "npcs (guest): we are {} the steward of our area{}", steward ? "now" : "no longer",
+                      steward ? "; our game's actors are told to the players around us"
+                              : std::format("; the {} actors we ran are given up", npcIds.size()));
+                if (!steward) {
+                    for (const auto& [ref, sentAs] : npcIds) guest->releaseNpc(sentAs.first);
+                    npcIds.clear();
+                    npcRefs.clear();
+                    stewardClaims.clear();
+                    anim_drive::takeTapped();
+                }
+            }
+            if (stewardNow) {
+                if (tick >= nextNpcRead) {
+                    nextNpcRead = tick + static_cast<Tick>(npcs::every());
+                    main_thread::post([box = npcBox, tick] {
+                        auto samples = npcs::sampleHost(tick);
+                        std::scoped_lock lock(box->mtx);
+                        box->samples = std::move(samples);
+                        box->fresh = true;
+                    });
+                }
+                std::vector<npcs::Sample> samples;
+                bool npcRead = false;
+                {
+                    std::scoped_lock lock(npcBox->mtx);
+                    if (npcBox->fresh) {
+                        npcBox->fresh = false;
+                        samples = std::move(npcBox->samples);
+                        npcBox->samples.clear();
+                        npcRead = true;
+                    }
+                }
+                if (npcRead) {
+                    // The time our game stood still does not count against an actor.
+                    if (npcReadAt && tick > npcReadAt + kTickRate / 2)
+                        for (auto& [ref, sentAs] : npcIds) sentAs.second += tick - npcReadAt;
+                    npcReadAt = tick;
+                }
+                std::vector<ActorState> npcStates;
+                npcStates.reserve(samples.size());
+                for (auto& smp : samples) {
+                    const auto known = guest->registry().findByForm(smp.refForm);
+                    if (!known) {
+                        // Nobody has announced it: we ask the host for a net id, and again
+                        // every two seconds until it answers.
+                        auto& asked = stewardClaims[smp.refForm];
+                        if (!asked || tick > asked + 2 * kTickRate) {
+                            asked = tick;
+                            guest->claimNpc(smp.refForm, smp.baseForm);
+                        }
+                        continue;
+                    }
+                    if (!guest->registry().isOwner(*known, me)) continue;  // another game runs it
+                    stewardClaims.erase(smp.refForm);
+                    npcIds[smp.refForm] = {*known, tick};
+                    npcRefs[*known] = smp.refForm;
+                    smp.state.id = *known;
+                    if (smp.gear) guest->sendNpcGear(NpcGear{*known, std::move(*smp.gear)});
+                    npcStates.push_back(smp.state);
+                    ++stewardSnapshots;
+                }
+                if (!npcStates.empty()) guest->publishMany(npcStates);
+                for (auto it = npcIds.begin(); it != npcIds.end();) {
+                    if (npcReadAt > it->second.second + 2 * kTickRate) {
+                        guest->releaseNpc(it->second.first);
+                        npcRefs.erase(it->second.first);
+                        it = npcIds.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+                if (stewardClaims.size() > 2000) stewardClaims.clear();
+                // What our game told those actors' animation since the last tick.
+                for (const auto& [ref, name] : anim_drive::takeTapped()) {
+                    const auto it = npcIds.find(ref);
+                    if (it == npcIds.end()) continue;
+                    if (guest->sendAnimEvent(it->second.first, name)) ++stewardEvents;
+                }
+                if (tick % (kTickRate * 60) == 0)
+                    LOG_D(Sync, "npcs (guest, steward): {} of our actors told to the players around us, {} snapshots and {} "
+                                "animation events so far",
+                          npcIds.size(), stewardSnapshots, stewardEvents);
+            }
             std::vector<npcs::View> views;
             for (const auto& e : guest->registry().list(EntityKind::Npc)) {
-                if (!e.formId || e.owner != kHostPlayer) continue;
+                // The actors another game runs: the host's, or (where the host's game has
+                // nothing loaded) those of the steward of our area.
+                if (!e.formId || e.owner == me) continue;
                 auto s = guest->sampleRemoteNow(e.id, tick);
                 if (!s) continue;
                 s->id = e.id;
@@ -1509,6 +2026,7 @@ void CoopService::Impl::run(std::stop_token stop) {
                     case ClientSession::State::Connecting: v.state = "connecting"; break;
                     case ClientSession::State::Rejected: v.state = "rejected: " + rejectText; break;
                     case ClientSession::State::Disconnected: v.state = "disconnected"; break;
+                    case ClientSession::State::Reconnecting: v.state = "connection lost; getting back in"; break;
                     default: v.state = "idle"; break;
                 }
                 if (guest->state() == ClientSession::State::InSession) v.links.push_back(guest->linkStats());
@@ -1538,29 +2056,35 @@ void CoopService::Impl::run(std::stop_token stop) {
                 case ClientSession::State::InSession: st.mode = CoopStatus::Mode::InSession; break;
                 case ClientSession::State::Rejected: st.mode = CoopStatus::Mode::Rejected; break;
                 case ClientSession::State::Disconnected: st.mode = CoopStatus::Mode::Disconnected; break;
+                case ClientSession::State::Reconnecting: st.mode = CoopStatus::Mode::Reconnecting; break;
                 default: st.mode = CoopStatus::Mode::Connecting; break;
             }
             if (st.mode == CoopStatus::Mode::InSession) st.hostDifficulty = guest->hostDifficulty();
         }
         // No answer at all, or the connection closed before one came.
         if (guest && rejectText.empty() && !guest->failure().empty()) {
-            rejectText = std::format("Could not join: {}. Check that your friend is hosting and that you both have the same "
-                                     "version of the mod.",
-                                     guest->failure());
+            rejectText = guest->welcomes() > 0
+                             ? std::format("The session is over for you: {}.", guest->failure())
+                             : std::format("Could not join: {}. Check that your friend is hosting and that you both have "
+                                           "the same version of the mod.",
+                                           guest->failure());
             LOG_W(Net, "joining failed: {}; shown to the player as: {}", guest->failure(), rejectText);
             sayOnScreen(rejectText);
         }
         st.detail = rejectText;
-        const PlayerId me = host ? kHostPlayer : guest->playerId();
+        const PlayerId me = host ? host->self() : guest->playerId();
+        const PlayerId hostIs = sessionHost();
         if (st.mode == CoopStatus::Mode::Hosting || st.mode == CoopStatus::Mode::InSession) {
-            st.party.push_back({me, settings.name, localHealth, me == kHostPlayer, true, localSneak});
+            st.party.push_back({me, settings.name, localHealth, me == hostIs, true, localSneak});
             st.party.back().down = party_life::isDown();
             for (const auto& [id, n] : names) {
                 if (id == me) continue;
-                PartyMember m{id, n, 1.0f, id == kHostPlayer, false, false};
+                PartyMember m{id, n, 1.0f, id == hostIs, false, false};
                 m.down = party_life::isDown(id);
-                if (const auto a = areas.find(id); a != areas.end())
+                if (const auto a = areas.find(id); a != areas.end()) {
                     m.elsewhere = a->second != 0 && areaSent != 0 && a->second != areaSent;
+                    if (m.elsewhere) m.where = dlc::areaLabel(a->second);
+                }
                 if (auto it = byOwner.find(id); it != byOwner.end()) {
                     m.health = it->second.health;
                     m.sneaking = (it->second.flags & ActorFlags::kSneaking) != 0;
@@ -1576,6 +2100,19 @@ void CoopService::Impl::run(std::stop_token stop) {
         std::this_thread::sleep_until(next);
     }
     if (guest) guest->leave();
+    saves::sessionEnded();
+    // We are the host and we are leaving: the guest who has been in the session longest
+    // hosts it from here on. A moment for the goodbye and our records to get out.
+    if (host && !takeoverFailed && settings.hostHandover && host->connectionCount() > 0) {
+        const PlayerId heir = host->handOver();
+        if (heir == kNoPlayer) LOG_I(Net, "leaving: nobody can take the session over, it ends");
+        else LOG_I(Net, "leaving: the session was handed to player {}", static_cast<int>(heir));
+        for (int i = 0; i < 40; ++i) {
+            host->update(++lastTick);
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+    }
+    g_sessionHost = kHostPlayer;
     diag::publishNet({});
     Puppets::get().measureDamage(false);
     main_thread::post([] {
@@ -1596,19 +2133,33 @@ void CoopService::Impl::run(std::stop_token stop) {
         crafting::clear();
         switches::clear();
         fx::clear();
+        suit::clear();
+        papers::clear();
+        status::clear();
+        combat_fx::clear();
         gore::clear();
         legendary::clear();
+        allies::clear();
+        zones::clear();
+        fates::clear();
         map_markers::clear();
+        drift_check::clear();
+        votes::clear();
         xp::clear();
         triggers::clear();
         encounters::clear();
         destruction::clear();
         throwables::clear();
+        trade::clear();
+        pings::clear();
+        hazards::clear();
+        shot_sync::clear();
         workshop::clear();
         settlements::clear();
         radio::clear();
         world_sync::sessionEnded();
         difficulty::sessionEnded();
+        scaling::sessionEnded();
         party_life::sessionEnded();
     });
 }

@@ -44,6 +44,10 @@ void setHost(bool host);
 std::vector<ContainerContents> takeContents();
 // Game thread: everything a container holds in another player's game.
 void applyContents(const ContainerContents& c);
+// What living actors carry (INI npc_loot, see NpcLoot). Session thread, host: what ours
+// carry that the guests have not been told. Game thread, guest: the host's word.
+std::vector<NpcLoot> takeLoot();
+void applyLoot(const NpcLoot& loot);
 // Game thread (host): someone joined, so everything is told again.
 void playerJoined();
 // Game thread (host): a guest is past a loading screen (CatchUp). Everything around the
@@ -62,6 +66,12 @@ bool sums(std::uint32_t container, std::map<std::uint32_t, std::int32_t>& out);
 // Our own game put `count` of `item` into a container of the world (below zero: took it
 // out) by other means than our character's hands (scrapping, building): told like a take.
 void reportOwn(std::uint32_t container, std::uint32_t item, std::int32_t count);
+// For trade.h (items changing hands between players). Game thread.
+// A weapon's or armour's own parts (OMOD records, sorted) in one stack of an inventory.
+std::vector<std::uint32_t> partsOf(RE::TESBoundObject* obj, RE::BGSInventoryItem::Stack* st);
+// Adds one `obj` built with exactly these parts to `ref`'s inventory. How many parts went
+// on; below zero (and nothing added) when the game functions for parts are unknown.
+int addWithParts(RE::TESObjectREFR* ref, RE::TESBoundObject* obj, const std::vector<std::uint32_t>& mods);
 // Goes up whenever our character's hands or another player's word changed any container.
 std::uint64_t activity();
 // The session is over (game thread).

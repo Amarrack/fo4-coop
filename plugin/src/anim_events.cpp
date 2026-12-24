@@ -8,6 +8,7 @@
 #include <unordered_set>
 
 #include "diag.h"
+#include "combat_fx.h"
 #include "rtti_peek.h"
 
 #include <windows.h>
@@ -36,6 +37,8 @@ std::chrono::steady_clock::time_point g_windowStart{};
 std::size_t                     g_inWindow = 0;
 bool                            g_floodLogged = false;
 
+std::atomic<bool> g_jetpack{false};  // our own character's jetpack is firing
+
 std::string lower(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return s;
@@ -51,6 +54,8 @@ bool thunk(Holder* self, const RE::BSFixedString& event) {
     if (name.size() > 64) return taken;
     const auto key = lower(name);
     if (!taken && key == "sneakstart") g_sneakRefused.fetch_add(1, std::memory_order_relaxed);
+    if (key == "jetpackstart" && taken) g_jetpack.store(true, std::memory_order_relaxed);
+    else if (key == "startupwarddrift") g_jetpack.store(false, std::memory_order_relaxed);
     bool first = false;
     bool queued = false;
     {
@@ -61,7 +66,10 @@ bool thunk(Holder* self, const RE::BSFixedString& event) {
         // kept its trigger pulled and the single shot sounded like automatic fire).
         const bool ending = key == "attackrelease" || key == "blockstop" || key == "sprintstop" || key == "sneakstop" ||
                             key.ends_with("sightedend");
-        if ((taken || ending) && !g_skip.contains(key)) {
+        // A stagger travels with its direction and strength (combat_fx.h), not as a bare event.
+        const bool stagger = taken && key == "staggerstart" && combat_fx::takesStagger();
+        if (stagger) combat_fx::ownStaggerEvent();
+        if ((taken || ending) && !stagger && !g_skip.contains(key)) {
             const auto now = std::chrono::steady_clock::now();
             if (now - g_windowStart > std::chrono::seconds(1)) {
                 g_windowStart = now;
@@ -85,6 +93,9 @@ bool thunk(Holder* self, const RE::BSFixedString& event) {
 }
 
 }  // namespace
+
+bool jetpackFiring() { return g_jetpack.load(std::memory_order_relaxed); }
+void jetpackOver() { g_jetpack.store(false, std::memory_order_relaxed); }
 
 void configure(bool enabled, const std::vector<std::string>& skip) {
     g_enabled = enabled;

@@ -1,4 +1,5 @@
 #include "gore.h"
+#include "combat_fx.h"
 #include "diag.h"
 
 #include <array>
@@ -108,6 +109,7 @@ void found(std::uint32_t ourRef, int part) {
         if (g_out.size() < 256) g_out.push_back({kNoPlayer, hostRef, bit});
     }
     ++g_told;
+    combat_fx::ownLimbOff(hostRef, ourRef);  // three at once with the perk is a Bloody Mess
     if (g_logs < 400) {
         ++g_logs;
         LOG_I(Sync, "gore: {:08X} ({}) lost its {} in our game; the others are told (host's id {:08X})", ourRef, nameOf(actor),

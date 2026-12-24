@@ -1,4 +1,6 @@
 #include "party_hits.h"
+
+#include <algorithm>
 #include "diag.h"
 
 #include <array>
@@ -12,6 +14,7 @@
 #include <vector>
 
 #include "rtti_peek.h"
+#include "scaling.h"
 #include "xp.h"
 
 namespace wp::plugin::party_hits {
@@ -29,6 +32,7 @@ struct Blast {
     float        x = 0, y = 0, z = 0;
     std::int64_t untilMs = 0;
     bool         counts = false;  // we host: what it takes off anyone outside the party stays off
+    float        range = 1750.f;  // units around it (25 m unless said otherwise)
 };
 std::atomic<bool>          g_weHost{false};
 std::atomic<std::uint64_t> g_blastKept{0}, g_blastKills{0};
@@ -65,7 +69,7 @@ int inBlast(RE::Actor* a, bool dyingToo = false) {
     for (const auto& b : g_blastList) {
         if (now >= b.untilMs) continue;
         const float dx = p.x - b.x, dy = p.y - b.y, dz = p.z - b.z;
-        if (dx * dx + dy * dy + dz * dz < kBlastRange * kBlastRange) return b.counts ? 2 : 1;
+        if (dx * dx + dy * dy + dz * dz < b.range * b.range) return b.counts ? 2 : 1;
     }
     return 0;
 }
@@ -81,6 +85,7 @@ struct Seen {
     bool          party = false;  // attacker was one of the party: given back
     bool          kept = false;   // lost to another player's grenade on the host: it counts
     bool          blast = false;  // lost to an explosion set off for show: given back
+    int           scaled = 0;     // enemy scaling: 1 = part of our hit given back, 2 = an enemy's hit made harder
 };
 std::mutex        g_mtx;
 std::vector<Seen> g_seen;  // under g_mtx
@@ -111,8 +116,69 @@ void keep(const Seen& s) {
     if (g_seen.size() < 128) g_seen.push_back(s);
 }
 
+// Enemy scaling (scaling.h), "more enemy health": the health is already off when the hook
+// runs, so part of what one of the party took off someone outside it is given back before
+// the game reacts to the loss (a hit that would have killed leaves the enemy standing).
+void scaleHealth(RE::Actor* self, float damage) {
+    const float amount = std::fabs(damage);
+    const auto life = static_cast<unsigned>(self->lifeState);
+    if (!(amount > 0.f) || life == 1u || life == 2u) return;  // dying or dead already
+    const auto p = self->GetPosition();
+    const float kept = scaling::keptShareAt(p.x, p.y, p.z);
+    if (!(kept < 0.999f) || !(kept > 0.f)) return;
+    auto* avs = RE::ActorValue::GetSingleton();
+    if (!avs || !avs->health) return;
+    const float given = amount * (1.f - kept);
+    const float before = health(self);
+    self->RestoreActorValue(*avs->health, given);
+    scaling::noteHealthScaled(given);
+    Seen s;
+    s.victim = self->GetFormID();
+    s.damage = amount;
+    s.before = before;
+    s.after = health(self);
+    s.scaled = 1;
+    keep(s);
+}
+
+// "More enemy damage" (host only): a hit by someone outside the party on our character or
+// on a stand-in takes a little more off. What a stand-in loses is sent to its player.
+void scaleDamage(RE::Actor* self, RE::Actor* attacker, float damage) {
+    const float amount = std::fabs(damage);
+    if (!(amount > 0.f)) return;
+    const auto p = self->GetPosition();
+    const float factor = scaling::damageFactorAt(p.x, p.y, p.z);
+    if (!(factor > 1.001f)) return;
+    auto* avs = RE::ActorValue::GetSingleton();
+    if (!avs || !avs->health) return;
+    const float added = amount * (factor - 1.f);
+    const float before = health(self);
+    {
+        const RealDamage real;  // ours: never given back, never scaled again
+        self->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, *avs->health, -added);
+    }
+    scaling::noteDamageScaled(added);
+    Seen s;
+    s.victim = self->GetFormID();
+    s.attacker = attacker->GetFormID();
+    s.damage = amount;
+    s.before = before;
+    s.after = health(self);
+    s.scaled = 2;
+    keep(s);
+}
+
 void handle(RE::Actor* self, RE::Actor* attacker, float damage, const std::atomic<health_t>& orig) {
     const auto call = orig.load();
+    // Enemy scaling with the party's size. Never for health the mod itself takes off
+    // (another game's word for a hit is scaled where that hit was worked out).
+    if (self && t_realDamage == 0) {
+        if (!isParty(self)) {
+            if (isOwn(attacker)) scaleHealth(self, damage);
+        } else if (attacker && attacker != self && !isParty(attacker)) {
+            scaleDamage(self, attacker, damage);
+        }
+    }
     // Another player's grenade going off in our game is for show (throwables.h): what it
     // takes off anyone is given back, and the game's reaction to the loss is skipped.
     // (Our own character's hits are never part of it: we may be shooting at the same enemy.)
@@ -135,6 +201,7 @@ void handle(RE::Actor* self, RE::Actor* attacker, float damage, const std::atomi
                     xp::notePartyKill(s.victim, "a guest's grenade");
                     g_blastKills.fetch_add(1, std::memory_order_relaxed);
                 }
+                scaleHealth(self, damage);  // enemy scaling: the thrower's hit, worked out here
                 if (call) call(self, attacker, damage);
                 s.kept = true;
                 s.after = health(self);
@@ -230,11 +297,8 @@ void install(const Settings& s) {
     const bool guard = !s.friendlyFire && s.partyHitsGuard;
     g_friendlyFire = s.friendlyFire;
     // The hook is also what makes another player's grenade harmless in our game (sync_throws).
-    if (!guard && !s.syncThrows) {
-        LOG_I(Sync, "party hits: not guarded (friendly_fire {}, party_hits_guard {}, sync_throws 0)", s.friendlyFire ? 1 : 0,
-              s.partyHitsGuard ? 1 : 0);
-        return;
-    }
+    // And what scales enemies with the party's size (scaling.h): a host can ask that of us
+    // whatever our own INI says, so the hook is always put in.
     const bool a = hook(RE::VTABLE::Actor[0], ".?AVActor@@", g_origActor, &actorThunk);
     const bool p = hook(RE::VTABLE::PlayerCharacter[0], ".?AVPlayerCharacter@@", g_origPlayer, &playerThunk);
     g_on = guard && (a || p);
@@ -251,8 +315,19 @@ void noteBlast(float x, float y, float z) {
     auto* slot = &g_blastList[0];
     for (auto& b : g_blastList)
         if (b.untilMs < slot->untilMs) slot = &b;  // the one that ended longest ago
-    *slot = {x, y, z, now + kBlastMs, g_weHost.load(std::memory_order_relaxed)};
-    g_blastUntilMs.store(now + kBlastMs, std::memory_order_relaxed);
+    *slot = {x, y, z, now + kBlastMs, g_weHost.load(std::memory_order_relaxed), kBlastRange};
+    g_blastUntilMs.store(std::max(g_blastUntilMs.load(std::memory_order_relaxed), now + kBlastMs), std::memory_order_relaxed);
+}
+
+void noteShowBlast(float x, float y, float z, float meters) {
+    const auto now = nowMs();
+    constexpr std::int64_t kShowMs = 800;
+    std::scoped_lock lock(g_blastMtx);
+    auto* slot = &g_blastList[0];
+    for (auto& b : g_blastList)
+        if (b.untilMs < slot->untilMs) slot = &b;
+    *slot = {x, y, z, now + kShowMs, false, std::clamp(meters, 1.f, 25.f) * 70.f};
+    g_blastUntilMs.store(std::max(g_blastUntilMs.load(std::memory_order_relaxed), now + kShowMs), std::memory_order_relaxed);
 }
 
 void noteDying(std::uint32_t formId) {
@@ -291,6 +366,18 @@ void onFrame() {
         seen.swap(g_seen);
     }
     for (const auto& s : seen) {
+        if (s.scaled) {
+            static int scaledLogged = 0;
+            if (scaledLogged++ >= 80) continue;
+            if (s.scaled == 1)
+                LOG_D(Sync, "scaling: {} lost {:.1f} health to one of the party; players are near, so part is given back "
+                            "(health {:.0f} -> {:.0f})",
+                      name(s.victim), s.damage, s.before, s.after);
+            else
+                LOG_D(Sync, "scaling: {} hit {} for {:.1f}; players are near, so it does more (health {:.0f} -> {:.0f})",
+                      name(s.attacker), name(s.victim), s.damage, s.before, s.after);
+            continue;
+        }
         if (s.kept) {
             if (g_blastLogged++ < 80)
                 LOG_I(Sync, "party hits: {} lost {:.1f} health to another player's grenade going off here; we host, so it "

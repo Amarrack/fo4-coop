@@ -14,6 +14,8 @@
 //   fading out until nameplate_fade_end, and a little smaller the further away.
 // - Down players: the plate turns red and says DOWN. Low health (a quarter or less):
 //   the bar turns red, like the party frames.
+// - Status (status.h): radiation shows as the dark red far end of the bar, and a smaller line
+//   under the bar names crippled limbs, radiation, addictions and illnesses.
 // - Plates show through walls; there is no line-of-sight check yet.
 #include "coop_service.h"
 #include "settings.h"

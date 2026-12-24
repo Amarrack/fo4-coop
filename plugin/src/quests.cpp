@@ -18,6 +18,7 @@
 #include "encounters.h"
 #include "intro_skip.h"
 #include "triggers.h"
+#include "votes.h"
 
 namespace wp::plugin::quests {
 namespace {
@@ -315,6 +316,7 @@ void run(const Todo& t) {
                 return;
             }
             expect(p.quest, QuestChange::Stage, p.value);
+            votes::allow(p.quest, p.value);  // the party's record: never held for a vote
             intro_skip::runConsole(std::format("setstage {} {}", consoleId(q), p.value));
             done = std::format("stage {} (ours was {})", p.value, ours);
             break;
@@ -524,6 +526,27 @@ void clear() {
     publish();
     std::scoped_lock lock(g_mtx);
     g_out.clear();
+}
+
+std::vector<Standing> standings() {
+    std::vector<Standing> out;
+    // Before the first look of a session nothing is known to be the same yet.
+    if (!g_on || !g_baseline) return out;
+    out.reserve(g_watched.size());
+    for (auto* q : g_watched) {
+        if (encounterNotShared(q)) continue;
+        out.push_back({q->GetFormID(), q->currentStage, (q->data.flags & kFlagCompleted) != 0});
+    }
+    return out;
+}
+
+bool standing(std::uint32_t quest, Standing& out) {
+    if (!g_on || !g_baseline) return false;
+    auto* form = RE::TESForm::GetFormByID(quest);
+    auto* q = form ? form->As<RE::TESQuest>() : nullptr;
+    if (!q || std::find(g_watched.begin(), g_watched.end(), q) == g_watched.end() || encounterQuest(q)) return false;
+    out = {quest, q->currentStage, (q->data.flags & kFlagCompleted) != 0};
+    return true;
 }
 
 std::vector<std::string> debugLines() {

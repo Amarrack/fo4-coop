@@ -345,6 +345,21 @@ void apply(const Destruction& d) {
     }
 }
 
+int stageHere(std::uint32_t id) {
+    if (!g_on) return -1;
+    const auto it = g_track.find(id);
+    if (it == g_track.end() || it->second.stage < 0 || !loaded(refById(id))) return -1;
+    return it->second.stage;
+}
+
+std::vector<std::pair<std::uint32_t, std::uint8_t>> stagesHere() {
+    std::vector<std::pair<std::uint32_t, std::uint8_t>> out;
+    if (!g_on) return out;
+    for (const auto& [id, t] : g_track)
+        if (id < 0xFF000000u && t.stage >= 0 && loaded(refById(id))) out.emplace_back(id, normalise(t.stage));
+    return out;
+}
+
 void onFrame() {
     if (!g_on || !g_active) return;
     const auto now = clock::now();

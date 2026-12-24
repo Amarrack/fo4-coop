@@ -1,4 +1,6 @@
 #include "diag.h"
+#include "hazards.h"
+#include "shot_sync.h"
 
 #include <algorithm>
 #include <chrono>
@@ -375,6 +377,8 @@ std::string summaryText() {
     if (const auto why = frame_pace::sessionBlocker(); !why.empty()) o << "CO-OP BLOCKED: " << why << "\n";
     for (const auto& line : npcs::debugLines()) o << line << "\n";
     for (const auto& line : party_life::debugLines()) o << "dying: " << line << "\n";
+    for (const auto& line : shot_sync::debugLines()) o << line << "\n";
+    for (const auto& line : hazards::debugLines()) o << line << "\n";
     const auto n = netView();
     o << std::format("session: {} ({}), tick {}\n", n.role.empty() ? "off" : n.role, n.state, n.tick);
     for (const auto& p : n.players) o << "  player " << p << "\n";

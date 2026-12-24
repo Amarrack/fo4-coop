@@ -28,6 +28,19 @@ std::vector<std::string> splitList(const std::string& v) {
 
 bool toBool(const std::string& v) { return v == "1" || v == "true" || v == "on" || v == "yes"; }
 
+// The party vote on story choices (votes.cpp). True when `key` was one of its keys.
+bool voteKey(Settings& s, const std::string& key, const std::string& val) {
+    if (key == "party_vote") s.partyVote = toBool(val);
+    else if (key == "vote_seconds") s.voteSeconds = std::stoi(val);
+    else if (key == "vote_retry_seconds") s.voteRetrySeconds = std::stoi(val);
+    else if (key == "vote_key_yes") s.voteKeyYes = static_cast<int>(std::stoul(val, nullptr, 16));
+    else if (key == "vote_key_no") s.voteKeyNo = static_cast<int>(std::stoul(val, nullptr, 16));
+    else if (key == "vote_choices") s.voteChoices = splitList(val);
+    else if (key == "vote_grants") s.voteGrants = splitList(val);
+    else return false;
+    return true;
+}
+
 // The host's companions and the NPC gait fix (npcs.cpp). True when `key` was one of them.
 bool companionKey(Settings& s, const std::string& key, const std::string& val) {
     if (key == "guest_companion_talk") s.companionTalk = toBool(val);
@@ -41,6 +54,37 @@ bool companionKey(Settings& s, const std::string& key, const std::string& val) {
     else if (key == "npc_native_kill") s.npcNativeKill = toBool(val);
     else if (key == "npc_raise") s.npcRaise = toBool(val);
     else if (key == "npc_suppress_after") s.npcSuppressAfter = std::stoi(val);
+    else return false;
+    return true;
+}
+
+// Hex record ids, comma separated.
+std::vector<std::uint32_t> idList(const std::string& val) {
+    std::vector<std::uint32_t> out;
+    for (const auto& id : splitList(val))
+        if (!id.empty()) out.push_back(static_cast<std::uint32_t>(std::stoul(id, nullptr, 16)));
+    return out;
+}
+
+// Calmed creatures, shared companions, who can't die, signals for help (allies.cpp). True
+// when `key` was one of them.
+bool allyKey(Settings& s, const std::string& key, const std::string& val) {
+    if (key == "sync_allies") s.syncAllies = toBool(val);
+    else if (key == "ally_effect_kinds") {
+        s.allyEffectKinds.clear();
+        for (const auto& k : splitList(val))
+            if (!k.empty()) s.allyEffectKinds.push_back(std::stoi(k));
+    }
+    else if (key == "ally_effect_spells") s.allyEffectSpells = idList(val);
+    else if (key == "companion_share") s.companionShare = toBool(val);
+    else if (key == "companion_follow_key") s.companionFollowKey = static_cast<int>(std::stoul(val, nullptr, 16));
+    else if (key == "companion_trade_key") s.companionTradeKey = static_cast<int>(std::stoul(val, nullptr, 16));
+    else if (key == "companion_reach") s.companionReach = std::stof(val);
+    else if (key == "sync_essential") s.syncEssential = toBool(val);
+    else if (key == "sync_calls") s.syncCalls = toBool(val);
+    else if (key == "call_guns") s.callGuns = idList(val);
+    else if (key == "call_throws_host") s.callThrowsHost = idList(val);
+    else if (key == "call_throws_own") s.callThrowsOwn = idList(val);
     else return false;
     return true;
 }
@@ -61,6 +105,26 @@ bool settlementKey(Settings& s, const std::string& key, const std::string& val) 
     else if (key == "companion_affinity") s.companionAffinity = toBool(val);
     else if (key == "settlement_values") s.settlementValues = splitList(val);
     else if (key == "companion_values") s.companionValues = splitList(val);
+    else return false;
+    return true;
+}
+
+// Enemy levels, loot, area refills, far-off areas and daily routines (zones.cpp, fates.cpp,
+// containers.cpp, npcs.cpp). True when `key` was one of them.
+bool worldRuleKey(Settings& s, const std::string& key, const std::string& val) {
+    if (key == "sync_zones") s.syncZones = toBool(val);
+    else if (key == "zone_levels") s.zoneLevels = toBool(val);
+    else if (key == "zone_timers") s.zoneTimers = toBool(val);
+    else if (key == "zone_unvisited") s.zoneUnvisited = toBool(val);
+    else if (key == "sync_cleared") s.syncCleared = toBool(val);
+    else if (key == "level_swap") s.levelSwap = std::stoi(val);
+    else if (key == "npc_loot") s.npcLoot = toBool(val);
+    else if (key == "sync_fates") s.syncFates = toBool(val);
+    else if (key == "area_stewards") s.areaStewards = toBool(val);
+    else if (key == "area_steward_range") s.areaStewardRangeMeters = std::stof(val);
+    else if (key == "npc_routine_range") s.npcRoutineRangeMeters = std::stof(val);
+    else if (key == "npc_routine_max") s.npcRoutineMax = std::stoi(val);
+    else if (key == "npc_routine_ms") s.npcRoutineMs = std::stoi(val);
     else return false;
     return true;
 }
@@ -110,11 +174,20 @@ void readInto(Settings& s, const std::string& path) {
             else if (key == "menus_run_in_background") s.menusRunInBackground = toBool(val);
             continue;
         }
+        if (key.starts_with("drift_check")) {
+            if (key == "drift_check") s.driftCheck = toBool(val);
+            else if (key == "drift_check_seconds") s.driftCheckSeconds = std::stof(val);
+            else if (key == "drift_check_max") s.driftCheckMax = std::stoi(val);
+            else if (key == "drift_check_range") s.driftCheckRange = std::stof(val);
+            else if (key == "drift_check_kinds") s.driftCheckKinds = splitList(val);
+            continue;
+        }
         if (key.starts_with("vats_")) {
             if (key == "vats_realtime") s.vatsRealtime = toBool(val);
             else if (key == "vats_settings") s.vatsSettings = splitList(val);
             else if (key == "vats_time_guard") s.vatsTimeGuard = toBool(val);
             else if (key == "vats_probe") s.vatsProbe = toBool(val);
+            else if (key == "vats_no_cinematic") s.vatsNoCinematic = toBool(val);
             continue;
         }
         if (key == "intro_skip_radio") {
@@ -139,7 +212,10 @@ void readInto(Settings& s, const std::string& path) {
         }
         // Kept out of the chain below: MSVC refuses an else-if chain nested deeper than this.
         if (companionKey(s, key, val)) continue;
+        if (allyKey(s, key, val)) continue;
         if (settlementKey(s, key, val)) continue;
+        if (voteKey(s, key, val)) continue;
+        if (worldRuleKey(s, key, val)) continue;
         if (key == "mode") s.mode = val;
         else if (key == "address") s.address = val;
         else if (key == "port") s.port = static_cast<std::uint16_t>(std::stoi(val));
@@ -214,6 +290,7 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "npc_damage") s.npcDamage = toBool(val);
         else if (key == "npc_spawned") s.npcSpawned = toBool(val);
         else if (key == "npc_gear") s.npcGear = toBool(val);
+        else if (key == "robot_parts") s.robotParts = toBool(val);
         else if (key == "npc_suppress_local") s.npcSuppressLocal = toBool(val);
         else if (key == "npc_restrain") s.npcRestrain = toBool(val);
         else if (key == "npc_fling_guard") s.npcFlingGuard = toBool(val);
@@ -240,6 +317,14 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "collectible_fallback") s.collectibleFallback = toBool(val);
         else if (key == "sync_doors") s.syncDoors = toBool(val);
         else if (key == "sync_locks") s.syncLocks = toBool(val);
+        // A chain of its own, for the same reason as the next one.
+        if (key == "sync_shots") s.syncShots = toBool(val);
+        else if (key == "standin_shot_aim") s.standinShotAim = toBool(val);
+        else if (key == "standin_shot_fill") s.standinShotFill = toBool(val);
+        else if (key == "shot_impact_fill") s.shotImpactFill = toBool(val);
+        else if (key == "sync_hazards") s.syncHazards = toBool(val);
+        else if (key == "anim_event_retry") s.animEventRetry = splitList(val);
+        else if (key == "jump_watch") s.jumpWatch = toBool(val);
         // A new chain (a key matches one link only): MSVC refuses an else-if chain nested deeper than about 128.
         if (key == "sync_vendors") s.syncVendors = toBool(val);
         else if (key == "sync_crimes") s.syncCrimes = toBool(val);
@@ -267,6 +352,12 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "sync_legendary") s.syncLegendary = toBool(val);
         else if (key == "legendary_swap") s.legendarySwap = toBool(val);
         else if (key == "legendary_hold") s.legendaryHold = toBool(val);
+        else if (key == "coop_saves") s.coopSaves = toBool(val);
+        else if (key == "coop_save_minutes") s.coopSaveMinutes = std::clamp(std::stoi(val), 0, 240);
+        else if (key == "coop_save_with_host") s.coopSaveWithHost = toBool(val);
+        else if (key == "coop_save_on_leave") s.coopSaveOnLeave = toBool(val);
+        else if (key == "save_backup") s.saveBackup = toBool(val);
+        else if (key == "save_backup_keep") s.saveBackupKeep = std::clamp(std::stoi(val), 1, 20);
         else if (key == "trigger_sync") s.triggerSync = toBool(val);
         else if (key == "encounter_sync") s.encounterSync = toBool(val);
         else if (key == "encounter_scripts") s.encounterScripts = splitList(val);
@@ -285,9 +376,36 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "furniture_lock") s.furnitureLock = toBool(val);
         else if (key == "sync_power_armor") s.syncPowerArmor = toBool(val);
         else if (key == "power_armor_animated") s.powerArmorAnimated = toBool(val);
+        // A chain of its own (see below why): player status and combat effects.
+        if (key == "sync_status") s.syncStatus = toBool(val);
+        else if (key == "status_plate") s.statusPlate = toBool(val);
+        else if (key == "status_limbs") s.statusLimbs = toBool(val);
+        else if (key == "status_perks") s.statusPerks = toBool(val);
+        else if (key == "sync_stagger") s.syncStagger = toBool(val);
+        else if (key == "sync_knockdown") s.syncKnockdown = toBool(val);
+        else if (key == "knockdown_seconds") s.knockdownSeconds = std::stof(val);
+        else if (key == "sync_perk_fx") s.syncPerkFx = toBool(val);
+        else if (key == "sync_weapon_fx") s.syncWeaponFx = toBool(val);
+        else if (key == "weapon_fx_host") s.weaponFxHost = toBool(val);
+        else if (key == "standin_blast_defuse") s.standinBlastDefuse = toBool(val);
         // A second chain: MSVC refuses one else-if chain longer than about 128 links (no key
         // of the chain above starts with "log_", which the last link below catches).
         if (key == "aggro_rules") s.aggroRules = toBool(val);
+        else if (key == "sync_suit_wear") s.syncSuitWear = toBool(val);
+        else if (key == "suit_pieces") s.suitPieces = toBool(val);
+        else if (key == "suit_core_plate") s.suitCorePlate = toBool(val);
+        else if (key == "suit_core_warn") s.suitCoreWarn = toBool(val);
+        else if (key == "sync_jetpack") s.syncJetpack = toBool(val);
+        else if (key == "jetpack_sound") s.jetpackSound = toBool(val);
+        else if (key == "jetpack_sound_form") s.jetpackSoundForm = static_cast<std::uint32_t>(std::stoul(val, nullptr, 16));
+        else if (key == "share_papers") s.sharePapers = toBool(val);
+        else if (key == "paper_news") s.paperNews = toBool(val);
+        else if (key == "holotape_listen_together") s.holotapeListenTogether = toBool(val);
+        else if (key == "paper_skip") {
+            s.paperSkip.clear();
+            for (const auto& id : splitList(val))
+                if (!id.empty()) s.paperSkip.push_back(static_cast<std::uint32_t>(std::stoul(id, nullptr, 16)));
+        }
         else if (key == "force_difficulty") s.forceDifficulty = toBool(val);
         else if (key == "quest_sync") s.questSync = toBool(val);
         else if (key == "quest_objectives") s.questObjectives = toBool(val);
@@ -301,6 +419,12 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "aggro_spread") s.aggroSpread = std::stof(val);
         else if (key == "aggro_range") s.aggroRange = std::stof(val);
         else if (key == "aggro_lost_sight") s.aggroLostSight = std::stof(val);
+        // Enemy scaling, a chain of its own for the same MSVC limit as below.
+        if (key == "enemy_scaling") s.enemyScaling = std::stoi(val);
+        else if (key == "enemy_scaling_health") s.enemyScalingHealth = std::stoi(val);
+        else if (key == "enemy_scaling_damage") s.enemyScalingDamage = std::stoi(val);
+        else if (key == "enemy_scaling_legendary") s.enemyScalingLegendary = std::stoi(val);
+        else if (key == "enemy_scaling_range") s.enemyScalingRange = std::stoi(val);
         // A new chain (a key matches one link only): MSVC refuses an else-if chain nested deeper than about 128.
         if (key == "aggro_taunt_hit") s.aggroTauntHit = std::stof(val);
         else if (key == "aggro_taunt_time") s.aggroTauntTime = std::stof(val);
@@ -317,10 +441,15 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "revive_health") s.reviveHealth = std::stof(val);
         else if (key == "revive_range") s.reviveRange = std::stof(val);
         else if (key == "wipe_caps") s.wipeCaps = std::stof(val);
+        else if (key == "dlc_rule") s.dlcRule = std::clamp(std::stoi(val), 0, 2);
+        else if (key == "dlc_respawn") s.dlcRespawn = toBool(val);
         else if (key == "give_up_seconds") s.giveUpSeconds = std::stof(val);
         else if (key == "sync_weather") s.syncWeather = toBool(val);
         else if (key == "sync_time") s.syncTime = toBool(val);
         else if (key == "party_sleep") s.partySleep = std::stoi(val);
+        else if (key == "rejoin_seconds") s.rejoinSeconds = std::stoi(val);
+        else if (key == "host_handover") s.hostHandover = toBool(val);
+        else if (key == "handover_wait_seconds") s.handoverWaitSeconds = std::stoi(val);
         else if (key == "sync_map_markers") s.syncMapMarkers = toBool(val);
         else if (key == "player_damage") s.playerDamage = toBool(val);
         else if (key == "sync_weapons") s.syncWeapons = toBool(val);
@@ -334,6 +463,15 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "overlay") s.overlay = toBool(val);
         else if (key == "menu_key") s.menuKey = static_cast<int>(std::stoul(val, nullptr, 16));
         else if (key == "party_frames") s.partyFrames = toBool(val);
+        else if (key == "trade") s.trade = toBool(val);
+        else if (key == "trade_key") s.tradeKey = static_cast<int>(std::stoul(val, nullptr, 16));
+        else if (key == "trade_range") s.tradeRange = std::stof(val);
+        else if (key == "pings") s.pings = toBool(val);
+        else if (key == "ping_key") s.pingKey = static_cast<int>(std::stoul(val, nullptr, 16));
+        else if (key == "ping_seconds") s.pingSeconds = std::stof(val);
+        else if (key == "ping_range") s.pingRange = std::stof(val);
+        else if (key == "ping_ray") s.pingRay = toBool(val);
+        else if (key == "main_menu_join") s.mainMenuJoin = toBool(val);
         else if (key == "nameplates") s.nameplates = toBool(val);
         else if (key == "nameplate_fade_start") s.nameplateFadeStart = std::stof(val);
         else if (key == "nameplate_fade_end") s.nameplateFadeEnd = std::stof(val);

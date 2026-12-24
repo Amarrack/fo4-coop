@@ -50,7 +50,7 @@ TEST_CASE("log levels parse and print") {
     CHECK((parseLogLevel("nonsense", LogLevel::Info) == LogLevel::Info));
     CHECK(std::string(toString(LogLevel::Trace)) == "trace");
     CHECK(msgTypeName(static_cast<std::uint8_t>(MsgType::ActorSnapshot)) == "ActorSnapshot");
-    CHECK(msgTypeName(200) == "type 200");
+    CHECK(msgTypeName(250) == "type 250");
 }
 
 TEST_CASE("a link meter measures round trips and loss") {

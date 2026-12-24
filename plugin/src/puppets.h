@@ -86,6 +86,10 @@ public:
     std::vector<StandIn> standIns();
     // Game thread: every stand-in whose body is in the world, with its player (nameplates).
     std::vector<std::pair<PlayerId, RE::Actor*>> bodies();
+    // Game thread: this player's stand-in is left to the game's physics for so many seconds
+    // (it was knocked off its feet: combat_fx.h); it is not placed or animated meanwhile.
+    // 0 ends it at once.
+    void letFall(PlayerId owner, float seconds);
     std::vector<PlayerHit> takeHits();                      // any thread
     // One line per stand-in for the F6 Debug tab; refreshed twice a second, safe from any thread.
     std::vector<std::string> debugLines() const;
@@ -209,6 +213,19 @@ private:
         int   suitClimb = 0;              // seconds its climb in (stage 1) has been watched
         std::uint32_t suitHidden = 0;     // our frame switched off: its player wears the suit, the stand-in is not in
         int   suitRefits = 0;             // times its own AI took it out and it was put back
+        // One-off events of its player the stand-in refused and that are tried again
+        // (a reload, a jump, a landing): its animation was busy with something else.
+        struct Retry {
+            std::string name;
+            int         triesLeft = 0;
+            int         wait = 0;         // ticks until the next try
+        };
+        std::vector<Retry> retries;
+        int   airWant = -1;               // its player's last jump event: 1 took off or falls, 0 landed, -1 none lately
+        int   airSince = 0;               // ticks since that event
+        int   airOff = 0;                 // ticks its own animation has disagreed
+        int   airFixes = 0;               // corrections sent for this jump
+        std::chrono::steady_clock::time_point fallUntil{};  // knocked off its feet: left to the game's physics until then
     };
 
     void spawn(NetId id, const RemoteView& view);
@@ -225,6 +242,8 @@ private:
     void setSprint(RE::Actor* actor, Puppet& p, NetId id, bool on, const char* why);
     void applyGear(Puppet& p, RE::Actor* actor, const Equipment& gear);
     void pumpJobs(NetId id, Puppet& p);
+    void retryEvents(RE::Actor* actor, Puppet& p, NetId id);
+    void watchJump(RE::Actor* actor, Puppet& p, NetId id);
 
     std::uint32_t baseForm_ = 0x00020593;  // generic settler: the template for stand-ins
     std::unordered_map<NetId, Puppet> puppets_;
@@ -234,6 +253,8 @@ private:
     bool slideAiOff_ = true;
     RE::BSFixedString animMoveStart_, animMoveStop_;
     bool weaponDrawNative_ = true;
+    std::vector<std::string> eventRetry_;  // INI anim_event_retry, lower case
+    bool jumpWatch_ = true;                // INI jump_watch
     bool actionReplay_ = true;           // INI action_replay: sprint, draw, attack ... as game actions
     std::vector<RE::BSFixedString> gaitVars_;        // INI gait_vars
     int gaitValues_[4] = {0, 1, 1, 1};               // INI gait_values: walk, jog, run, sprint
@@ -335,6 +356,9 @@ bool scriptActivateBy(RE::TESObjectREFR* ref, RE::TESObjectREFR* by);
 // scripts on `ref` hear of it (OnActivate), as when a player's character presses a switch
 // or disarms a trap (switches.h).
 bool scriptUseBy(RE::TESObjectREFR* ref, RE::TESObjectREFR* by);
+// Actor.OpenInventory(abForceOpen = true): the trade window with what `actor` carries opens
+// for our own character, whatever it thinks of us (allies.h: the host's companion).
+bool scriptOpenInventory(RE::Actor* actor);
 // Actor.SetUnconscious(on): a turret or robot is switched off (on) or on again.
 bool scriptSetUnconscious(RE::Actor* actor, bool on);
 
@@ -347,6 +371,9 @@ bool scriptEnable(RE::TESObjectREFR* ref, bool on);
 // Whether a script of that name (or one extending it) is attached to the reference. Any thread.
 bool hasScript(RE::TESObjectREFR* ref, const char* className);
 bool scriptDelete(RE::TESObjectREFR* ref);
+// ObjectReference.PlayImpactEffect: from that node of `from`, along the direction given (world axes), the game looks
+// for a surface within `length` units and plays the set's effect for that surface there (mark, dust, sound).
+bool scriptPlayImpact(RE::Actor* from, RE::BGSImpactDataSet* set, const char* node, float dx, float dy, float dz, float length);
 bool scriptRestrain(RE::Actor* actor, bool on);
 // Actor.StartCombat(target, abPreferredTarget = true): the enemy turns on this target.
 bool scriptStartCombat(RE::Actor* enemy, RE::Actor* target);
@@ -368,6 +395,11 @@ bool scriptSetPosition(RE::TESObjectREFR* ref, float x, float y, float z);
 // or taken off and out of its inventory. Game thread.
 bool equipItemLike(RE::Actor* a, const EquippedItem& item);
 bool takeOffItem(RE::Actor* a, std::uint32_t formId);
+// Power armor wear (suit.h). Whether the actor carries the item; and the engine's own equip
+// or unequip of an item it carries, which stays in its inventory either way (a broken armor
+// piece comes off the frame but stays with it).
+bool carriesItem(RE::Actor* a, std::uint32_t formId);
+bool wearCarried(RE::Actor* a, std::uint32_t formId, bool on);
 bool scriptSetAngle(RE::TESObjectREFR* ref, float ax, float ay, float az);
 // 1 = dynamic (the game's physics moves it), 2 = keyframed (gravity and bumps leave it alone).
 bool scriptSetMotionType(RE::TESObjectREFR* ref, int type);
@@ -385,6 +417,12 @@ bool scriptDamageObject(RE::TESObjectREFR* ref, float damage);
 // game's own dismemberment, whatever the odds of the body part say.
 bool scriptIsDismembered(RE::Actor* actor, const char* part, std::function<void(bool answered, bool off)> done);
 bool scriptDismember(RE::Actor* actor, const char* part, bool explode);
+// The same with abForceBloodyMess: the body part bursts the way the Bloody Mess perk does it
+// (combat_fx.h).
+bool scriptBloodyMess(RE::Actor* actor, const char* part);
+// ObjectReference.PushActorAway(actor, force) on `from`: `actor` is knocked off its feet,
+// away from where `from` is (combat_fx.h).
+bool scriptPushAway(RE::TESObjectREFR* from, RE::Actor* actor, float force);
 // Chems (fx.h). Actor.EquipItem(item, abPreventRemoval = false, abSilent = true) with a
 // chem, a drink or food (ALCH): the actor is given one and takes it.
 bool scriptUseItem(RE::Actor* actor, std::uint32_t alchForm);

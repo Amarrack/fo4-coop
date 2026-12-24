@@ -42,7 +42,10 @@ public:
 
     // When a player leaves: everything they owned goes back to the host.
     // Returns the NetIds that changed hands; their avatar is removed.
-    std::vector<NetId> releasePlayer(PlayerId player);
+    std::vector<NetId> releasePlayer(PlayerId player, PlayerId host = kHostPlayer);
+
+    // Forgets everything (a guest whose connection to the host is gone).
+    void clear() { entities_.clear(); }
 
     std::size_t size() const { return entities_.size(); }
     // Every entity of `kind`, in no particular order.

@@ -1,4 +1,5 @@
 #include "objects.h"
+#include "session_role.h"
 #include "diag.h"
 
 #include <algorithm>
@@ -920,7 +921,7 @@ Report sample(PlayerId we) {
     if (main_thread::frameNumber() == lastFrame) return out;  // same moment of the game
     lastFrame = main_thread::frameNumber();
     const auto now = clock::now();
-    const bool isHost = we == kHostPlayer;
+    const bool isHost = we == sessionHost();
     g_weHost = isHost;
     if (g_sessionAt == clock::time_point{}) {
         g_sessionAt = now;
@@ -1292,7 +1293,7 @@ Report sample(PlayerId we) {
         // The host gets ten seconds first to say which of them it has too (the same save).
         if (ownItem && !isHost && g_hostWorld && !t.ourDrop && !t.hostHas) {
             if (now - g_sessionAt < std::chrono::seconds(10) || now - t.firstSeen < std::chrono::seconds(5)) continue;
-            if (const auto c = g_copyOf.find(key(kHostPlayer, id)); c != g_copyOf.end() && c->second == id) {
+            if (const auto c = g_copyOf.find(key(sessionHost(), id)); c != g_copyOf.end() && c->second == id) {
                 t.hostHas = true;  // the same object in both games: nothing to hide, nothing to tell
                 continue;
             }
@@ -1447,7 +1448,7 @@ namespace {
 void applyBody(const ObjectState& o, bool rest, PlayerId we, clock::time_point now) {
     ++(rest ? g_bodyRestsGot : g_bodyMovesGot);
     if (!g_bodyOn) return;
-    const auto id = npcs::ourIdOf(o.ref, we == kHostPlayer);
+    const auto id = npcs::ourIdOf(o.ref, we == sessionHost());
     auto* form = id ? RE::TESForm::GetFormByID(id) : nullptr;
     auto* actor = deadActor(form ? form->As<RE::TESObjectREFR>() : nullptr);
     // Nobody else's word moves a body in our own hands.
@@ -1757,7 +1758,7 @@ void apply(const std::vector<ObjectState>& objects, bool rest, PlayerId we) {
         // Two PCs moving the same object: the host's word wins, then the lower player id.
         // Ours stands when we are moving it ourselves and outrank the sender.
         if (t.moving && we < o.owner) continue;
-        if (o.owner == kHostPlayer) t.hostSaid = true;
+        if (o.owner == sessionHost()) t.hostSaid = true;
         // Already there (the usual case when the host tells where things lie): nothing to do.
         if (rest) {
             const auto here = ref->Get3D()->world.translate;
@@ -1831,7 +1832,7 @@ void apply(const std::vector<ObjectState>& objects, bool rest, PlayerId we) {
         }
         t.calledAt = now;
         // It settles after being put down (longer on a guest, whose word counts for less).
-        t.quietUntil = now + (rest ? std::chrono::milliseconds(we == kHostPlayer ? 1200 : 3000) : std::chrono::milliseconds(1000));
+        t.quietUntil = now + (rest ? std::chrono::milliseconds(we == sessionHost() ? 1200 : 3000) : std::chrono::milliseconds(1000));
         if (!sent) ++g_refused;
     }
 }
@@ -2052,6 +2053,74 @@ std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyLocks(float meters) {
     return nearbyRefs(meters, false, 600, [](RE::TESObjectREFR* ref, RE::TESBoundObject*) {
         return !ref->As<RE::Actor>() && ref->extraList && ref->extraList->HasType(RE::EXTRA_DATA_TYPE::kLock);
     });
+}
+
+namespace {
+bool pickupKind(const RE::TESForm* base) {
+    using F = RE::ENUM_FORM_ID;
+    return base && base->Is(F::kMISC, F::kWEAP, F::kARMO, F::kAMMO, F::kALCH, F::kBOOK, F::kNOTE, F::kKEYM);
+}
+}  // namespace
+
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyDoors(float meters) {
+    return nearbyRefs(meters, false, 600, [](RE::TESObjectREFR* ref, RE::TESBoundObject* base) {
+        return !ref->As<RE::Actor>() && (base->Is(RE::ENUM_FORM_ID::kDOOR) || base->Is(RE::ENUM_FORM_ID::kCONT));
+    });
+}
+
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyWorldItems(float meters) {
+    return nearbyRefs(meters, false, 2000, [](RE::TESObjectREFR* ref, RE::TESBoundObject* base) {
+        return !ref->As<RE::Actor>() && pickupKind(base);
+    });
+}
+
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyActorsToCheck(float meters) {
+    std::vector<RE::Actor*> standIns;
+    for (const auto& s : Puppets::get().standIns()) standIns.push_back(s.actor);
+    return nearbyRefs(meters, false, 400, [&standIns](RE::TESObjectREFR* ref, RE::TESBoundObject*) {
+        auto* actor = ref->As<RE::Actor>();
+        return actor && actor != RE::PlayerCharacter::GetSingleton() &&
+               std::find(standIns.begin(), standIns.end(), actor) == standIns.end();
+    });
+}
+
+int itemHere(std::uint32_t id) {
+    auto* form = RE::TESForm::GetFormByID(id);
+    auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
+    if (!ref || ref->As<RE::Actor>() || !pickupKind(ref->GetObjectReference())) return -1;
+    if (ref->IsDeleted() || ref->IsDisabled()) return 0;
+    return ref->parentCell && ref->Get3D() ? 1 : -1;
+}
+
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyHazards(float meters) {
+    // Not through nearbyRefs: a hazard is made while the game runs (an FF id) and need not
+    // have a model of its own (its fire is an effect).
+    std::vector<RE::NiPointer<RE::TESObjectREFR>> out;
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    if (g_cellProblem || !player || !player->parentCell) return out;
+    const float range = meters * kUnitsPerMeter;
+    const auto  here = player->GetPosition();
+    std::vector<RE::TESObjectCELL*> cells{player->parentCell};
+    for (const auto& s : Puppets::get().standIns())
+        if (s.actor->parentCell && std::find(cells.begin(), cells.end(), s.actor->parentCell) == cells.end() && cells.size() < 6)
+            cells.push_back(s.actor->parentCell);
+    for (auto* cell : cells) {
+        if (!tryLock(cell->spinLock)) continue;
+        if (cell->references.size() > 200000) {  // not a list: see scan()
+            cell->spinLock.unlock();
+            break;
+        }
+        for (const auto& r : cell->references) {
+            auto* ref = r.get();
+            if (!ref || !ref->Is(RE::ENUM_FORM_ID::kPHZD) || ref->IsDeleted() || ref->IsDisabled()) continue;
+            const auto p = ref->GetPosition();
+            const float d = std::sqrt((p.x - here.x) * (p.x - here.x) + (p.y - here.y) * (p.y - here.y) +
+                                      (p.z - here.z) * (p.z - here.z));
+            if (d <= range && out.size() < 200) out.push_back(r);
+        }
+        cell->spinLock.unlock();
+    }
+    return out;
 }
 
 std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyBreakables(float meters) {

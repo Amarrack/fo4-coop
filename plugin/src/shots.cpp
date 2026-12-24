@@ -1,4 +1,5 @@
 #include "shots.h"
+#include "combat_fx.h"
 #include "diag.h"
 
 #include <array>
@@ -15,7 +16,9 @@
 
 #include "anim_drive.h"
 #include "party_hits.h"
+#include "shot_sync.h"
 #include "throwables.h"
+#include "allies.h"
 #include "crash_log.h"
 #include "rtti_peek.h"
 
@@ -61,6 +64,7 @@ struct Seen {
     float         damage = 0, range = 0, power = 0, age = 0, moved = 0, speedMult = 0;
     std::uint64_t flags = 0;
     bool          disarmed = false;   // a stand-in's shot whose damage we took away
+    bool          aimed = false;      // a stand-in's shot turned onto its player's line
     float         damageWas = 0;
     // Impact
     float         point[3] = {}, normal[3] = {};
@@ -143,10 +147,22 @@ void read(void* self, Seen& s) {
 void judge(void* self, Seen& s) {
     if (!s.readable || !s.shooterHandle) return;
     // Grenades and mines (throwables.h): the thrower's game is the only one that flies one.
-    const bool thrown = s.table == kGrenadeTable;
+    // A signal gun's shot (the flare gun, allies.h) is followed the same way.
+    const bool thrown = s.table == kGrenadeTable || allies::isCallGun(s.weapon);
     if (s.shooterHandle == g_ownHandle.load(std::memory_order_relaxed)) {
         g_ownShotMs.store(nowMs(), std::memory_order_relaxed);
+        // A signal whose help the host's game has to run (flare gun, artillery smoke): on a
+        // guest it loses its explosion, so our own game calls nobody; the host sets it off
+        // at the spot where ours ends. The others are still told which explosion it was.
+        if (thrown && s.explosion && allies::defuseOwn(s.weapon)) {
+            void* none = nullptr;
+            std::memcpy(static_cast<unsigned char*>(self) + offsetof(RE::Projectile, explosion), &none, sizeof(none));
+            s.defused = true;
+        }
         if (thrown && s.stage == Stage::Start) throwables::ownLaunched(s.ref, s.base, s.weapon, s.explosion);
+        // Every other projectile of ours is told to the others, so their stand-in of us
+        // fires the same shot (shot_sync.h).
+        if (!thrown && s.stage == Stage::Start) shot_sync::ownLaunched(s.ref, s.base, s.weapon, s.ammo, s.pos, s.angle);
     } else if (isStandInHandle(s.shooterHandle)) {
         if (g_harmless.load(std::memory_order_relaxed) && s.damage != 0.f) {
             const float none = 0.f;
@@ -160,6 +176,15 @@ void judge(void* self, Seen& s) {
         // its player's (Dec 21 test: it came down 28 m from the real one and went off
         // there). It loses its explosion here and is taken out of the game on the next
         // frame; its player's own throw is shown instead.
+        // A missile or an explosive bullet our game fires for a stand-in: its player's own
+        // game says where the real one went off (combat_fx.h), so this copy must not go off
+        // as well, somewhere else and with damage of its own.
+        if (!thrown && s.explosion && combat_fx::defuseStandInBlasts()) {
+            void* none = nullptr;
+            std::memcpy(static_cast<unsigned char*>(self) + offsetof(RE::Projectile, explosion), &none, sizeof(none));
+            s.defused = true;
+            g_defused.fetch_add(1, std::memory_order_relaxed);
+        }
         if (thrown && throwables::defuse()) {
             if (s.explosion) {
                 void* none = nullptr;
@@ -168,6 +193,18 @@ void judge(void* self, Seen& s) {
                 g_defused.fetch_add(1, std::memory_order_relaxed);
             }
             if (s.stage == Stage::Start) throwables::standInLaunched(s.ref);
+        }
+        // The stand-in's shot stands for one its player fired: when that one is known
+        // already, ours is turned onto its line, so it lands where the real one did.
+        if (!thrown && s.stage == Stage::Start) {
+            if (const auto aim = shot_sync::standInLaunched(s.shooterHandle, s.ref)) {
+                const float x = aim->x, z = aim->z;
+                auto* angle = static_cast<unsigned char*>(self) + offsetof(RE::Projectile, data) + offsetof(RE::OBJ_REFR, angle);
+                std::memcpy(angle + offsetof(RE::NiPoint3, x), &x, sizeof(x));
+                std::memcpy(angle + offsetof(RE::NiPoint3, z), &z, sizeof(z));
+                s.aimed = true;
+                s.angle[0] = x, s.angle[2] = z;
+            }
         }
     }
 }
@@ -242,6 +279,15 @@ std::uint64_t impactThunk(void* self, void* data, void* c, void* d) {
     }
     read(self, s);
     judge(self, s);  // before the game works out what the hit does
+    if (s.readable && s.impactReadable && s.shooterHandle && s.table != kGrenadeTable) {
+        if (s.shooterHandle == g_ownHandle.load(std::memory_order_relaxed)) shot_sync::ownImpact(s.ref, s.point, s.normal, s.collidee);
+        else if (isStandInHandle(s.shooterHandle)) shot_sync::standInImpact(s.ref, s.point);
+    }
+    // Our own character's shot landed: what it sets off there is told to the others
+    // (combat_fx.h). Grenades and mines are throwables.h's.
+    if (s.readable && s.impactReadable && s.shooterHandle && s.shooterHandle == g_ownHandle.load(std::memory_order_relaxed) &&
+        s.table != kGrenadeTable)
+        combat_fx::ownImpact(s.base, s.weapon, s.explosion, s.collidee, s.point);
     // Players never shoot each other (friendly_fire 0): one of the party's bullets that
     // would land on one of the party (our character or a stand-in) lands on nothing. The
     // game gets a copy of the impact with no object in it, so it neither hurts nor makes
@@ -434,7 +480,9 @@ void onFrame() {
                   cls, s.stage == Stage::Start ? "START" : "FIRST VELOCITY", s.ref, nameOf(s.base), who(s.shooter, s.shooterHandle), s.pos[0],
                   s.pos[1], s.pos[2], s.angle[0], s.angle[1], s.angle[2], s.vel[0], s.vel[1], s.vel[2], speed, s.dir[0],
                   s.dir[1], s.dir[2], nameOf(s.weapon), nameOf(s.ammo), s.damage,
-                  s.disarmed ? std::format(" (was {:.1f}; a stand-in's shot is for show)", s.damageWas) : std::string(), s.range,
+                  (s.disarmed ? std::format(" (was {:.1f}; a stand-in's shot is for show)", s.damageWas) : std::string()) +
+                      (s.aimed ? " (turned onto its player's line)" : ""),
+                  s.range,
                   s.power, s.speedMult, s.flags,
                   s.defused ? std::format("; its explosion {:08X} was taken off (its player's own throw is the one shown)", s.explosion)
                             : s.explosion ? std::format(", explosion {:08X}", s.explosion) : std::string());

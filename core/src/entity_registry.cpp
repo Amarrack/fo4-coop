@@ -40,7 +40,7 @@ bool EntityRegistry::setOwner(NetId id, PlayerId newOwner) {
     return true;
 }
 
-std::vector<NetId> EntityRegistry::releasePlayer(PlayerId player) {
+std::vector<NetId> EntityRegistry::releasePlayer(PlayerId player, PlayerId host) {
     std::vector<NetId> changed;
     for (auto it = entities_.begin(); it != entities_.end();) {
         if (it->second.owner != player) {
@@ -51,7 +51,7 @@ std::vector<NetId> EntityRegistry::releasePlayer(PlayerId player) {
             it = entities_.erase(it);
             continue;
         }
-        it->second.owner = kHostPlayer;
+        it->second.owner = host;
         changed.push_back(it->first);
         ++it;
     }

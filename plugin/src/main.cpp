@@ -9,6 +9,7 @@
 #include "containers.h"
 #include "doors.h"
 #include "crimes.h"
+#include "drift_check.h"
 #include "locks.h"
 #include "vendors.h"
 #include "crafting.h"
@@ -17,20 +18,33 @@
 #include "switches.h"
 #include "settlements.h"
 #include "fx.h"
+#include "papers.h"
+#include "suit.h"
+#include "status.h"
+#include "combat_fx.h"
 #include "gore.h"
 #include "legendary.h"
+#include "allies.h"
+#include "zones.h"
+#include "fates.h"
 #include "map_markers.h"
+#include "votes.h"
 #include "workshop.h"
 #include "xp.h"
 #include "triggers.h"
 #include "encounters.h"
 #include "destruction.h"
 #include "throwables.h"
+#include "trade.h"
+#include "pings.h"
+#include "hazards.h"
+#include "shot_sync.h"
 #include "radio.h"
 #include "furniture.h"
 #include "load_watch.h"
 #include "coop_service.h"
 #include "diag.h"
+#include "dlc.h"
 #include "crash_log.h"
 #include "frame_pace.h"
 #include "nameplates.h"
@@ -41,6 +55,7 @@
 #include "wp/messages.h"
 #include "main_thread.h"
 #include "menu_pause.h"
+#include "menu_join.h"
 #include "ui_step.h"
 #include "vats.h"
 #include "npcs.h"
@@ -49,6 +64,8 @@
 #include "puppets.h"
 #include "settings.h"
 #include "party_hits.h"
+#include "saves.h"
+#include "scaling.h"
 #include "shots.h"
 #include "steam_net.h"
 #include "steam_probe.h"
@@ -86,11 +103,18 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
         // The exit save is the game's last act before it closes (quit from the pause menu).
         if (msg->type == M::kPreSaveGame && save.starts_with("Exitsave"))
             wp::plugin::crash_log::noteClosing("exit save written");
+        // Which save the game came from and which it wrote (saves.h).
+        if (msg->type == M::kPreLoadGame) wp::plugin::saves::onPreLoad(save);
+        else if (msg->type == M::kPostSaveGame) wp::plugin::saves::onSaved(save);
+        else if (msg->type == M::kDeleteGame) wp::plugin::saves::onDeleted(save);
+        else if (msg->type == M::kPostLoadGame || msg->type == M::kNewGame)
+            wp::plugin::saves::onLoaded(msg->type == M::kNewGame);
     }
     switch (msg->type) {
         case F4SE::MessagingInterface::kGameDataReady: {
             LOG_I(Core, "game data ready");
             wp::plugin::diag::writeLoadOrder();
+            wp::plugin::dlc::dataLoaded();
             auto settings = wp::plugin::loadSettings(kIniPath);
             wp::plugin::crash_log::setDumpMode(settings.crashDump);
             wp::plugin::intro_skip::configure(settings);
@@ -103,6 +127,7 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             if (settings.name == wp::plugin::Settings{}.name && !steamInfo.personaName.empty())
                 settings.name = steamInfo.personaName.substr(0, 32);
             wp::plugin::CoopService::get().configure(settings);
+            wp::plugin::menu_join::configure(settings);
             // Steam lobbies, invites and relay. An accepted invite joins that host.
             if (wp::plugin::steam::netInit()) {
                 wp::plugin::steam::checkCommandLine();
@@ -123,7 +148,16 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
                                                     "{}). They need to update the mod with the launcher.",
                                                     who, theirs, ours));
                 });
+                wp::plugin::steam::setJoinFailedHandler([](int response) {
+                    // EChatRoomEnterResponse: 2 gone, 4 full; the others are Steam's own refusals.
+                    wp::plugin::CoopService::get().joinProblem(
+                        response == 4   ? "Can't join: your friend's game is full."
+                        : response == 2 ? "Can't join: your friend is not hosting any more."
+                                        : std::format("Can't join: Steam did not let you into your friend's game (code {}). "
+                                                      "Ask them for an invite.", response));
+                });
                 wp::plugin::main_thread::everyFrame([] { wp::plugin::steam::pump(); });
+                wp::plugin::main_thread::everyFrame([] { wp::plugin::menu_join::onFrame(); });
             }
             if (settings.overlay) {
                 wp::plugin::overlay::install(settings.menuKey);
@@ -160,6 +194,9 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::doors::configure(settings);
             wp::plugin::doors::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::doors::onFrame(); });
+            wp::plugin::saves::configure(settings);
+            wp::plugin::saves::init();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::saves::onFrame(); });
             wp::plugin::locks::configure(settings);
             wp::plugin::locks::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::locks::onFrame(); });
@@ -184,16 +221,41 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::fx::configure(settings);
             wp::plugin::fx::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::fx::onFrame(); });
+            wp::plugin::suit::configure(settings);
+            wp::plugin::suit::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::suit::onFrame(); });
+            wp::plugin::papers::configure(settings);
+            wp::plugin::papers::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::papers::onFrame(); });
+            wp::plugin::status::configure(settings);
+            wp::plugin::status::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::status::onFrame(); });
+            wp::plugin::combat_fx::configure(settings);
+            wp::plugin::combat_fx::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::combat_fx::onFrame(); });
             wp::plugin::gore::configure(settings);
             wp::plugin::gore::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::gore::onFrame(); });
             wp::plugin::legendary::configure(settings);
             wp::plugin::legendary::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::legendary::onFrame(); });
+            wp::plugin::allies::configure(settings);
+            wp::plugin::allies::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::allies::onFrame(); });
+            wp::plugin::zones::configure(settings);
+            wp::plugin::zones::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::zones::onFrame(); });
+            wp::plugin::fates::configure(settings);
+            wp::plugin::fates::install();
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::fates::onFrame(); });
             wp::plugin::map_markers::configure(settings);
             wp::plugin::map_markers::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::map_markers::onFrame(); });
             wp::plugin::main_thread::everyFrame([] { wp::plugin::world_sync::onFrame(); });
+            wp::plugin::drift_check::configure(settings);
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::drift_check::onFrame(); });
+            wp::plugin::votes::configure(settings);
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::votes::onFrame(); });
             wp::plugin::xp::configure(settings);
             wp::plugin::xp::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::xp::onFrame(); });
@@ -202,6 +264,13 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::main_thread::everyFrame([] { wp::plugin::destruction::onFrame(); });
             wp::plugin::throwables::configure(settings);
             wp::plugin::main_thread::everyFrame([] { wp::plugin::throwables::onFrame(); });
+            wp::plugin::trade::configure(settings);
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::trade::onFrame(); });
+            wp::plugin::pings::configure(settings);
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::pings::onFrame(); });
+            wp::plugin::hazards::configure(settings);
+            wp::plugin::main_thread::everyFrame([] { wp::plugin::hazards::onFrame(); });
+            wp::plugin::shot_sync::configure(settings);
             wp::plugin::workshop::configure(settings);
             wp::plugin::workshop::install();
             wp::plugin::main_thread::everyFrame([] { wp::plugin::workshop::onFrame(); });
@@ -216,9 +285,21 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
             wp::plugin::main_thread::everyFrame([] { wp::plugin::furniture::frame(); });
             wp::plugin::main_thread::everyFrame([] {
                 std::vector<RE::Actor*> standIns;
-                for (const auto& s : wp::plugin::Puppets::get().standIns()) standIns.push_back(s.actor);
+                std::vector<wp::plugin::shot_sync::StandIn> shooters;
+                for (const auto& s : wp::plugin::Puppets::get().standIns()) {
+                    standIns.push_back(s.actor);
+                    if (!s.actor) continue;
+                    const auto h = s.actor->GetHandle();
+                    std::uint32_t raw = 0;
+                    static_assert(sizeof(h) == sizeof(raw));
+                    std::memcpy(&raw, static_cast<const void*>(&h), sizeof(raw));
+                    shooters.push_back({s.avatar, s.actor, raw});
+                }
+                wp::plugin::shot_sync::setStandIns(shooters);
+                wp::plugin::shot_sync::onFrame();
                 wp::plugin::shots::setStandIns(standIns);
                 wp::plugin::party_hits::setStandIns(standIns);
+                wp::plugin::scaling::onFrame();
                 wp::plugin::party_hits::onFrame();
                 wp::plugin::shots::onFrame();
             });
@@ -232,6 +313,7 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
                 wp::plugin::Puppets::get().checkOwnHeadSoon();     // our own head on our own screen (own_head_fix)
                 wp::plugin::intro_skip::afterLoad();               // radio stations in an older skipped game
             }
+            wp::plugin::menu_join::onGameStarted(msg->type == F4SE::MessagingInterface::kNewGame);
             wp::plugin::screen_fx::onGameLoaded(msg->type == F4SE::MessagingInterface::kNewGame);
             wp::plugin::npcs::afterLoad();  // undo what a save kept from an earlier session
             wp::plugin::talks::afterLoad();  // ... and NPCs it kept standing for a talk
@@ -241,6 +323,7 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
                     wp::plugin::world_sync::afterLoad();
                     wp::plugin::party_life::afterLoad();
                     wp::plugin::quests::afterLoad();
+                    wp::plugin::votes::afterLoad();
                 });
             // The Co-op window (F6) starts sessions. mode = host/join in the INI still
             // auto-starts one on load, for the test bot.
@@ -258,7 +341,7 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
 F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
 {
     // Keep the last five logs (WastelandParty.1.log ...), so a crash's log survives the relaunch.
-    F4SE::Init(a_f4se, { .logRotate = 5, .trampoline = true, .trampolineSize = 64 });
+    F4SE::Init(a_f4se, { .logRotate = 5, .trampoline = true, .trampolineSize = 128 });
     {
         const auto settings = wp::plugin::loadSettings(kIniPath);
         wp::plugin::diag::init(settings, a_f4se->RuntimeVersion(), a_f4se->F4SEVersion());
@@ -273,6 +356,8 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
         const auto settings = wp::plugin::loadSettings(kIniPath);
         wp::plugin::ui_step::install(settings.menusRun && settings.menusRunUIAfterWorld > 0,
                                      a_f4se->RuntimeVersion().pack());
+        // The party vote: the three calls that set a quest stage (votes.h).
+        if (settings.partyVote) wp::plugin::votes::install(a_f4se->RuntimeVersion().pack());
     }
 
     if (!F4SE::GetMessagingInterface()->RegisterListener(onF4SEMessage)) {

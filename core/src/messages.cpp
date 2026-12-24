@@ -128,6 +128,31 @@ struct Encoder {
         w.writeString(m.modVersion);
         w.writeU64(m.loadOrderHash);
         w.writeString(m.name);
+        w.writeU64(m.session);
+        w.writeU64(m.key);
+        w.writeU8(m.was);
+        w.writeBool(m.resume);
+        w.writeU16(m.listenPort);
+        w.writeU8(m.dlc);
+    }
+    void operator()(const Succession& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::Succession));
+        w.writeU8(m.heir);
+        w.writeString(m.address.substr(0, 128));
+    }
+    void operator()(const HostHandover& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::HostHandover));
+        w.writeU8(m.heir);
+        w.writeString(m.address.substr(0, 128));
+    }
+    void operator()(const HandoverState& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::HandoverState));
+        w.writeU32(m.backup);
+        w.writeU16(m.part);
+        w.writeU16(m.parts);
+        const auto n = std::min(m.bytes.size(), kHandoverPartBytes);
+        w.writeU16(static_cast<std::uint16_t>(n));
+        for (std::size_t i = 0; i < n; ++i) w.writeU8(m.bytes[i]);
     }
     void operator()(const Welcome& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::Welcome));
@@ -137,6 +162,18 @@ struct Encoder {
         w.writeBits(m.difficulty, 3);
         w.writeU8(static_cast<std::uint8_t>(m.players.size()));
         for (const auto& p : m.players) put(w, p);
+        w.writeU8(m.hostId);
+        w.writeU64(m.session);
+        w.writeU64(m.key);
+        w.writeBool(m.resumed);
+        w.writeU8(m.dlc);
+        w.writeBits(m.dlcRule, 2);
+        w.writeU16(static_cast<std::uint16_t>(m.plugins.size()));
+        for (const auto& p : m.plugins) {
+            w.writeBits(p.light ? 1 : 0, 1);
+            w.writeBits(p.index, 12);
+            w.writeString(p.name);
+        }
     }
     void operator()(const Reject& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::Reject));
@@ -269,6 +306,62 @@ struct Encoder {
         w.writeU8(m.have);
         w.writeU8(m.need);
     }
+    void operator()(const ZoneStates& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::ZoneStates));
+        w.writeU16(m.hostLevel);
+        w.writeU32(m.hours);
+        const auto n = (std::min)(m.zones.size(), kMaxZonesPerMessage);
+        w.writeU8(static_cast<std::uint8_t>(n));
+        for (std::size_t i = 0; i < n; ++i) {
+            w.writeU32(m.zones[i].zone);
+            w.writeU16(m.zones[i].level);
+            w.writeU32(m.zones[i].detach);
+            w.writeU32(m.zones[i].attach);
+            w.writeU32(m.zones[i].reset);
+        }
+    }
+    void operator()(const PlaceStates& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::PlaceStates));
+        const auto n = (std::min)(m.places.size(), kMaxPlacesPerMessage);
+        w.writeU8(static_cast<std::uint8_t>(n));
+        for (std::size_t i = 0; i < n; ++i) {
+            w.writeU32(m.places[i].location);
+            w.writeU8(m.places[i].cleared ? 1 : 0);
+        }
+    }
+    void operator()(const NpcLoot& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::NpcLoot));
+        w.writeU32(m.actor);
+        const auto n = (std::min)(m.items.size(), kMaxContainerItems);
+        w.writeU16(static_cast<std::uint16_t>(n));
+        for (std::size_t i = 0; i < n; ++i) {
+            w.writeU32(m.items[i].item);
+            w.writeU32(static_cast<std::uint32_t>(m.items[i].count));
+            const auto mods = (std::min)(m.items[i].mods.size(), kMaxModsPerItem);
+            w.writeU8(static_cast<std::uint8_t>(mods));
+            for (std::size_t j = 0; j < mods; ++j) w.writeU32(m.items[i].mods[j]);
+        }
+    }
+    void operator()(const ActorFate& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::ActorFate));
+        w.writeU8(m.player);
+        w.writeU32(m.actor);
+        w.writeU8(static_cast<std::uint8_t>((m.dead ? 1 : 0) | (m.party ? 2 : 0)));
+    }
+    void operator()(const Stewards& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::Stewards));
+        const auto n = (std::min)(m.who.size(), static_cast<std::size_t>(kMaxPlayers));
+        w.writeU8(static_cast<std::uint8_t>(n));
+        for (std::size_t i = 0; i < n; ++i) {
+            w.writeU8(m.who[i].player);
+            w.writeU8(m.who[i].steward);
+        }
+    }
+    void operator()(const NpcClaim& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::NpcClaim));
+        w.writeU32(m.refForm);
+        w.writeU32(m.baseForm);
+    }
     void operator()(const MapMarkers& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::MapMarkers));
         w.writeU8(m.player);
@@ -296,6 +389,18 @@ struct Encoder {
     }
     void operator()(const RespawnRequest&) { w.writeU8(static_cast<std::uint8_t>(MsgType::RespawnRequest)); }
     void operator()(const CatchUp&) { w.writeU8(static_cast<std::uint8_t>(MsgType::CatchUp)); }
+    void operator()(const HazardSpawn& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::HazardSpawn));
+        w.writeU8(m.player);
+        w.writeU16(m.number);
+        w.writeU32(m.base);
+        w.writeU32(m.area);
+        w.writeFloat(m.pos.x);
+        w.writeFloat(m.pos.y);
+        w.writeFloat(m.pos.z);
+        w.writeFloat(m.radius);
+        w.writeFloat(m.lifetime);
+    }
     void operator()(const Thrown& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::Thrown));
         w.writeU8(m.player);
@@ -371,6 +476,13 @@ struct Encoder {
         w.writeU16(m.phase);
         w.writeU16(m.liveMs);
     }
+    void operator()(const PartyScaling& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::PartyScaling));
+        w.writeU16(m.healthStep);
+        w.writeU16(m.damageStep);
+        w.writeU16(m.legendaryStep);
+        w.writeU16(m.rangeMeters);
+    }
     void operator()(const KillXp& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::KillXp));
         w.writeU8(m.player);
@@ -424,6 +536,37 @@ struct Encoder {
         w.writeU32(m.ref);
         w.writeU8(m.open ? 1 : 0);
     }
+    void operator()(const PlayerStatus& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::PlayerStatus));
+        w.writeU8(m.player);
+        w.writeU8(m.crippled);
+        w.writeU16(m.rads);
+        const auto list = [&](const std::vector<std::uint32_t>& forms, std::size_t most) {
+            const auto n = std::min(forms.size(), most);
+            w.writeU8(static_cast<std::uint8_t>(n));
+            for (std::size_t i = 0; i < n; ++i) w.writeU32(forms[i]);
+        };
+        list(m.addictions, kMaxStatusForms);
+        list(m.illnesses, kMaxStatusForms);
+        list(m.perks, kMaxStatusPerks);
+    }
+    void operator()(const CombatFx& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::CombatFx));
+        w.writeU8(m.player);
+        w.writeU8(static_cast<std::uint8_t>(m.kind));
+        w.writeU32(m.form);
+        w.writeU32(m.target);
+        w.writeFloat(m.pos.x);
+        w.writeFloat(m.pos.y);
+        w.writeFloat(m.pos.z);
+        w.writeFloat(m.dir.x);
+        w.writeFloat(m.dir.y);
+        w.writeFloat(m.dir.z);
+        w.writeFloat(m.amount);
+        const auto n = std::min(m.extra.size(), kMaxCombatFxExtra);
+        w.writeU8(static_cast<std::uint8_t>(n));
+        for (std::size_t i = 0; i < n; ++i) w.writeU32(m.extra[i]);
+    }
     void operator()(const PlayerFx& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::PlayerFx));
         w.writeU8(m.player);
@@ -433,16 +576,109 @@ struct Encoder {
         w.writeU8(static_cast<std::uint8_t>(n));
         for (std::size_t i = 0; i < n; ++i) w.writeU32(m.chems[i]);
     }
+    void operator()(const SuitWear& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::SuitWear));
+        w.writeU8(m.player);
+        w.writeU8(static_cast<std::uint8_t>((m.inSuit ? 1 : 0) | (m.jet ? 2 : 0)));
+        w.writeU8(m.core);
+        const auto n = std::min(m.pieces.size(), kMaxSuitPieces);
+        w.writeU8(static_cast<std::uint8_t>(n));
+        for (std::size_t i = 0; i < n; ++i) w.writeU32(m.pieces[i]);
+    }
+    void operator()(const Paper& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::Paper));
+        w.writeU8(m.player);
+        w.writeU32(m.item);
+        w.writeU32(m.ref);
+        w.writeU8(static_cast<std::uint8_t>(m.what));
+    }
     void operator()(const LimbsOff& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::LimbsOff));
         w.writeU8(m.player);
         w.writeU32(m.actor);
         w.writeU32(m.limbs);
     }
+    void operator()(const AllyEvent& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::AllyEvent));
+        w.writeU8(m.player);
+        w.writeU8(static_cast<std::uint8_t>(m.kind));
+        w.writeU32(m.actor);
+        w.writeU32(m.a);
+        w.writeU32(m.b);
+        w.writeU8(m.value);
+        const auto n = std::min(m.items.size(), kMaxAllyItems);
+        w.writeU16(static_cast<std::uint16_t>(n));
+        for (std::size_t i = 0; i < n; ++i) {
+            w.writeU32(m.items[i].item);
+            w.writeU32(static_cast<std::uint32_t>(m.items[i].count));
+        }
+    }
     void operator()(const Mutation& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::Mutation));
         w.writeU32(m.actor);
         w.writeU32(m.spell);
+    }
+    void operator()(const CampaignMark& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::CampaignMark));
+        w.writeU64(m.campaign);
+        w.writeU32(m.serial);
+        w.writeU8(m.saved ? 1 : 0);
+        w.writeString(std::string_view(m.hostName).substr(0, 32));
+    }
+    void entries(MsgType type, const std::vector<StateEntry>& list) {
+        w.writeU8(static_cast<std::uint8_t>(type));
+        const auto n = std::min(list.size(), kMaxStateEntries);
+        w.writeU8(static_cast<std::uint8_t>(n));
+        for (std::size_t i = 0; i < n; ++i) {
+            w.writeU8(static_cast<std::uint8_t>(list[i].kind));
+            w.writeU32(list[i].ref);
+            w.writeU16(list[i].value);
+        }
+    }
+    void operator()(const StateCheck& m) { entries(MsgType::StateCheck, m.entries); }
+    void operator()(const StateFix& m) { entries(MsgType::StateFix, m.entries); }
+    void operator()(const Trade& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::Trade));
+        w.writeU8(m.from);
+        w.writeU8(m.to);
+        w.writeU8(static_cast<std::uint8_t>(m.step));
+        w.writeU16(m.revision);
+        w.writeU16(m.seen);
+        for (const auto* list : {&m.items, &m.gives}) {
+            const auto n = (std::min)(list->size(), kMaxTradeItems);
+            w.writeU16(static_cast<std::uint16_t>(n));
+            for (std::size_t i = 0; i < n; ++i) {
+                const auto& it = (*list)[i];
+                w.writeU32(it.item);
+                w.writeU32(static_cast<std::uint32_t>(it.count));
+                const auto mods = (std::min)(it.mods.size(), kMaxModsPerItem);
+                w.writeU8(static_cast<std::uint8_t>(mods));
+                for (std::size_t j = 0; j < mods; ++j) w.writeU32(it.mods[j]);
+            }
+        }
+    }
+    void operator()(const PartyPing& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::PartyPing));
+        w.writeU8(m.player);
+        w.writeU8(static_cast<std::uint8_t>(m.kind));
+        w.writeU32(m.ref);
+        w.writeU32(m.area);
+        w.writeFloat(m.pos.x);
+        w.writeFloat(m.pos.y);
+        w.writeFloat(m.pos.z);
+    }
+    void operator()(const PartyVote& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::PartyVote));
+        w.writeU8(m.player);
+        w.writeU8(static_cast<std::uint8_t>(m.step));
+        w.writeU32(m.id);
+        w.writeU32(m.quest);
+        w.writeU16(m.stage);
+        w.writeU8(m.value);
+        w.writeU8(m.yes);
+        w.writeU8(m.no);
+        w.writeU16(m.seconds);
+        w.writeU8(m.tie ? 1 : 0);
     }
     void operator()(const LockState& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::LockState));
@@ -619,6 +855,40 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.modVersion = r.readString();
             m.loadOrderHash = r.readU64();
             m.name = r.readString();
+            m.session = r.readU64();
+            m.key = r.readU64();
+            m.was = r.readU8();
+            m.resume = r.readBool();
+            m.listenPort = r.readU16();
+            m.dlc = r.readU8();
+            out = m;
+            break;
+        }
+        case MsgType::Succession: {
+            Succession m;
+            m.heir = r.readU8();
+            m.address = r.readString();
+            if (m.address.size() > 128) return std::nullopt;
+            out = m;
+            break;
+        }
+        case MsgType::HostHandover: {
+            HostHandover m;
+            m.heir = r.readU8();
+            m.address = r.readString();
+            if (m.address.size() > 128) return std::nullopt;
+            out = m;
+            break;
+        }
+        case MsgType::HandoverState: {
+            HandoverState m;
+            m.backup = r.readU32();
+            m.part = r.readU16();
+            m.parts = r.readU16();
+            const std::size_t n = r.readU16();
+            if (n > kHandoverPartBytes || !m.parts || m.parts > kMaxHandoverParts || m.part >= m.parts) return std::nullopt;
+            m.bytes.resize(n);
+            for (auto& b : m.bytes) b = r.readU8();
             out = m;
             break;
         }
@@ -632,6 +902,24 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             const auto n = r.readU8();
             if (n > kMaxPlayers) return std::nullopt;
             for (int i = 0; i < n; ++i) m.players.push_back(getPlayerInfo(r));
+            m.hostId = r.readU8();
+            m.session = r.readU64();
+            m.key = r.readU64();
+            m.resumed = r.readBool();
+            if (m.hostId >= kMaxPlayers) return std::nullopt;
+            m.dlc = r.readU8();
+            m.dlcRule = static_cast<std::uint8_t>(r.readBits(2));
+            if (m.dlcRule > 2) return std::nullopt;
+            const auto plugins = r.readU16();
+            if (plugins > kMaxPlugins) return std::nullopt;
+            for (int i = 0; i < plugins && !r.overflowed(); ++i) {
+                PluginEntry p;
+                p.light = r.readBits(1) != 0;
+                p.index = static_cast<std::uint16_t>(r.readBits(12));
+                p.name = r.readString();
+                if (p.name.size() > kMaxPluginName || (!p.light && p.index > 0xFD)) return std::nullopt;
+                m.plugins.push_back(std::move(p));
+            }
             out = m;
             break;
         }
@@ -794,6 +1082,81 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             out = m;
             break;
         }
+        case MsgType::ZoneStates: {
+            ZoneStates m;
+            m.hostLevel = r.readU16();
+            m.hours = r.readU32();
+            const std::size_t n = r.readU8();
+            if (n > kMaxZonesPerMessage) return std::nullopt;
+            m.zones.resize(n);
+            for (auto& z : m.zones) {
+                z.zone = r.readU32();
+                z.level = r.readU16();
+                z.detach = r.readU32();
+                z.attach = r.readU32();
+                z.reset = r.readU32();
+            }
+            out = std::move(m);
+            break;
+        }
+        case MsgType::PlaceStates: {
+            PlaceStates m;
+            const std::size_t n = r.readU8();
+            if (n > kMaxPlacesPerMessage) return std::nullopt;
+            m.places.resize(n);
+            for (auto& p : m.places) {
+                p.location = r.readU32();
+                p.cleared = r.readU8() != 0;
+            }
+            out = std::move(m);
+            break;
+        }
+        case MsgType::NpcLoot: {
+            NpcLoot m;
+            m.actor = r.readU32();
+            const auto n = r.readU16();
+            if (n > kMaxContainerItems) return std::nullopt;
+            for (std::uint16_t i = 0; i < n && !r.overflowed(); ++i) {
+                ContainerItem it;
+                it.item = r.readU32();
+                it.count = static_cast<std::int32_t>(r.readU32());
+                const auto mods = r.readU8();
+                if (mods > kMaxModsPerItem) return std::nullopt;
+                for (std::uint8_t j = 0; j < mods && !r.overflowed(); ++j) it.mods.push_back(r.readU32());
+                m.items.push_back(it);
+            }
+            out = std::move(m);
+            break;
+        }
+        case MsgType::ActorFate: {
+            ActorFate m;
+            m.player = r.readU8();
+            m.actor = r.readU32();
+            const auto bits = r.readU8();
+            m.dead = (bits & 1) != 0;
+            m.party = (bits & 2) != 0;
+            out = m;
+            break;
+        }
+        case MsgType::Stewards: {
+            Stewards m;
+            const std::size_t n = r.readU8();
+            if (n > static_cast<std::size_t>(kMaxPlayers)) return std::nullopt;
+            m.who.resize(n);
+            for (auto& s : m.who) {
+                s.player = r.readU8();
+                s.steward = r.readU8();
+            }
+            out = std::move(m);
+            break;
+        }
+        case MsgType::NpcClaim: {
+            NpcClaim m;
+            m.refForm = r.readU32();
+            m.baseForm = r.readU32();
+            out = m;
+            break;
+        }
         case MsgType::MapMarkers: {
             MapMarkers m;
             m.player = r.readU8();
@@ -834,6 +1197,21 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
         }
         case MsgType::CatchUp: {
             out = CatchUp{};
+            break;
+        }
+        case MsgType::HazardSpawn: {
+            HazardSpawn m;
+            m.player = r.readU8();
+            m.number = r.readU16();
+            m.base = r.readU32();
+            m.area = r.readU32();
+            m.pos.x = r.readFloat();
+            m.pos.y = r.readFloat();
+            m.pos.z = r.readFloat();
+            m.radius = r.readFloat();
+            m.lifetime = r.readFloat();
+            if (!validHazard(m)) return std::nullopt;
+            out = m;
             break;
         }
         case MsgType::Thrown: {
@@ -933,6 +1311,15 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             out = m;
             break;
         }
+        case MsgType::PartyScaling: {
+            PartyScaling m;
+            m.healthStep = r.readU16();
+            m.damageStep = r.readU16();
+            m.legendaryStep = r.readU16();
+            m.rangeMeters = r.readU16();
+            out = m;
+            break;
+        }
         case MsgType::KillXp: {
             KillXp m;
             m.player = r.readU8();
@@ -1003,6 +1390,41 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             out = m;
             break;
         }
+        case MsgType::PlayerStatus: {
+            PlayerStatus m;
+            m.player = r.readU8();
+            m.crippled = r.readU8();
+            m.rads = r.readU16();
+            const auto list = [&](std::vector<std::uint32_t>& forms, std::size_t most) {
+                const auto n = r.readU8();
+                if (n > most) return false;
+                for (int i = 0; i < n && !r.overflowed(); ++i) forms.push_back(r.readU32());
+                return true;
+            };
+            if (!list(m.addictions, kMaxStatusForms) || !list(m.illnesses, kMaxStatusForms) || !list(m.perks, kMaxStatusPerks))
+                return std::nullopt;
+            out = std::move(m);
+            break;
+        }
+        case MsgType::CombatFx: {
+            CombatFx m;
+            m.player = r.readU8();
+            m.kind = static_cast<CombatFxKind>(r.readU8());
+            m.form = r.readU32();
+            m.target = r.readU32();
+            m.pos.x = r.readFloat();
+            m.pos.y = r.readFloat();
+            m.pos.z = r.readFloat();
+            m.dir.x = r.readFloat();
+            m.dir.y = r.readFloat();
+            m.dir.z = r.readFloat();
+            m.amount = r.readFloat();
+            const auto n = r.readU8();
+            if (n > kMaxCombatFxExtra) return std::nullopt;
+            for (int i = 0; i < n && !r.overflowed(); ++i) m.extra.push_back(r.readU32());
+            out = std::move(m);
+            break;
+        }
         case MsgType::PlayerFx: {
             PlayerFx m;
             m.player = r.readU8();
@@ -1012,6 +1434,31 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             if (n > kMaxFxChems) return std::nullopt;
             for (int i = 0; i < n && !r.overflowed(); ++i) m.chems.push_back(r.readU32());
             out = std::move(m);
+            break;
+        }
+        case MsgType::SuitWear: {
+            SuitWear m;
+            m.player = r.readU8();
+            const auto bits = r.readU8();
+            if (bits > 3) return std::nullopt;
+            m.inSuit = (bits & 1) != 0;
+            m.jet = (bits & 2) != 0;
+            m.core = r.readU8();
+            const auto n = r.readU8();
+            if (n > kMaxSuitPieces) return std::nullopt;
+            for (int i = 0; i < n && !r.overflowed(); ++i) m.pieces.push_back(r.readU32());
+            out = std::move(m);
+            break;
+        }
+        case MsgType::Paper: {
+            Paper m;
+            m.player = r.readU8();
+            m.item = r.readU32();
+            m.ref = r.readU32();
+            const auto what = r.readU8();
+            if (what > static_cast<std::uint8_t>(PaperWhat::Read)) return std::nullopt;
+            m.what = static_cast<PaperWhat>(what);
+            out = m;
             break;
         }
         case MsgType::LimbsOff: {
@@ -1026,6 +1473,86 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             Mutation m;
             m.actor = r.readU32();
             m.spell = r.readU32();
+            out = m;
+            break;
+        }
+        case MsgType::CampaignMark: {
+            CampaignMark m;
+            m.campaign = r.readU64();
+            m.serial = r.readU32();
+            m.saved = r.readU8() != 0;
+            m.hostName = r.readString();
+            if (m.hostName.size() > 32) return std::nullopt;
+            out = m;
+            break;
+        }
+        case MsgType::StateCheck:
+        case MsgType::StateFix: {
+            std::vector<StateEntry> list;
+            const std::size_t n = r.readU8();
+            if (n > kMaxStateEntries) return std::nullopt;
+            for (std::size_t i = 0; i < n && !r.overflowed(); ++i) {
+                StateEntry e;
+                e.kind = static_cast<StateKind>(r.readU8());
+                e.ref = r.readU32();
+                e.value = r.readU16();
+                if (!validStateKind(e.kind)) return std::nullopt;
+                list.push_back(e);
+            }
+            if (type == MsgType::StateCheck) out = StateCheck{std::move(list)};
+            else out = StateFix{std::move(list)};
+            break;
+        }
+        case MsgType::Trade: {
+            Trade m;
+            m.from = r.readU8();
+            m.to = r.readU8();
+            m.step = static_cast<TradeStep>(r.readU8());
+            m.revision = r.readU16();
+            m.seen = r.readU16();
+            for (auto* list : {&m.items, &m.gives}) {
+                const auto n = r.readU16();
+                if (n > kMaxTradeItems) return std::nullopt;
+                for (std::uint16_t i = 0; i < n && !r.overflowed(); ++i) {
+                    ContainerItem it;
+                    it.item = r.readU32();
+                    it.count = static_cast<std::int32_t>(r.readU32());
+                    const auto mods = r.readU8();
+                    if (mods > kMaxModsPerItem) return std::nullopt;
+                    for (std::uint8_t j = 0; j < mods && !r.overflowed(); ++j) it.mods.push_back(r.readU32());
+                    list->push_back(std::move(it));
+                }
+            }
+            if (!validTradeStep(m.step)) return std::nullopt;
+            out = m;
+            break;
+        }
+        case MsgType::PartyPing: {
+            PartyPing m;
+            m.player = r.readU8();
+            m.kind = static_cast<PingKind>(r.readU8());
+            m.ref = r.readU32();
+            m.area = r.readU32();
+            m.pos.x = r.readFloat();
+            m.pos.y = r.readFloat();
+            m.pos.z = r.readFloat();
+            if (!validPingKind(m.kind)) return std::nullopt;
+            out = m;
+            break;
+        }
+        case MsgType::PartyVote: {
+            PartyVote m;
+            m.player = r.readU8();
+            m.step = static_cast<VoteStep>(r.readU8());
+            m.id = r.readU32();
+            m.quest = r.readU32();
+            m.stage = r.readU16();
+            m.value = r.readU8();
+            m.yes = r.readU8();
+            m.no = r.readU8();
+            m.seconds = r.readU16();
+            m.tie = r.readU8() != 0;
+            if (!validVoteStep(m.step)) return std::nullopt;
             out = m;
             break;
         }
@@ -1057,6 +1584,25 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.b = r.readU32();
             m.value = r.readFloat();
             if (!validStoryEvent(m)) return std::nullopt;
+            out = m;
+            break;
+        }
+        case MsgType::AllyEvent: {
+            AllyEvent m;
+            m.player = r.readU8();
+            m.kind = static_cast<AllyKind>(r.readU8());
+            m.actor = r.readU32();
+            m.a = r.readU32();
+            m.b = r.readU32();
+            m.value = r.readU8();
+            const auto n = r.readU16();
+            if (n > kMaxAllyItems) return std::nullopt;
+            m.items.resize(n);
+            for (auto& it : m.items) {
+                it.item = r.readU32();
+                it.count = static_cast<std::int32_t>(r.readU32());
+            }
+            if (!validAllyEvent(m)) return std::nullopt;
             out = m;
             break;
         }
@@ -1221,6 +1767,27 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
     }
     if (r.overflowed()) return std::nullopt;
     return out;
+}
+
+PlayerStatus tidyStatus(PlayerStatus s, PlayerId player) {
+    s.player = player;
+    s.crippled &= kLimbAll;
+    s.rads = std::min(s.rads, kMaxRads);
+    if (s.addictions.size() > kMaxStatusForms) s.addictions.resize(kMaxStatusForms);
+    if (s.illnesses.size() > kMaxStatusForms) s.illnesses.resize(kMaxStatusForms);
+    if (s.perks.size() > kMaxStatusPerks) s.perks.resize(kMaxStatusPerks);
+    return s;
+}
+
+bool validCombatFx(const CombatFx& fx) {
+    if (fx.kind < CombatFxKind::Stagger || fx.kind > CombatFxKind::WeaponHit) return false;
+    for (const float v : {fx.pos.x, fx.pos.y, fx.pos.z, fx.dir.x, fx.dir.y, fx.dir.z, fx.amount})
+        if (!std::isfinite(v)) return false;
+    if (fx.extra.size() > kMaxCombatFxExtra) return false;
+    // A perk that went off names the perk; a hit that set something off names what.
+    if (fx.kind == CombatFxKind::Perk && !fx.form) return false;
+    if (fx.kind == CombatFxKind::WeaponHit && !fx.form && fx.extra.empty()) return false;
+    return true;
 }
 
 bool isReliable(const Message& msg) {

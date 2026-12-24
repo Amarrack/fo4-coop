@@ -74,6 +74,7 @@ struct Settings {
     std::vector<std::string> vatsSettings = {"fVATSTimeMultTargetSelect=1.0", "fVATSPlayerDamageMult=1.0"};
     bool                     vatsTimeGuard = true;  // put the game clock back to x1 while VATS is open
     bool                     vatsProbe = true;      // "vats:" log lines while VATS is open
+    bool                     vatsNoCinematic = true;  // shots play from our own view, not the cinematic camera
     // One-off animations: the events our player's graph accepts are replayed on the
     // stand-ins elsewhere. animEventSkip: names never sent.
     bool                     animEvents = true;
@@ -126,6 +127,22 @@ struct Settings {
     float                    npcRangeMeters = 100.f; // around the host's character
     int                      npcMax = 64;            // nearest first
     int                      npcEvery = 1;           // ticks (1/60 s) between two reads on the host (1 = 60 a second)
+    // Daily routines: calm actors beyond npc_range or over npc_max are still told, slowly (npcs.h).
+    float                    npcRoutineRangeMeters = 220.f;  // npc_routine_range: 0 = off
+    int                      npcRoutineMax = 32;             // npc_routine_max
+    int                      npcRoutineMs = 330;             // npc_routine_ms: time between two reads of one of them
+    // Enemy levels and area refills follow the host (zones.h).
+    bool                     syncZones = true;       // sync_zones
+    bool                     zoneLevels = true;      // zone_levels: guests' zones are locked at the host's level
+    bool                     zoneTimers = true;      // zone_timers: guests' zones refill by the host's clocks
+    bool                     zoneUnvisited = true;   // zone_unvisited: a zone the host has not been in gets the host character's level
+    bool                     syncCleared = true;     // sync_cleared: the host's "cleared" marks on places
+    int                      levelSwap = 1;          // level_swap: 0 off | 1 another name, level or race | 2 any other record
+    bool                     npcLoot = true;         // npc_loot: guests' living copies carry what the host's carry
+    // Deaths where not every game was looking (fates.h) and whose game runs a far-off area.
+    bool                     syncFates = true;       // sync_fates
+    bool                     areaStewards = true;    // area_stewards
+    float                    areaStewardRangeMeters = 128.f;  // area_steward_range: closer than this, two players share one world
     // Loose objects moved by physics (objects.h).
     bool                     syncObjects = true;
     float                    objectRangeMeters = 40.f;  // around our character
@@ -158,6 +175,7 @@ struct Settings {
     bool                     npcDeaths = true;       // guest: an actor dead on the host dies here too
     bool                     npcDamage = true;       // guest: its own hits are sent to the host and applied there
     bool                     xpShare = true;         // kill XP goes to every player, whoever in the party made the kill
+    bool                     robotParts = true;      // ...and a robot's built-in parts (Automatron) follow the host's
     bool                     npcGear = true;         // guests' copies of the host's actors wear and hold what the host's do
     bool                     npcSpawned = true;      // actors the host's game created while playing are sent, guests place copies
     bool                     npcSuppressLocal = true;  // guest: actors only its own game created are hidden for the session
@@ -204,7 +222,26 @@ struct Settings {
     bool                     questRewards = true;    // what a talk or quest hands one player, every player is given (rewards.h)
     bool                     questCatchUp = true;    // ... and a late joiner's game catches up on this session's changes
     std::vector<std::string> questSkip = {"MQ101*", "COM*", "Followers"};  // editor IDs never shared; * = starts with
+    bool                     driftCheck = true;      // drift_check: a guest's game is compared with the host's and put right
+    float                    driftCheckSeconds = 3.f; // drift_check_seconds: time between two looks
+    int                      driftCheckMax = 96;     // drift_check_max: things sent to compare per look
+    float                    driftCheckRange = 60.f; // drift_check_range: meters around our character
+    std::vector<std::string> driftCheckKinds = {"doors", "locks", "destruction", "items", "actors", "quests"};
     bool                     syncDoors = true;       // doors, fridges and lids a player opens or closes do the same on every PC
+    bool                     coopSaves = true;        // in a session the plugin saves the game itself under its own names (saves.h)
+    int                      coopSaveMinutes = 10;    // ... after this many minutes without any save (0 = never by the clock)
+    bool                     coopSaveWithHost = true; // ... on a guest's PC whenever the host's game saves
+    bool                     coopSaveOnLeave = true;  // ... and once more when the session is over
+    bool                     saveBackup = true;       // copy the quicksave, autosaves and exit save aside when a session starts
+    int                      saveBackupKeep = 3;      // ... and keep this many sets of copies
+    bool                     partyVote = true;       // a story choice that shuts a faction out is held until the party has voted (votes.h)
+    int                      voteSeconds = 60;       // host: how long a vote stays open
+    int                      voteRetrySeconds = 120; // after a no, how long until the game may ask for the same choice again
+    int                      voteKeyYes = 0x76;      // virtual-key codes; F7 and F8
+    int                      voteKeyNo = 0x77;
+    std::vector<std::string> voteChoices = {"InstMassFusion:30:brotherhood", "BoS303:20:institute", "BoS302B:30:railroad",
+                                            "RRKickOut:100:railroad",       "RR201:780:institute", "MinDestBoS:300:brotherhood"};
+    std::vector<std::string> voteGrants = {"RRDeaconBetrayal:100:railroad"};  // set by the game when the fight is on already: no vote after it
     bool                     syncLocks = true;       // a lock opened in one game (terminal, lockpick, key) is open in every game
     bool                     syncVendors = true;     // vendor stock, caps and sold items are the same in every game (vendors.h)
     bool                     syncCrimes = true;      // bounties and factions turned hostile are shared by the party (crimes.h)
@@ -228,10 +265,52 @@ struct Settings {
     bool                     syncChems = true;       // a stand-in takes the chems, drinks and food its player took
     bool                     chemSlowTime = false;   // false: in a session Jet and other slow-time chems don't slow time at all
     bool                     syncSlowTime = true;    // with chemSlowTime: the slowdown holds in every game, not just the taker's
+    bool                     syncSuitWear = true;    // a player's power armor wear is told to the party (suit.h)
+    bool                     suitPieces = true;      // ... a piece that broke comes off that player's stand-in too
+    bool                     suitCorePlate = true;   // ... the fusion core charge shows on that player's nameplate
+    bool                     suitCoreWarn = true;    // ... a line on screen when a friend's core runs low or is empty
+    bool                     syncJetpack = true;     // ... whether its jetpack is firing
+    bool                     jetpackSound = true;    // ... with the thrust sound at the stand-in
+    std::uint32_t            jetpackSoundForm = 0x0012440D; // ... the sound record (the game's OBJRocketPackLPM)
+    bool                     sharePapers = true;     // a holotape or note anyone finds, every player gets a copy of (papers.h)
+    bool                     paperNews = true;       // ... with a line on screen saying who found or plays what
+    bool                     holotapeListenTogether = true; // ... a holotape one player plays also plays for the players nearby
+    std::vector<std::uint32_t> paperSkip;            // ... records never shared
     bool                     syncGore = true;        // a limb that comes off an actor in one game comes off in every game
+    bool                     syncAllies = true;      // a creature one player calms, frightens or incites is so in every game (allies.h)
+    std::vector<int>         allyEffectKinds = {6, 7, 8, 10, 24, 38};  // ... the effect kinds told: calm, demoralize, frenzy, command, turn, rally
+    std::vector<std::uint32_t> allyEffectSpells;     // ... and spells told whatever their kind (hex record ids)
+    bool                     companionShare = true;  // a guest can ask the host's companion to follow it and look into what it carries
+    int                      companionFollowKey = 0x4B;  // virtual-key code; 0x4B = K
+    int                      companionTradeKey = 0x4C;   // virtual-key code; 0x4C = L
+    float                    companionReach = 4.f;   // meters a guest may stand from the companion for those keys
+    bool                     syncEssential = true;   // who can't die (essential, protected) is the host's word; guests' copies follow
+    bool                     syncCalls = true;       // signals that call help are set off by one game only (allies.h)
+    std::vector<std::uint32_t> callGuns = {0x001025AC};                              // flare gun: the host's game sets it off
+    std::vector<std::uint32_t> callThrowsHost = {0x0012E2CA, 0x000589F2, 0x00174F8F};  // artillery smoke, synth relay grenade, Institute beacon
+    std::vector<std::uint32_t> callThrowsOwn = {0x00056917};                         // vertibird signal grenade: the caller's own game
+    bool                     syncStatus = true;      // a player's crippled limbs, radiation, addictions and illnesses are told to the others
+    bool                     statusPlate = true;     // ... and shown on the nameplate over its stand-in
+    bool                     statusLimbs = true;     // ... its stand-in gets the same limbs crippled (it limps)
+    bool                     statusPerks = true;     // ... the host's stand-in of a player holds its damage, Ricochet and sneak perks
+    bool                     syncStagger = true;     // a player that is staggered staggers on every PC
+    bool                     syncKnockdown = true;   // a player knocked off its feet falls on every PC
+    float                    knockdownSeconds = 8.f; // ... the longest its stand-in is left lying before it is stood up anyway
+    bool                     syncPerkFx = true;      // Bloody Mess, Idiot Savant and the Mysterious Stranger of one player show for all
+    bool                     syncWeaponFx = true;    // what a player's hit sets off (explosive bullets, burning, freezing ...) shows for all
+    bool                     weaponFxHost = true;    // ... the host's game also gives its enemy the effects that do no damage (frozen, slowed)
+    bool                     standinBlastDefuse = true; // the missile or explosive bullet our game fires for a stand-in loses its explosion
     bool                     syncLegendary = true;   // the host's legendary enemies and their mutations are everyone's
     bool                     legendarySwap = true;   // ... a guest shows the host's kind where its own copy is legendary/plain the other way
     bool                     legendaryHold = true;   // ... a guest's copy never mutates on its own, only when the host's does
+    // Shots, landings, hazards and jumps (shot_sync.h, hazards.h, puppets.h).
+    bool                     syncShots = true;            // every projectile a player fires is told; their stand-in fires the same
+    bool                     standinShotAim = true;       // a stand-in's shot is turned onto its player's line
+    bool                     standinShotFill = true;      // a told shot the stand-in did not fire is fired for it
+    bool                     shotImpactFill = true;       // a told landing our copy missed gets the weapon's impact effect
+    bool                     syncHazards = true;          // fire, gas and radiation left behind burn in every game
+    std::vector<std::string> animEventRetry{"reloadStart", "JumpStart", "jumpFall", "jumpLand"};  // refused one-off events tried again
+    bool                     jumpWatch = true;            // a stand-in's jump state is held to its player's last jump event
     bool                     syncThrows = true;           // a thrown grenade or laid mine flies, lies and blows up the same in every game
     bool                     standinGrenadeDefuse = true; // the grenade our game launches for a stand-in loses its explosion and is removed
     bool                     syncDestruction = true; // barrels, cars... that burn or blow up in one game do so in every game
@@ -265,6 +344,12 @@ struct Settings {
     bool                     standinTeammate = true;    // stand-ins count as the players' teammates (allies leave them alone)
     bool                     friendlyFire = false;      // a player's own attacks hurt other players
     bool                     partyHitsGuard = true;     // friendly_fire 0: health damage between players is given back (party_hits.h)
+    // Enemy scaling with the party's size (scaling.h). The host's values apply to the session.
+    int                      enemyScaling = 1;            // 0 off, 1 normal, 2 hard
+    int                      enemyScalingHealth = -1;     // % enemy health per extra player (-1 = the mode's)
+    int                      enemyScalingDamage = -1;     // % enemy damage per extra player (-1 = the mode's)
+    int                      enemyScalingLegendary = -1;  // % legendary chance per extra player (-1 = the mode's)
+    int                      enemyScalingRange = 0;       // meters around a fight in which players count (0 = the mode's)
     bool                     partyShotsPass = true;     // friendly_fire 0: a party bullet that would land on a party member lands on nothing
     bool                     playerEssential = true;    // in a session our character goes down and gets up instead of dying
     // Dying in co-op (party_life.h).
@@ -272,10 +357,19 @@ struct Settings {
     int                      reviveKey = 0x48;          // virtual-key code; 0x48 = H
     float                    reviveHealth = 30.f;       // % of full health after a revive; also what a partner's stimpak heals
     float                    reviveRange = 3.f;         // m to the partner for the key
+    // DLC (dlc.h). dlcRule: who may join the host when the players own different DLC
+    // (0 the same DLC, 1 a guest needs every DLC the host has, 2 anyone). dlcRespawn: a party
+    // that falls in Far Harbor or Nuka-World regroups there, not in the Commonwealth.
+    int                      dlcRule = 0;
+    bool                     dlcRespawn = true;
     float                    wipeCaps = 10.f;           // % of our caps left where we fell when we respawn
     float                    giveUpSeconds = 3.f;       // s the key is held, while down, to give up and respawn alone
     bool                     syncWeather = true;        // guests show the host's weather
     bool                     syncTime = true;           // guests run on the host's clock
+    // Coming back and host handover (see docs: "Dropping out and coming back").
+    int                      rejoinSeconds = 120;       // a guest that lost the host keeps trying this long (0 = off)
+    bool                     hostHandover = true;       // the session goes on with a guest as host when the host leaves
+    int                      handoverWaitSeconds = 15;  // host unreachable this long: the named guest takes over
     int                      partySleep = 1;            // 1 = sleep/wait passes time once every player has; 0 = one player is enough
     bool                     syncMapMarkers = true;     // a place one player finds is on everyone's map
     bool                     syncWeapons = true;  // weapons too (armor and clothes only when off)
@@ -300,6 +394,18 @@ struct Settings {
     bool          overlay = true;       // Co-op window and party frames
     int           menuKey = 0x75;       // virtual-key code; 0x75 = F6
     bool          partyFrames = true;
+    // Trading between players (trade.h).
+    bool          trade = true;
+    int           tradeKey = 0x4A;      // virtual-key code; 0x4A = J
+    float         tradeRange = 5.f;     // m to the other player to ask; 0 = anywhere
+    // Pings (pings.h): mark a spot or an enemy for the party.
+    bool          pings = true;
+    int           pingKey = 0x47;       // virtual-key code; 0x47 = G
+    float         pingSeconds = 30.f;   // how long a marker stays
+    float         pingRange = 200.f;    // m: how far away something can be marked
+    bool          pingRay = true;       // use the game's ray pick to find where the line of sight ends
+    // JOIN GAME on the main menu (menu_join.h): friends who host, pick a character, load and join.
+    bool          mainMenuJoin = true;
     // Nameplates over the other players' heads (nameplates.h): name and health bar, fully
     // shown up to nameplateFadeStart meters away, fading out by nameplateFadeEnd.
     bool          nameplates = true;

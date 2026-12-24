@@ -1,4 +1,5 @@
 #include "containers.h"
+#include "session_role.h"
 #include "diag.h"
 
 #include <algorithm>
@@ -63,6 +64,16 @@ clock::time_point g_bodyFastUntil{}, g_bodyScanAt{};
 std::uint64_t     g_bodiesTold = 0, g_bodiesUnknown = 0;
 std::uint64_t     g_toldCount = 0, g_truthGot = 0, g_truthSame = 0, g_truthFixed = 0, g_unread = 0, g_emptyUntold = 0;
 int               g_truthLogs = 0;
+// What living actors carry (npc_loot, NpcLoot): each game rolls a leveled enemy's caps, ammo,
+// chems and junk for itself when it makes it, so the host tells what its actors carry and a
+// guest's copies carry the same while they live. Weapons and armour are left to NpcGear (what
+// is worn and held), and an actor's skin and natural weapons are never touched.
+std::atomic<bool> g_npcLoot{true};
+std::unordered_map<std::uint32_t, std::uint64_t>              g_toldLoot;  // host: hash of what we last told, by actor
+std::unordered_map<std::uint32_t, std::vector<ContainerItem>> g_lootWord;  // guest: the host's word, by OUR id, not done yet
+std::vector<NpcLoot> g_outLoot;                                            // under g_mtx
+std::uint64_t     g_lootTold = 0, g_lootGot = 0, g_lootSame = 0, g_lootFixed = 0, g_guestBodiesTold = 0;
+int               g_lootLogs = 0;
 
 // Can our game change what this holder holds right now? A reference whose place is not
 // loaded still exists, but what is done to it then does not last. A vendor's chest is the
@@ -357,7 +368,36 @@ void tellContents(clock::time_point now, bool bodiesOnly = false) {
         if (g_outHolds.size() < 256) g_outHolds.push_back({id, std::move(items), kNoPlayer});
     }
     g_unread += static_cast<std::uint64_t>(unread);
-    if (!host) return;
+    if (!host) {
+        // Bodies where the host's game has nothing loaded (we went off alone and killed
+        // something there): ours is all there is to go by, as for a box. Only bodies of the
+        // world's own actors, and not one another game runs.
+        if (bodiesOnly) return;
+        for (const auto& r : objects::nearbyBodies(60.f)) {
+            const auto id = r->GetFormID();
+            if (id >= 0xFF000000u || g_truth.count(id) || g_heardHost.count(id) || npcs::mirrored(id)) continue;
+            const auto seen = g_firstSeen.try_emplace(id, now).first;
+            if (now - seen->second < std::chrono::seconds(8)) continue;
+            std::vector<ContainerItem> items;
+            if (!readContents(r.get(), items)) continue;
+            const auto h = hashOf(items);
+            const auto told = g_told.find(id);
+            if (told != g_told.end() && told->second == h) continue;
+            if (sent >= 16) continue;
+            ++sent;
+            ++g_guestBodiesTold;
+            g_told[id] = h;
+            if (g_truthLogs < 400) {
+                ++g_truthLogs;
+                LOG_I(Sync, "containers: the body {:08X} ({}) holds {} kinds of items; the host's game has not spoken for it, so "
+                            "ours is told (it counts where the host has nothing loaded)",
+                      id, nameOfRef(r.get()), items.size());
+            }
+            std::scoped_lock lock(g_mtx);
+            if (g_outHolds.size() < 256) g_outHolds.push_back({id, std::move(items), kNoPlayer});
+        }
+        return;
+    }
     // Bodies: told by the host only (its game runs every actor), 0.4 s after the death, and
     // again when what it holds changes (the gun it drops as it dies leaves it a moment
     // later). It was 2 s, plus up to a second until the next look: in the Dec 21 night test a
@@ -390,6 +430,90 @@ void tellContents(clock::time_point now, bool bodiesOnly = false) {
 }
 
 // Changes heard while a container wasn't loaded here, no longer needed.
+// The kinds of things a living actor's loot is made of: ammo, caps and junk, chems and food,
+// keys, notes and holotapes.
+bool lootKind(std::uint32_t item) {
+    auto* f = RE::TESForm::GetFormByID(item);
+    if (!f) return false;
+    const auto t = f->GetFormType();
+    return t == RE::ENUM_FORM_ID::kAMMO || t == RE::ENUM_FORM_ID::kMISC || t == RE::ENUM_FORM_ID::kALCH ||
+           t == RE::ENUM_FORM_ID::kKEYM || t == RE::ENUM_FORM_ID::kBOOK || t == RE::ENUM_FORM_ID::kNOTE;
+}
+
+bool readLoot(RE::TESObjectREFR* ref, std::vector<ContainerItem>& out) {
+    std::vector<ContainerItem> all;
+    bool unrolled = false;
+    if (!readContents(ref, all, &unrolled) || unrolled) return false;
+    // Summed per record: how a stack is built does not matter for these kinds.
+    std::map<std::uint32_t, std::int32_t> sums;
+    for (const auto& it : all)
+        if (it.count > 0 && lootKind(it.item)) sums[it.item] += it.count;
+    out.clear();
+    for (const auto& [item, n] : sums) out.push_back({item, n, {}});
+    return true;
+}
+
+// Host: what the living actors around the players carry, told once each and when it changes.
+void tellLoot() {
+    if (!g_npcLoot) return;
+    const auto companions = npcs::hostCompanions();
+    int sent = 0;
+    for (const auto& r : objects::nearbyLiving(60.f)) {
+        if (sent >= 8) break;  // the others in the next second
+        const auto id = r->GetFormID();
+        if (std::find(companions.begin(), companions.end(), id) != companions.end()) continue;  // what a companion carries is its player's
+        std::vector<ContainerItem> items;
+        if (!readLoot(r.get(), items)) continue;
+        const auto h = hashOf(items);
+        const auto told = g_toldLoot.find(id);
+        if (told != g_toldLoot.end() && told->second == h) continue;
+        if (g_toldLoot.size() > 8000) g_toldLoot.clear();
+        g_toldLoot[id] = h;
+        ++sent;
+        ++g_lootTold;
+        std::scoped_lock lock(g_mtx);
+        if (g_outLoot.size() < 256) g_outLoot.push_back({id, std::move(items)});
+    }
+}
+
+// Guest: our living copy carries what the host's does. True when there is nothing left to do.
+bool equalLoot(std::uint32_t ourId, const std::vector<ContainerItem>& theirs) {
+    auto* form = RE::TESForm::GetFormByID(ourId);
+    auto* actor = form ? form->As<RE::Actor>() : nullptr;
+    if (!actor) return true;
+    if (actor->lifeState == 1 || actor->lifeState == 2) return true;  // a body: the host tells what it holds
+    if (!here(actor)) return false;
+    std::vector<ContainerItem> ours;
+    if (!readLoot(actor, ours)) return false;
+    std::map<std::uint32_t, std::pair<std::int32_t, std::int32_t>> diff;  // record -> (theirs, ours)
+    for (const auto& it : theirs)
+        if (lootKind(it.item)) diff[it.item].first += it.count;
+    for (const auto& it : ours) diff[it.item].second += it.count;
+    const auto target = consoleId(ourId);
+    int calls = 0, added = 0, removed = 0;
+    std::string what;
+    for (const auto& [item, sides] : diff) {
+        const std::int32_t d = sides.first - sides.second;
+        if (d == 0) continue;
+        if (calls >= 40) return false;  // the rest at the next look
+        ++calls;
+        intro_skip::runConsole(std::format("{}.{} {:08X} {}", target, d > 0 ? "additem" : "removeitem", item, d > 0 ? d : -d));
+        (d > 0 ? added : removed) += d > 0 ? d : -d;
+        if (calls <= 6) what += std::format("{}{}{} {}", what.empty() ? "" : ", ", d > 0 ? "+" : "-", d > 0 ? d : -d, nameOf(item));
+    }
+    if (!calls) {
+        ++g_lootSame;
+        return true;
+    }
+    ++g_lootFixed;
+    if (g_lootLogs < 200) {
+        ++g_lootLogs;
+        LOG_I(Sync, "containers: {:08X} ({}) is alive and now carries what the host's carries: {} items added, {} taken away ({}{})",
+              ourId, nameOfRef(actor), added, removed, what, calls > 6 ? ", ..." : "");
+    }
+    return true;
+}
+
 void dropWaiting(std::uint32_t container) {
     const auto w = g_waiting.find(container);
     if (w == g_waiting.end()) return;
@@ -528,7 +652,7 @@ bool makeEqual(const ContainerContents& c, clock::time_point now) {
     if (g_truthLogs < 400) {
         ++g_truthLogs;
         LOG_I(Sync, "containers: {:08X} ({}) now holds what {} holds: {} items added, {} taken away ({}{}){}", c.container,
-              nameOfRef(ref), c.from == kHostPlayer ? std::string("the host's") : std::format("player {}'s", static_cast<int>(c.from)),
+              nameOfRef(ref), c.from == sessionHost() ? std::string("the host's") : std::format("player {}'s", static_cast<int>(c.from)),
               added, removed, what, calls > 8 ? ", ..." : "", more ? "; more at the next look" : "");
     }
     return !more;
@@ -539,6 +663,7 @@ bool makeEqual(const ContainerContents& c, clock::time_point now) {
 void configure(const Settings& s) {
     g_on = s.syncContainers;
     g_truthOn = s.containerTruth;
+    g_npcLoot = s.npcLoot;
 }
 
 void install() {
@@ -640,6 +765,22 @@ std::vector<ContainerContents> takeContents() {
     return out;
 }
 
+std::vector<NpcLoot> takeLoot() {
+    std::vector<NpcLoot> out;
+    std::scoped_lock lock(g_mtx);
+    out.swap(g_outLoot);
+    return out;
+}
+
+void applyLoot(const NpcLoot& in) {
+    if (!g_on || !g_truthOn || !g_npcLoot || !in.actor || g_host) return;
+    ++g_lootGot;
+    // An actor the host's game created while playing has another id here: ours of it.
+    const std::uint32_t ours = in.actor >= 0xFF000000u ? npcs::ourIdOf(in.actor, false) : in.actor;
+    if (!ours) return;
+    if (g_lootWord.size() < 2000 || g_lootWord.count(ours)) g_lootWord[ours] = in.items;
+}
+
 void applyContents(const ContainerContents& in) {
     if (!g_on || !g_truthOn || !in.container) return;
     ++g_truthGot;
@@ -683,7 +824,7 @@ void applyContents(const ContainerContents& in) {
         }
         return;
     }
-    if (c.from == kHostPlayer) {
+    if (c.from == sessionHost()) {
         g_heardHost.insert(c.container);
         if (vendors::isChest(c.container) && (g_vendorWord.size() < 400 || g_vendorWord.count(c.container)))
             g_vendorWord[c.container] = c;
@@ -710,6 +851,7 @@ void playerJoined() {
                     "{} we have not loaded is passed on",
               g_told.size(), g_truth.size());
     g_told.clear();
+    g_toldLoot.clear();
     if (!g_host) return;
     std::scoped_lock lock(g_mtx);
     for (const auto& [id, c] : g_truth)
@@ -759,6 +901,7 @@ void onFrame() {
         g_scanAt = now;
         g_bodyScanAt = now;
         tellContents(now);
+        if (g_host) tellLoot();
     } else if (g_truthOn && g_host && now < g_bodyFastUntil && now - g_bodyScanAt > std::chrono::milliseconds(200)) {
         g_bodyScanAt = now;
         tellContents(now, true);
@@ -779,6 +922,20 @@ void onFrame() {
         for (const auto& c : it->second) doNow(c, true);
         g_waitingCount -= (std::min)(g_waitingCount, it->second.size());
         it = g_waiting.erase(it);
+    }
+    // What the host's living actors carry: ours carry the same.
+    {
+        int done = 0;
+        for (auto it = g_lootWord.begin(); it != g_lootWord.end() && done < 6;) {
+            auto* form = RE::TESForm::GetFormByID(it->first);
+            auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
+            if (!here(ref)) {  // not loaded here: stays kept
+                ++it;
+                continue;
+            }
+            ++done;
+            it = equalLoot(it->first, it->second) ? g_lootWord.erase(it) : std::next(it);
+        }
     }
     // Another game's word about containers that were not loaded here, or were busy.
     {
@@ -814,6 +971,10 @@ void onFrame() {
     }
     if (now - g_summaryAt > std::chrono::seconds(30)) {
         g_summaryAt = now;
+        if (g_lootTold || g_lootGot || g_guestBodiesTold)
+            LOG_D(Sync, "containers: living actors' loot: {} told, {} heard, {} of ours carried the same already, {} made equal, {} "
+                        "still waiting for our copy; {} bodies told where the host has nothing loaded",
+                  g_lootTold, g_lootGot, g_lootSame, g_lootFixed, g_lootWord.size(), g_guestBodiesTold);
         LOG_D(Sync, "containers: so far {} moves between us and a container seen ({} sent, {} skipped because the holder was "
                     "created while playing, {} left out as a power armor suit going on or off); {} heard from others, {} done here ({} of them after the container loaded), {} "
                     "waiting for {} containers to load. The host's word: {} told by us ({} of them bodies; {} looks found no rolled item list, {} empty untouched ones not told), "
@@ -842,11 +1003,21 @@ void clear() {  // game thread (posted by the session when it ends)
     g_vendorWord.clear();
     g_vendorDrifts.clear();
     g_bodyFastUntil = g_bodyScanAt = {};
+    g_toldLoot.clear();
+    g_lootWord.clear();
     std::scoped_lock lock(g_mtx);
+    g_outLoot.clear();
     g_out.clear();
     g_outMade.clear();
     g_outHolds.clear();
     g_touched.clear();
+}
+
+std::vector<std::uint32_t> partsOf(RE::TESBoundObject* obj, RE::BGSInventoryItem::Stack* st) { return modsOf(obj, st); }
+
+int addWithParts(RE::TESObjectREFR* ref, RE::TESBoundObject* obj, const std::vector<std::uint32_t>& mods) {
+    if (!ref || !obj || !partsKnown()) return -1;
+    return addBuilt(ref, obj, mods);
 }
 
 }  // namespace wp::plugin::containers

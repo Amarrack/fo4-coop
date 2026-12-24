@@ -22,10 +22,11 @@ struct PartyMember {
     bool        sneaking = false;
     bool        down = false;   // out of health, waiting for a stimpak
     bool        elsewhere = false;  // in another area than us (indoors while we are outdoors, ...)
+    std::string where;              // elsewhere in a DLC's region: its name ("Far Harbor"), else empty
 };
 
 struct CoopStatus {
-    enum class Mode { Off, Hosting, Connecting, InSession, Rejected, Disconnected, Blocked };
+    enum class Mode { Off, Hosting, Connecting, InSession, Rejected, Disconnected, Blocked, Reconnecting };
     Mode                     mode = Mode::Off;
     std::string              detail;        // reject reason, error text
     std::vector<PartyMember> party;         // local player first

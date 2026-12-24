@@ -126,7 +126,25 @@ struct Api {
     bool (*close)(void*, const NetIdentity&) = nullptr;
     void (*release)(void*) = nullptr;
     void (*initRelay)(void*) = nullptr;
+    // For the list of friends who host (optional: without them the Join Game screen says so).
+    int (*friendCount)(void*, int) = nullptr;
+    std::uint64_t (*friendByIndex)(void*, int, int) = nullptr;
+    bool (*friendGamePlayed)(void*, std::uint64_t, void*) = nullptr;
+    bool (*requestLobbyData)(void*, std::uint64_t) = nullptr;
+    int (*lobbyMembers)(void*, std::uint64_t) = nullptr;
+    int (*lobbyMemberLimit)(void*, std::uint64_t) = nullptr;
 };
+
+// FriendGameInfo_t: the game a friend is in and, if they are in a lobby, which.
+struct FriendGameInfo {
+    std::uint64_t gameId;   // CGameID: the app id is its low 24 bits
+    std::uint32_t gameIp;
+    std::uint16_t gamePort;
+    std::uint16_t queryPort;
+    std::uint64_t lobby;
+};
+static_assert(sizeof(FriendGameInfo) == 24);
+constexpr int kFriendFlagImmediate = 0x04;  // k_EFriendFlagImmediate: regular friends
 
 Api g_api;
 bool g_ready = false;
@@ -244,6 +262,12 @@ public:
         }
     }
 
+    std::string peerAddress(ConnId conn, std::uint16_t) override {
+        std::scoped_lock l(state_.m);
+        const auto it = state_.bySteam.find(conn);
+        return it == state_.bySteam.end() ? std::string() : std::format("{}{}", kAddressPrefix, it->second);
+    }
+
     bool poll(TransportEvent& out) override {
         std::scoped_lock l(state_.m);
         if (!state_.closing.empty()) {
@@ -305,6 +329,7 @@ bool g_hosting = false;
 std::uint64_t g_pendingLobby = 0;  // from the command line, joined once in game
 std::function<void(const std::string&, const std::string&)> g_onJoin;
 std::function<void(const std::string&, int)>                g_onJoinRefused;
+std::function<void(int)>                                    g_onJoinFailed;
 std::vector<std::unique_ptr<Callback>> g_callbacks;
 
 void onLobbyEnter(const void* p) {
@@ -312,7 +337,8 @@ void onLobbyEnter(const void* p) {
     std::memcpy(&e, p, sizeof(e));
     if (e.response != 1) {
         LOG_W(Steam, "could not enter lobby {} (response {})", e.lobby, e.response);
-        g_creating = false;
+        const bool ownLobby = std::exchange(g_creating, false);
+        if (!ownLobby && g_onJoinFailed) g_onJoinFailed(static_cast<int>(e.response));
         return;
     }
     g_lobby = e.lobby;
@@ -400,6 +426,16 @@ bool netInit() {
     ok &= load(mod, g_api.getLobbyOwner, "SteamAPI_ISteamMatchmaking_GetLobbyOwner", missing);
     ok &= load(mod, g_api.inviteDialog, "SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog", missing);
     load(mod, g_api.friendName, "SteamAPI_ISteamFriends_GetFriendPersonaName", missing);  // optional
+    {
+        std::vector<std::string> optional;  // the friends list of the Join Game screen
+        load(mod, g_api.friendCount, "SteamAPI_ISteamFriends_GetFriendCount", optional);
+        load(mod, g_api.friendByIndex, "SteamAPI_ISteamFriends_GetFriendByIndex", optional);
+        load(mod, g_api.friendGamePlayed, "SteamAPI_ISteamFriends_GetFriendGamePlayed", optional);
+        load(mod, g_api.requestLobbyData, "SteamAPI_ISteamMatchmaking_RequestLobbyData", optional);
+        load(mod, g_api.lobbyMembers, "SteamAPI_ISteamMatchmaking_GetNumLobbyMembers", optional);
+        load(mod, g_api.lobbyMemberLimit, "SteamAPI_ISteamMatchmaking_GetLobbyMemberLimit", optional);
+        for (const auto& n : optional) LOG_W(Steam, "missing {} (the list of friends who host is off)", n);
+    }
     ok &= load(mod, g_api.sendToUser, "SteamAPI_ISteamNetworkingMessages_SendMessageToUser", missing);
     ok &= load(mod, g_api.receive, "SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel", missing);
     ok &= load(mod, g_api.accept, "SteamAPI_ISteamNetworkingMessages_AcceptSessionWithUser", missing);
@@ -475,9 +511,72 @@ bool openInviteDialog() {
     return true;
 }
 
+bool canListFriends() {
+    return g_ready && g_api.friendCount && g_api.friendByIndex && g_api.friendGamePlayed && g_api.requestLobbyData;
+}
+
+std::vector<HostingFriend> hostingFriends() {
+    std::vector<HostingFriend> out;
+    if (!canListFriends()) return out;
+    // Asked for once, then again every five seconds until the details are there.
+    static std::mutex mtx;
+    static std::unordered_map<std::uint64_t, std::chrono::steady_clock::time_point> asked;
+    static int logged = 0;
+    std::scoped_lock l(mtx);
+    const auto now = std::chrono::steady_clock::now();
+    const std::uint64_t ownLobby = g_lobby;
+    const int count = std::clamp(g_api.friendCount(g_api.friends, kFriendFlagImmediate), 0, 5000);
+    for (int i = 0; i < count; ++i) {
+        const std::uint64_t id = g_api.friendByIndex(g_api.friends, i, kFriendFlagImmediate);
+        FriendGameInfo info{};
+        if (!id || !g_api.friendGamePlayed(g_api.friends, id, &info) || !info.lobby || info.lobby == ownLobby) continue;
+        HostingFriend f;
+        f.id = id;
+        f.lobby = info.lobby;
+        if (const char* name = g_api.friendName ? g_api.friendName(g_api.friends, id) : nullptr) f.name = name;
+        const char* game = g_api.getLobbyData(g_api.matchmaking, info.lobby, "wp_game");
+        const char* proto = g_api.getLobbyData(g_api.matchmaking, info.lobby, "wp_proto");
+        f.known = game && *game;
+        f.ours = f.known && std::strcmp(game, "WastelandParty") == 0;
+        f.protocol = proto && *proto ? std::atoi(proto) : 0;
+        if (f.known) {
+            if (g_api.lobbyMembers) f.players = g_api.lobbyMembers(g_api.matchmaking, info.lobby);
+            if (g_api.lobbyMemberLimit) f.maxPlayers = g_api.lobbyMemberLimit(g_api.matchmaking, info.lobby);
+            // The lobby's owner hosts; a friend who is a guest in it is listed under the host's name.
+            if (const std::uint64_t owner = g_api.getLobbyOwner(g_api.matchmaking, info.lobby); owner && owner != id) {
+                if (std::any_of(out.begin(), out.end(), [&](const HostingFriend& o) { return o.lobby == info.lobby; })) continue;
+                if (const char* name = g_api.friendName ? g_api.friendName(g_api.friends, owner) : nullptr; name && *name)
+                    f.name = std::format("{} (with {})", name, f.name);
+            } else {
+                std::erase_if(out, [&](const HostingFriend& o) { return o.lobby == info.lobby; });
+            }
+        } else if (auto& at = asked[info.lobby]; at == std::chrono::steady_clock::time_point{} || now - at > std::chrono::seconds(5)) {
+            at = now;
+            const bool sent = g_api.requestLobbyData(g_api.matchmaking, info.lobby);
+            if (logged < 40) {
+                ++logged;
+                LOG_I(Steam, "friend {} ({}) is in lobby {} (game {}); asked Steam for its details: {}", id, f.name, info.lobby,
+                      info.gameId & 0xFFFFFF, sent ? "sent" : "refused");
+            }
+        }
+        out.push_back(std::move(f));
+    }
+    return out;
+}
+
+void joinLobby(std::uint64_t lobby) {
+    if (!g_ready || !lobby) return;
+    if (g_lobby == lobby) return;
+    if (g_lobby) leaveLobby();
+    LOG_I(Steam, "joining lobby {} from the Join Game screen", lobby);
+    g_api.joinLobby(g_api.matchmaking, lobby);
+}
+
 void setJoinHandler(std::function<void(const std::string&, const std::string&)> handler) {
     g_onJoin = std::move(handler);
 }
+
+void setJoinFailedHandler(std::function<void(int)> handler) { g_onJoinFailed = std::move(handler); }
 
 void setJoinRefusedHandler(std::function<void(const std::string&, int)> handler) { g_onJoinRefused = std::move(handler); }
 

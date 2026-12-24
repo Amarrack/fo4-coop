@@ -23,7 +23,7 @@
 // What a talk hands a player (not a stage's script) is shared by rewards.h.
 //
 // Not covered yet: the design's "only players near enough get the reward" (everyone in
-// the session gets it); quest failure as a whole; a major-choice vote. A guest's own
+// the session gets it); quest failure as a whole. A guest's own
 // quest scripts still run in its game; what they change is reported like anything else.
 #include <chrono>
 #include <cstdint>
@@ -62,6 +62,15 @@ void clear();
 // tell a quest's reward from other things that land in the inventory.
 std::uint32_t ownChange(std::chrono::milliseconds within);
 
+// Game thread: how far each quest the party shares is in our own game, and one of them by
+// its record (false: not a quest we share). For the drift check (drift_check.h).
+struct Standing {
+    std::uint32_t quest = 0;
+    std::uint16_t stage = 0;
+    bool          completed = false;
+};
+std::vector<Standing> standings();
+bool standing(std::uint32_t quest, Standing& out);
 std::vector<std::string> debugLines();
 
 }  // namespace wp::plugin::quests

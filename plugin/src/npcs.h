@@ -75,8 +75,25 @@ void playEvent(NetId id, const std::string& name);
 // from now on, in place of a placed copy; for anything else only the ids are matched (what
 // hostIdOf/ourIdOf answer). True when this was news.
 bool pair(std::uint32_t hostRef, std::uint32_t ourRef);
+// Guest, any thread: our game runs the NPCs of its area for the players around us (we are
+// the area's steward, wp/stewards.h): sampleHost() reads them for the others, and what only
+// our own game created is no longer hidden. False again: back to a plain guest.
+void setSteward(bool steward);
+// Guest, game thread: is this reference of ours showing another game's actor right now?
+bool mirrored(std::uint32_t ourRef);
+// Game thread (fates.h): our own living, loaded actor `ref` died in another game where ours
+// was not looking, and dies here now, in nobody's name. `attempt` counts from 1; odd tries
+// empty its health and call the script kill, even ones the game's own kill. False when
+// nothing could be tried.
+bool fateKill(std::uint32_t ref, int attempt);
+// Guest, game thread: a death we were chasing is off (the actor lives again in the host's game).
+void forgetDeath(std::uint32_t ourRef);
 // Guest: gives every actor back to our own game (session over).
 void clear();
+// Guest, game thread: the session is ours to host now. Every actor that showed the old
+// host's goes back to our own game, and the copies we placed for actors only the old host's
+// game had stay: from here on they are ours to run and to send.
+void takeOver();
 // A game was just loaded (any thread): a save made during a session keeps the copies we
 // placed and the actors we hid; they are undone a few seconds from now (INI npc_cleanup).
 void afterLoad();
@@ -109,6 +126,14 @@ std::vector<std::uint32_t> hostCompanions();
 // Guest, game thread: this reference of ours is one of the host's companions that nobody
 // here may talk to for the whole session (its activation is blocked by us).
 bool companionBlocked(std::uint32_t ref);
+// For the drift check (drift_check.h), game thread. An actor of the world in our own game:
+// 1 alive, 0 dead, -1 our game can't tell (no such actor; or, with `mustBeLoaded`, alive
+// but not loaded here, where its life is not being played).
+int lifeHere(std::uint32_t ref, bool mustBeLoaded);
+// Guest: the host's game has this actor dead (or alive) and ours has stood the other way for
+// a while: ours is killed like any actor the host reports dead, or brought back to life.
+// False when nothing could be done (not loaded here, already so, switched off by INI).
+bool hostSaysLife(std::uint32_t ref, bool alive);
 // Lines for the F6 Debug tab and the debug summary. Any thread.
 std::vector<std::string> debugLines();
 

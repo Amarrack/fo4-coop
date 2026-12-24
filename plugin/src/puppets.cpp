@@ -460,6 +460,12 @@ void Puppets::configure(const Settings& s) {
     standinVulnerable_ = s.standinVulnerable;
     standinTeammate_ = s.standinTeammate;
     standinSilent_ = s.standinSilent;
+    eventRetry_.clear();
+    for (auto name : s.animEventRetry) {
+        std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (!name.empty()) eventRetry_.push_back(std::move(name));
+    }
+    jumpWatch_ = s.jumpWatch;
     friendlyFire_ = s.friendlyFire;
     fixSlowRun_ = s.fixSlowRun;
     syncWeapons_ = s.syncWeapons;
@@ -597,6 +603,34 @@ void Puppets::playEvent(NetId avatar, const std::string& name) {
         taken = actor->NotifyAnimationGraphImpl(RE::BSFixedString(name.c_str()));
         if (taken) how = "played as a plain event";
     }
+    // A soft landing has no animation of its own on a stand-in (Dec 22 log: 'jumpLandSoft'
+    // not taken, 'jumpLand' played): it lands the plain way, or it would hang in the fall.
+    if (!taken && !held && _stricmp(name.c_str(), "jumpLandSoft") == 0) {
+        anim_spy::Origin origin("our replay of its player's event");
+        taken = actor->NotifyAnimationGraphImpl(RE::BSFixedString("jumpLand"));
+        if (taken) how = "played as 'jumpLand'";
+    }
+    // Jumps: what its player last did, for the watch that keeps the stand-in's own
+    // animation in step (watchJump), and a newer jump event ends the tries for older ones.
+    {
+        std::string low = name;
+        std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const bool up = low == "jumpstart" || low == "jumpfall";
+        const bool down = low.starts_with("jumpland");
+        if (up || down) {
+            p.airWant = up ? 1 : 0;
+            p.airSince = 0;
+            p.airOff = 0;
+            p.airFixes = 0;
+            std::erase_if(p.retries, [](const Puppet::Retry& r) { return r.name.starts_with("jump") || r.name.starts_with("Jump"); });
+        }
+        // Refused while the stand-in was busy: tried again for the next half second.
+        if (!taken && !held && std::find(eventRetry_.begin(), eventRetry_.end(), low) != eventRetry_.end() &&
+            p.retries.size() < 4) {
+            std::erase_if(p.retries, [&](const Puppet::Retry& r) { return _stricmp(r.name.c_str(), name.c_str()) == 0; });
+            p.retries.push_back({name, 6, 4});
+        }
+    }
     if (taken) ++p.eventsPlayed;
     else ++p.eventsRefused;
     // The player's own start/stop of moving arrived as an event: remember it, so the
@@ -611,6 +645,79 @@ void Puppets::playEvent(NetId avatar, const std::string& name) {
     static std::unordered_set<std::string> logged;
     if (logged.size() < 400 && logged.insert(name + "|" + how).second)
         LOG_I(Anim, "animation event '{}' on avatar {}'s stand-in: {}", name, avatar, how);
+}
+
+// Events the stand-in refused a moment ago (INI anim_event_retry): each is given again
+// every few ticks until the animation takes it or half a second has gone by. A reload or
+// a jump that came while the last shot's animation still ran is then seen a little late
+// instead of never.
+void Puppets::retryEvents(RE::Actor* actor, Puppet& p, NetId id) {
+    if (p.retries.empty() || !actor->Get3D()) return;
+    if (p.suitStage == 1 || p.suitStage == 2 || p.suitStage == 4) {
+        p.retries.clear();
+        return;
+    }
+    for (auto it = p.retries.begin(); it != p.retries.end();) {
+        if (--it->wait > 0) {
+            ++it;
+            continue;
+        }
+        bool taken = false;
+        if (actionReplay_)
+            if (const auto action = actions::forEvent(it->name)) taken = actions::perform(actor, *action);
+        if (!taken) {
+            anim_spy::Origin origin("our replay of its player's event");
+            taken = actor->NotifyAnimationGraphImpl(RE::BSFixedString(it->name.c_str()));
+        }
+        --it->triesLeft;
+        if (taken || it->triesLeft <= 0) {
+            static int logs = 0;
+            if (logs++ < 60)
+                LOG_I(Anim, "animation event '{}' on avatar {}'s stand-in, refused at first: {}", it->name, id,
+                      taken ? std::format("taken on try {} after it", 6 - it->triesLeft) : std::string("given up after 6 more tries"));
+            if (taken) ++p.eventsPlayed;
+            it = p.retries.erase(it);
+        } else {
+            it->wait = 5;
+            ++it;
+        }
+    }
+}
+
+// Keeps the stand-in's jump in step with its player's. The events (JumpStart, jumpFall,
+// jumpLand) are replayed as they come, but one that is lost or refused leaves the stand-in
+// hanging in its fall pose on the ground, or running through the air. Its own animation
+// says which it is in ('CurrentJumpState', 0 = on the ground); when that disagrees with
+// what its player last did for a third of a second, the missing event is given again.
+void Puppets::watchJump(RE::Actor* actor, Puppet& p, NetId id) {
+    if (!jumpWatch_ || p.airWant < 0 || !actor->Get3D()) return;
+    if (++p.airSince > 4 * kTickRate) {  // long over: nothing more to hold it to
+        p.airWant = -1;
+        return;
+    }
+    static const RE::BSFixedString var("CurrentJumpState");
+    std::int32_t state = 0;
+    if (!actor->GetGraphVariableImplInt(var, state)) return;
+    const bool inAir = state != 0;
+    if (inAir == (p.airWant == 1)) {
+        p.airOff = 0;
+        return;
+    }
+    // In the air on our side while its player has landed is always wrong. On the ground
+    // while its player is in the air is only put right early in the jump: a short hop is
+    // over before the event would show.
+    if (p.airWant == 1 && p.airSince > kTickRate) return;
+    if (++p.airOff < kTickRate / 3 || p.airFixes >= 4) return;
+    p.airOff = 0;
+    ++p.airFixes;
+    const char* event = p.airWant == 1 ? "jumpFall" : "jumpLand";
+    anim_spy::Origin origin("our jump watch");
+    const bool taken = actor->NotifyAnimationGraphImpl(RE::BSFixedString(event));
+    static int logs = 0;
+    if (logs++ < 60)
+        LOG_I(Anim, "jump watch: avatar {}'s stand-in is {} (jump state {}) while its player {}: '{}' given again, {}", id,
+              inAir ? "in the air" : "on the ground", state, p.airWant == 1 ? "is in the air" : "has landed", event,
+              taken ? "taken" : "NOT taken");
 }
 
 // Tells the stand-in's own animation which gait to use. An NPC's walk, jog and run are
@@ -817,7 +924,7 @@ void Puppets::frame() {
     if (moveMode_ != MoveMode::Teleport) return;
     const auto now = std::chrono::steady_clock::now();
     for (auto& [id, p] : puppets_) {
-        if (!p.haveFrameTarget || p.pending || p.seatRef) continue;
+        if (!p.haveFrameTarget || p.pending || p.seatRef || now < p.fallUntil) continue;
         auto ref = p.handle.get();
         auto* actor = ref ? ref->As<RE::Actor>() : nullptr;
         if (!actor || actor->IsDisabled()) continue;
@@ -1380,7 +1487,9 @@ void Puppets::sync(const std::vector<RemoteView>& remotes) {
             p.animWrites = 0;
         }
         // Getting into or out of power armor, then in furniture: the game places and animates it.
-        if (!suit(actor, p, s) && !seat(actor, p, s)) {
+        // Knocked off its feet (combat_fx.h): the game's physics has it until its player is up again.
+        const bool falling = std::chrono::steady_clock::now() < p.fallUntil;
+        if (!falling && !suit(actor, p, s) && !seat(actor, p, s)) {
             trackDrift(actor, p, s);
             move(actor, p, s);
             straighten(actor, p.tiltLogs);
@@ -1587,6 +1696,8 @@ void Puppets::move(RE::Actor* actor, Puppet& p, const ActorState& s) {
 // Mirrors sneaking and a drawn weapon, and copies the player's graph variables when the
 // stand-in is placed exactly (in Path mode its own movement drives Speed and Direction).
 void Puppets::animate(RE::Actor* actor, Puppet& p, const ActorState& s) {
+    retryEvents(actor, p, s.id);
+    watchJump(actor, p, s.id);
     if (animSync_) {
         // Placed exactly (teleport mode, no 3D yet, or walking refused): its own
         // movement doesn't drive Speed and Direction, so copy the player's.
@@ -1918,6 +2029,14 @@ bool takeOffItem(RE::Actor* a, std::uint32_t formId) {
     return true;
 }
 
+
+bool carriesItem(RE::Actor* a, std::uint32_t formId) { return hasItem(a, formId); }
+
+bool wearCarried(RE::Actor* a, std::uint32_t formId, bool on) {
+    if (!a || !hasItem(a, formId)) return false;
+    anim_spy::Origin origin("our gear change");
+    return nativeEquip(a, formId, on, false);
+}
 
 // Queues the calls that turn what the stand-in wears into what its player wears.
 void Puppets::applyGear(Puppet& p, RE::Actor* actor, const Equipment& sent) {
@@ -2581,6 +2700,13 @@ std::vector<Puppets::StandIn> Puppets::standIns() {
     return out;
 }
 
+void Puppets::letFall(PlayerId owner, float seconds) {
+    const auto until = seconds > 0.f ? std::chrono::steady_clock::now() + std::chrono::milliseconds(static_cast<int>(seconds * 1000.f))
+                                     : std::chrono::steady_clock::time_point{};
+    for (auto& [id, p] : puppets_)
+        if (p.owner == owner) p.fallUntil = until;
+}
+
 std::vector<std::pair<PlayerId, RE::Actor*>> Puppets::bodies() {
     std::vector<std::pair<PlayerId, RE::Actor*>> out;
     for (auto& [id, p] : puppets_) {
@@ -2693,6 +2819,21 @@ bool scriptIsDismembered(RE::Actor* actor, const char* part, std::function<void(
 }
 bool scriptDismember(RE::Actor* actor, const char* part, bool explode) {
     return actor && part && fire(actor, "Dismember", RE::BSFixedString(part), explode, true, false);
+}
+
+bool scriptPlayImpact(RE::Actor* from, RE::BGSImpactDataSet* set, const char* node, float dx, float dy, float dz, float length) {
+    // ObjectReference.PlayImpactEffect(ImpactDataSet akImpactEffect, string asNodeName, float afPickDirX,
+    // float afPickDirY, float afPickDirZ, float afPickLength, bool abApplyNodeRotation, bool abUseNodeLocalRotation).
+    return from && set && node &&
+           fire(from, "PlayImpactEffect", set, RE::BSFixedString(node), dx, dy, dz, length, false, false);
+}
+
+bool scriptBloodyMess(RE::Actor* actor, const char* part) {
+    return actor && part && fire(actor, "Dismember", RE::BSFixedString(part), true, true, true);
+}
+
+bool scriptPushAway(RE::TESObjectREFR* from, RE::Actor* actor, float force) {
+    return from && actor && fire(from, "PushActorAway", actor, force);
 }
 
 bool scriptUseItem(RE::Actor* actor, std::uint32_t alchForm) {
@@ -2848,5 +2989,6 @@ bool scriptUseBy(RE::TESObjectREFR* ref, RE::TESObjectREFR* by) {
     return ref && by && fire(ref, "Activate", by, false);
 }
 bool scriptSetUnconscious(RE::Actor* actor, bool on) { return actor && fire(actor, "SetUnconscious", on); }
+bool scriptOpenInventory(RE::Actor* actor) { return actor && fire(actor, "OpenInventory", true); }
 
 }  // namespace wp::plugin

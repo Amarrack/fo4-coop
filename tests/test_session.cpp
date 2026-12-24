@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <limits>
 
 #include "wp/session.h"
 
@@ -2836,6 +2837,161 @@ TEST_CASE("fx, limbs, mutations: a player's light and chems, limbs shot off and 
     CHECK(isReliable(Mutation{}));
 }
 
+TEST_CASE("status, combat effects: a player's crippled limbs, radiation and perks are kept for late joiners; staggers, perks and weapon hits are passed on once") {
+    std::vector<PlayerStatus> hostSt, aSt, bSt, cSt;
+    std::vector<CombatFx> hostFx, aFx, bFx, cFx;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb, cCb;
+    hostCb.onPlayerStatus = [&](const PlayerStatus& s) { hostSt.push_back(s); };
+    aCb.onPlayerStatus = [&](const PlayerStatus& s) { aSt.push_back(s); };
+    bCb.onPlayerStatus = [&](const PlayerStatus& s) { bSt.push_back(s); };
+    cCb.onPlayerStatus = [&](const PlayerStatus& s) { cSt.push_back(s); };
+    hostCb.onCombatFx = [&](const CombatFx& f) { hostFx.push_back(f); };
+    aCb.onCombatFx = [&](const CombatFx& f) { aFx.push_back(f); };
+    bCb.onCombatFx = [&](const CombatFx& f) { bFx.push_back(f); };
+    cCb.onCombatFx = [&](const CombatFx& f) { cFx.push_back(f); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb), c(*cNet, cfg("C", 7), cCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    const std::uint32_t jetAddiction = 0x0004BAE1, infection = 0x00000890, toughness = 0x0004A0AB, ricochet = 0x001D247C;
+    const std::uint32_t raider = 0x0001E2E2, bulletBlast = 0x001E73BB, burn = 0x001B88D2, bloodyMess = 0x0004A0BB;
+    // A guest breaks a leg and picks up rads: the host and the other guest hear it as that
+    // guest's, with the numbers brought into bounds; the guest itself hears nothing back.
+    PlayerStatus hurt;
+    hurt.player = 9;  // a guest can't speak for someone else
+    hurt.crippled = kLimbLeftLeg | 0x80;
+    hurt.rads = 5000;
+    hurt.addictions = {jetAddiction};
+    hurt.illnesses = {infection};
+    hurt.perks = {toughness, ricochet};
+    a.sendPlayerStatus(hurt);
+    pump();
+    PlayerStatus want = hurt;
+    want.player = a.playerId();
+    want.crippled = kLimbLeftLeg;
+    want.rads = kMaxRads;
+    REQUIRE(hostSt.size() == 1);
+    CHECK((hostSt[0] == want));
+    REQUIRE(bSt.size() == 1);
+    CHECK((bSt[0] == want));
+    CHECK(aSt.empty());
+    // The host's own.
+    PlayerStatus hostOwn;
+    hostOwn.rads = 120;
+    host.sendPlayerStatus(hostOwn);
+    pump();
+    REQUIRE(aSt.size() == 1);
+    CHECK(aSt[0].player == kHostPlayer);
+    CHECK(aSt[0].rads == 120);
+    CHECK(hostSt.size() == 1);
+
+    // A guest is staggered; its explosive bullet goes off and sets a raider on fire; its
+    // Bloody Mess goes off. Each is passed on once, as that guest's.
+    CombatFx stagger;
+    stagger.kind = CombatFxKind::Stagger;
+    stagger.dir = {0.5f, 0, 0};
+    stagger.amount = 0.75f;
+    a.sendCombatFx(stagger);
+    CombatFx hit;
+    hit.kind = CombatFxKind::WeaponHit;
+    hit.form = bulletBlast;
+    hit.target = raider;
+    hit.pos = {100, 200, 300};
+    hit.extra = {burn};
+    a.sendCombatFx(hit);
+    CombatFx perk;
+    perk.kind = CombatFxKind::Perk;
+    perk.form = bloodyMess;
+    perk.target = raider;
+    a.sendCombatFx(perk);
+    pump();
+    REQUIRE(hostFx.size() == 3);
+    stagger.player = hit.player = perk.player = a.playerId();
+    CHECK((hostFx[0] == stagger));
+    CHECK((hostFx[1] == hit));
+    CHECK((hostFx[2] == perk));
+    REQUIRE(bFx.size() == 3);
+    CHECK((bFx[1] == hit));
+    CHECK(aFx.empty());
+    // The host's own knockdown reaches every guest.
+    CombatFx down;
+    down.kind = CombatFxKind::Knockdown;
+    down.dir = {0, 1, 0};
+    down.amount = 3;
+    host.sendCombatFx(down);
+    pump();
+    REQUIRE(aFx.size() == 1);
+    CHECK(aFx[0].player == kHostPlayer);
+    CHECK(aFx[0].kind == CombatFxKind::Knockdown);
+    CHECK(bFx.size() == 4);
+    // Ones that say nothing are not sent at all: a perk with no perk, a hit with nothing
+    // set off, a number that is no number, a kind nobody knows.
+    CombatFx empty;
+    empty.kind = CombatFxKind::Perk;
+    a.sendCombatFx(empty);
+    empty.kind = CombatFxKind::WeaponHit;
+    a.sendCombatFx(empty);
+    CombatFx bad = stagger;
+    bad.amount = std::numeric_limits<float>::quiet_NaN();
+    a.sendCombatFx(bad);
+    bad = stagger;
+    bad.kind = static_cast<CombatFxKind>(77);
+    host.sendCombatFx(bad);
+    pump();
+    CHECK(hostFx.size() == 3);
+    CHECK(bFx.size() == 4);
+    CHECK(aFx.size() == 1);
+
+    // Who joins later hears how both players are, and none of the events it missed.
+    c.join("host");
+    pump();
+    REQUIRE(cSt.size() == 2);
+    CHECK(std::any_of(cSt.begin(), cSt.end(), [&](const PlayerStatus& s) { return s == want; }));
+    CHECK(std::any_of(cSt.begin(), cSt.end(), [&](const PlayerStatus& s) { return s.player == kHostPlayer && s.rads == 120; }));
+    CHECK(cFx.empty());
+    // A guest who leaves is forgotten.
+    a.leave();
+    pump();
+    std::vector<PlayerStatus> dSt;
+    SessionCallbacks dCb;
+    dCb.onPlayerStatus = [&](const PlayerStatus& s) { dSt.push_back(s); };
+    auto dNet = makeLoopbackTransport(hub);
+    ClientSession e(*dNet, cfg("E", 7), dCb);
+    e.join("host");
+    for (int i = 0; i < 3; ++i) {
+        ++now;
+        host.update(now);
+        e.update(now);
+    }
+    REQUIRE(dSt.size() == 1);
+    CHECK(dSt[0].player == kHostPlayer);
+
+    const auto st = decode(encode(want));
+    REQUIRE(st.has_value());
+    CHECK((std::get<PlayerStatus>(*st) == want));
+    const auto fx = decode(encode(hit));
+    REQUIRE(fx.has_value());
+    CHECK((std::get<CombatFx>(*fx) == hit));
+    CHECK(isReliable(PlayerStatus{}));
+    CHECK(isReliable(CombatFx{}));
+}
+
 TEST_CASE("factions: a bounty or a faction turned hostile in one game is the same for the whole party, also for who joins later") {
     std::vector<FactionState> hostHeard, aHeard, bHeard, cHeard;
     auto hub = makeLoopbackHub();
@@ -2899,4 +3055,575 @@ TEST_CASE("factions: a bounty or a faction turned hostile in one game is the sam
     REQUIRE(back.has_value());
     CHECK((std::get<FactionState>(*back) == FactionState{3, town, bos, 3, 70000, 12, 2}));
     CHECK(isReliable(FactionState{}));
+}
+
+TEST_CASE("trade: two players put items on the table, both accept, the host says done to both") {
+    std::vector<Trade> hostHeard, aHeard, bHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb;
+    hostCb.onTrade = [&](const Trade& t) { hostHeard.push_back(t); };
+    aCb.onTrade = [&](const Trade& t) { aHeard.push_back(t); };
+    bCb.onTrade = [&](const Trade& t) { bHeard.push_back(t); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+    const auto step = [](PlayerId to, TradeStep s, std::uint16_t rev = 0, std::uint16_t seen = 0,
+                         std::vector<ContainerItem> items = {}) {
+        Trade t;
+        t.to = to;
+        t.step = s;
+        t.revision = rev;
+        t.seen = seen;
+        t.items = std::move(items);
+        return t;
+    };
+    const ContainerItem stimpaks{0x00023736, 3, {}};
+    const ContainerItem rifle{0x0004F46A, 1, {0x0004F21D, 0x001877FB}};
+    const ContainerItem caps{0x0000000F, 120, {}};
+
+    // A guest asks the host; the host agrees.
+    a.sendTrade(step(kHostPlayer, TradeStep::Ask));
+    pump();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK(hostHeard[0].step == TradeStep::Ask);
+    CHECK(hostHeard[0].from == a.playerId());
+    CHECK(bHeard.empty());                          // nobody else hears a trade
+    // B asks A meanwhile: A is busy.
+    b.sendTrade(step(a.playerId(), TradeStep::Ask));
+    pump();
+    REQUIRE(bHeard.size() == 1);
+    CHECK(bHeard[0].step == TradeStep::Cancel);
+    CHECK(bHeard[0].from == a.playerId());
+    host.sendTrade(step(a.playerId(), TradeStep::Agree));
+    pump();
+    REQUIRE(aHeard.size() == 1);
+    CHECK(aHeard[0].step == TradeStep::Agree);
+    CHECK(aHeard[0].from == kHostPlayer);
+
+    // Offers; an entry with no count is dropped.
+    a.sendTrade(step(kHostPlayer, TradeStep::Offer, 1, 0, {stimpaks, rifle, ContainerItem{0x1234, 0, {}}}));
+    host.sendTrade(step(a.playerId(), TradeStep::Offer, 1, 0, {caps}));
+    pump();
+    REQUIRE(hostHeard.size() == 2);
+    CHECK(hostHeard[1].step == TradeStep::Offer);
+    CHECK((hostHeard[1].items == std::vector<ContainerItem>{stimpaks, rifle}));
+    REQUIRE(aHeard.size() == 2);
+    CHECK((aHeard[1].items == std::vector<ContainerItem>{caps}));
+
+    // The guest accepts, then the host lowers its offer: the guest's "ready" is void, and a
+    // "ready" from the host that names the guest's old view does not finish the trade.
+    a.sendTrade(step(kHostPlayer, TradeStep::Ready, 1, 1));
+    pump();
+    CHECK(hostHeard.back().step == TradeStep::Ready);
+    host.sendTrade(step(a.playerId(), TradeStep::Offer, 2, 0, {ContainerItem{0xF, 20, {}}}));
+    host.sendTrade(step(a.playerId(), TradeStep::Ready, 2, 1));
+    pump();
+    CHECK(aHeard.back().step == TradeStep::Ready);
+    for (const auto& t : aHeard) CHECK(t.step != TradeStep::Done);
+    for (const auto& t : hostHeard) CHECK(t.step != TradeStep::Done);
+    a.sendTrade(step(kHostPlayer, TradeStep::Ready, 1, 1));   // still the old view: dropped
+    pump();
+    for (const auto& t : aHeard) CHECK(t.step != TradeStep::Done);
+    a.sendTrade(step(kHostPlayer, TradeStep::Ready, 1, 2));   // the new one
+    pump();
+    REQUIRE(aHeard.back().step == TradeStep::Done);
+    REQUIRE(hostHeard.back().step == TradeStep::Done);
+    CHECK((aHeard.back().items == std::vector<ContainerItem>{ContainerItem{0xF, 20, {}}}));
+    CHECK((aHeard.back().gives == std::vector<ContainerItem>{stimpaks, rifle}));
+    CHECK((hostHeard.back().items == std::vector<ContainerItem>{stimpaks, rifle}));
+    CHECK((hostHeard.back().gives == std::vector<ContainerItem>{ContainerItem{0xF, 20, {}}}));
+
+    // Two guests: both ask each other at once (agreed), then one leaves: cancelled for the other.
+    aHeard.clear();
+    bHeard.clear();
+    a.sendTrade(step(b.playerId(), TradeStep::Ask));
+    b.sendTrade(step(a.playerId(), TradeStep::Ask));
+    pump();
+    CHECK(std::any_of(aHeard.begin(), aHeard.end(), [](const Trade& t) { return t.step == TradeStep::Agree; }));
+    CHECK(std::any_of(bHeard.begin(), bHeard.end(), [](const Trade& t) { return t.step == TradeStep::Agree; }));
+    b.leave();
+    for (int i = 0; i < 4; ++i) pump();
+    REQUIRE(!aHeard.empty());
+    CHECK(aHeard.back().step == TradeStep::Cancel);
+    // A step of a trade that is over closes the sender's window.
+    aHeard.clear();
+    a.sendTrade(step(kHostPlayer, TradeStep::Offer, 5, 0, {caps}));
+    pump();
+    REQUIRE(aHeard.size() == 1);
+    CHECK(aHeard[0].step == TradeStep::Cancel);
+
+    Trade wire = step(2, TradeStep::Done, 3, 4, {rifle});
+    wire.from = 1;
+    wire.gives = {caps, stimpaks};
+    const auto back = decode(encode(wire));
+    REQUIRE(back.has_value());
+    CHECK((std::get<Trade>(*back) == wire));
+    CHECK(isReliable(Trade{}));
+}
+
+TEST_CASE("pings: a mark one player sets reaches every other player") {
+    std::vector<PartyPing> hostHeard, aHeard, bHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb;
+    hostCb.onPartyPing = [&](const PartyPing& p) { hostHeard.push_back(p); };
+    aCb.onPartyPing = [&](const PartyPing& p) { aHeard.push_back(p); };
+    bCb.onPartyPing = [&](const PartyPing& p) { bHeard.push_back(p); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    PartyPing enemy{kNoPlayer, PingKind::Enemy, 0x0001A4D7, 0x0000003C, {100.f, -200.f, 30.f}};
+    a.sendPartyPing(enemy);
+    pump();
+    enemy.player = a.playerId();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK((hostHeard[0] == enemy));
+    CHECK(aHeard.empty());
+    REQUIRE(bHeard.size() == 1);
+    CHECK((bHeard[0] == enemy));
+
+    host.sendPartyPing(PartyPing{7, PingKind::Clear, 0, 0, {}});
+    pump();
+    REQUIRE(aHeard.size() == 1);
+    CHECK(aHeard[0].player == kHostPlayer);
+    CHECK(aHeard[0].kind == PingKind::Clear);
+    CHECK(bHeard.size() == 2);
+
+    const auto back = decode(encode(enemy));
+    REQUIRE(back.has_value());
+    CHECK((std::get<PartyPing>(*back) == enemy));
+    auto bytes = encode(enemy);
+    bytes[2] = 9;  // no such kind
+    CHECK(!decode(bytes).has_value());
+}
+
+TEST_CASE("party vote: a guest asks, everyone hears each step, the host breaks the tie, a late joiner can answer") {
+    std::vector<PartyVote> hostHeard, aHeard, bHeard, cHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb, cCb;
+    hostCb.onVote = [&](const PartyVote& v) { hostHeard.push_back(v); };
+    aCb.onVote = [&](const PartyVote& v) { aHeard.push_back(v); };
+    bCb.onVote = [&](const PartyVote& v) { bHeard.push_back(v); };
+    cCb.onVote = [&](const PartyVote& v) { cHeard.push_back(v); };
+    auto hostCfg = cfg("Host");
+    hostCfg.voteLimit = 600;
+    HostSession host(*hostNet, hostCfg, hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb), c(*cNet, cfg("C", 7), cCb);
+    Tick now = 0;
+    auto pump = [&](int rounds = 3) {
+        for (int i = 0; i < rounds; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    a.join("host");
+    pump();
+
+    const std::uint32_t massFusion = 0x0015BD39;
+    a.askVote(massFusion, 30);          // the guest steps into the relay
+    pump();
+    REQUIRE(hostHeard.size() == 1);
+    REQUIRE(aHeard.size() == 1);
+    CHECK((hostHeard[0].step == VoteStep::Open));
+    CHECK(hostHeard[0].player == a.playerId());
+    CHECK(hostHeard[0].quest == massFusion);
+    CHECK(hostHeard[0].stage == 30);
+    CHECK(hostHeard[0].yes == 1);
+    CHECK((aHeard[0] == hostHeard[0]));
+    const auto id = hostHeard[0].id;
+
+    b.join("host");                     // joins while the vote is open
+    pump();
+    REQUIRE(bHeard.size() == 1);
+    CHECK((bHeard[0].step == VoteStep::Open));
+    CHECK(bHeard[0].id == id);
+    b.castVote(id, false);
+    pump();
+    CHECK((hostHeard.back().step == VoteStep::Cast));
+    CHECK(hostHeard.back().player == b.playerId());
+    CHECK(hostHeard.back().no == 1);
+
+    host.castVote(id, false);           // 1 yes, 2 no
+    pump();
+    REQUIRE((hostHeard.back().step == VoteStep::Closed));
+    CHECK(hostHeard.back().value == 0);
+    CHECK_FALSE(hostHeard.back().tie);
+    CHECK((aHeard.back() == hostHeard.back()));
+    CHECK((bHeard.back() == hostHeard.back()));
+
+    // Asked again: this time nobody but the host answers; 1 yes (the asker) against the
+    // host's no is a tie, which the host's vote decides.
+    a.askVote(massFusion, 30);
+    pump();
+    const auto id2 = hostHeard.back().id;
+    CHECK(id2 != id);
+    host.castVote(id2, false);
+    pump();
+    CHECK((hostHeard.back().step == VoteStep::Cast));
+    pump(600);                          // the time runs out; B never answered
+    REQUIRE((aHeard.back().step == VoteStep::Closed));
+    CHECK(aHeard.back().value == 0);
+    CHECK(aHeard.back().tie);
+
+    // A guest cannot close a vote by itself: a forged "closed, yes" from a modified client
+    // goes nowhere, and the vote runs on until everyone has answered.
+    a.askVote(massFusion, 30);
+    pump();
+    const auto id3 = hostHeard.back().id;
+    auto raw = makeLoopbackTransport(hub);
+    ConnId rc = raw->connect("host");
+    raw->send(rc, encode(Hello{kProtocolVersion, "1.11.240", "0.1.0", 7, "Cheater"}), Channel::Reliable);
+    pump();
+    PartyVote forged;
+    forged.player = kHostPlayer;
+    forged.step = VoteStep::Closed;
+    forged.id = id3;
+    forged.quest = massFusion;
+    forged.stage = 30;
+    forged.value = 1;
+    const auto heardBefore = bHeard.size();
+    raw->send(rc, encode(forged), Channel::Reliable);
+    pump();
+    CHECK(bHeard.size() == heardBefore);
+    raw->disconnect(rc);
+    pump();
+    host.castVote(id3, true);
+    b.castVote(id3, true);
+    pump();
+    REQUIRE((bHeard.back().step == VoteStep::Closed));
+    CHECK(bHeard.back().value == 1);
+    CHECK(bHeard.back().yes == 3);
+
+    // What the party said yes to stays said: the host's own game asking is answered at once.
+    host.askVote(massFusion, 30);
+    REQUIRE((hostHeard.back().step == VoteStep::Closed));
+    CHECK(hostHeard.back().value == 1);
+    CHECK(hostHeard.back().player == kHostPlayer);
+
+    PartyVote sample;
+    sample.player = 2;
+    sample.step = VoteStep::Closed;
+    sample.id = 7;
+    sample.quest = massFusion;
+    sample.stage = 30;
+    sample.value = 1;
+    sample.yes = 2;
+    sample.no = 1;
+    sample.seconds = 60;
+    sample.tie = true;
+    const auto back = decode(encode(sample));
+    REQUIRE(back.has_value());
+    CHECK((std::get<PartyVote>(*back) == sample));
+    CHECK(isReliable(PartyVote{}));
+    auto bad = encode(sample);
+    bad[2] = 9;                          // not a step
+    CHECK_FALSE(decode(bad).has_value());
+}
+
+TEST_CASE("allies: a calmed creature is everyone's, wishes about a companion reach only the host, who can't die is the host's word") {
+    std::vector<AllyEvent> hostHeard, aHeard, bHeard, cHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb, cCb;
+    hostCb.onAllyEvent = [&](const AllyEvent& e) { hostHeard.push_back(e); };
+    aCb.onAllyEvent = [&](const AllyEvent& e) { aHeard.push_back(e); };
+    bCb.onAllyEvent = [&](const AllyEvent& e) { bHeard.push_back(e); };
+    cCb.onAllyEvent = [&](const AllyEvent& e) { cHeard.push_back(e); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb), c(*cNet, cfg("C", 7), cCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    const std::uint32_t molerat = 0xFF001234, dogmeat = 0x0001D162, preston = 0x0001A4D7, calm = 0x000ABCDE, effect = 0x000ABCDF;
+    // A guest calms a creature: the host and the other guest hear it, with the guest's id.
+    a.sendAllyEvent({kNoPlayer, AllyKind::Effect, molerat, calm, effect, 1, {}});
+    pump();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK((hostHeard[0] == AllyEvent{a.playerId(), AllyKind::Effect, molerat, calm, effect, 1, {}}));
+    REQUIRE(bHeard.size() == 1);
+    CHECK((bHeard[0] == hostHeard[0]));
+    CHECK(aHeard.empty());
+
+    // Wishes are for the host only; a guest can't say who is essential or what a companion carries.
+    a.sendAllyEvent({kNoPlayer, AllyKind::Follow, dogmeat, 0, 0, 1, {}});
+    a.sendAllyEvent({kNoPlayer, AllyKind::Inventory, dogmeat, 0, 0, 0, {}});
+    a.sendAllyEvent({kNoPlayer, AllyKind::Standing, preston, 0, 0, 0, {}});
+    a.sendAllyEvent({kNoPlayer, AllyKind::Inventory, dogmeat, 0, 0, 1, {{0x0000000F, 500}}});
+    a.sendAllyEvent({kNoPlayer, AllyKind::Effect, 0, calm, effect, 1, {}});
+    pump();
+    REQUIRE(hostHeard.size() == 3);
+    CHECK((hostHeard[1] == AllyEvent{a.playerId(), AllyKind::Follow, dogmeat, 0, 0, 1, {}}));
+    CHECK((hostHeard[2] == AllyEvent{a.playerId(), AllyKind::Inventory, dogmeat, 0, 0, 0, {}}));
+    CHECK(bHeard.size() == 1);
+    CHECK(aHeard.empty());
+
+    // The host's answers go to everyone.
+    host.sendAllyEvent({kNoPlayer, AllyKind::Follow, dogmeat, a.playerId(), 0, 1, {}});
+    host.sendAllyEvent({kNoPlayer, AllyKind::Inventory, dogmeat, a.playerId(), 0, 1, {{0x0000000F, 12}, {0x00023736, 2}}});
+    host.sendAllyEvent({kNoPlayer, AllyKind::Standing, preston, 0, 0, 2, {}});
+    pump();
+    REQUIRE(aHeard.size() == 3);
+    CHECK((aHeard[0] == AllyEvent{kHostPlayer, AllyKind::Follow, dogmeat, a.playerId(), 0, 1, {}}));
+    CHECK(aHeard[1].items.size() == 2);
+    CHECK((aHeard[2] == AllyEvent{kHostPlayer, AllyKind::Standing, preston, 0, 0, 2, {}}));
+    CHECK(bHeard.size() == 4);
+
+    // Who joins later hears who follows whom and who can't die; not the calm, not the items.
+    c.join("host");
+    pump();
+    REQUIRE(cHeard.size() == 2);
+    const auto heard = [&](const AllyEvent& e) { return std::find(cHeard.begin(), cHeard.end(), e) != cHeard.end(); };
+    CHECK(heard(AllyEvent{kNoPlayer, AllyKind::Follow, dogmeat, a.playerId(), 0, 1, {}}));
+    CHECK(heard(AllyEvent{kNoPlayer, AllyKind::Standing, preston, 0, 0, 2, {}}));
+    // A companion that went back to the host is no news later.
+    host.sendAllyEvent({kNoPlayer, AllyKind::Follow, dogmeat, a.playerId(), 0, 0, {}});
+    pump();
+
+    const AllyEvent full{3, AllyKind::Inventory, dogmeat, 2, 0, 1, {{0x0000000F, 12}, {0x00023736, -2}}};
+    const auto back = decode(encode(full));
+    REQUIRE(back.has_value());
+    CHECK((std::get<AllyEvent>(*back) == full));
+    auto bad = encode(AllyEvent{3, AllyKind::Standing, preston, 0, 0, 2, {}});
+    bad[2] = 9;  // no such kind
+    CHECK(!decode(bad).has_value());
+    CHECK(isReliable(AllyEvent{}));
+}
+
+TEST_CASE("hazards: a fire one game sees appear is told to every other game") {
+    std::vector<HazardSpawn> hostHeard, aHeard, bHeard;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb;
+    hostCb.onHazard = [&](const HazardSpawn& h) { hostHeard.push_back(h); };
+    aCb.onHazard = [&](const HazardSpawn& h) { aHeard.push_back(h); };
+    bCb.onHazard = [&](const HazardSpawn& h) { bHeard.push_back(h); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    HazardSpawn fire;
+    fire.player = 9;  // a guest can't speak for someone else
+    fire.number = 1;
+    fire.base = 0x0010C3C7u;
+    fire.area = 0;
+    fire.pos = {-81600.0f, 88500.0f, 7800.0f};
+    fire.radius = 150.0f;
+    fire.lifetime = 12.5f;
+    a.sendHazard(fire);
+    pump();
+    fire.player = a.playerId();
+    REQUIRE(hostHeard.size() == 1);
+    CHECK((hostHeard[0] == fire));
+    REQUIRE(bHeard.size() == 1);
+    CHECK((bHeard[0] == fire));
+    CHECK(aHeard.empty());  // not back to whoever said it
+
+    HazardSpawn gas = fire;
+    gas.number = 2;
+    gas.area = 0x0001F3A4u;
+    host.sendHazard(gas);
+    pump();
+    gas.player = kHostPlayer;
+    REQUIRE(aHeard.size() == 1);
+    CHECK((aHeard[0] == gas));
+    REQUIRE(bHeard.size() == 2);
+    CHECK(hostHeard.size() == 1);
+
+    // Nothing without a number or a record, nothing with a broken place.
+    HazardSpawn bad = fire;
+    bad.number = 0;
+    a.sendHazard(bad);
+    bad = fire;
+    bad.base = 0;
+    host.sendHazard(bad);
+    bad = fire;
+    bad.pos.x = std::numeric_limits<float>::quiet_NaN();
+    a.sendHazard(bad);
+    pump();
+    CHECK(hostHeard.size() == 1);
+    CHECK(bHeard.size() == 2);
+    CHECK_FALSE(decode(encode(bad)).has_value());
+
+    const auto back = decode(encode(gas));
+    REQUIRE(back.has_value());
+    CHECK((std::get<HazardSpawn>(*back) == gas));
+    CHECK(isReliable(HazardSpawn{}));
+}
+
+TEST_CASE("suit wear and papers: a player's power armor and the holotapes and notes found reach everyone, also who joins later") {
+    std::vector<SuitWear> hostWear, aWear, bWear, cWear;
+    std::vector<Paper>    hostPaper, aPaper, bPaper, cPaper;
+    auto hub = makeLoopbackHub();
+    auto hostNet = makeLoopbackTransport(hub);
+    SessionCallbacks hostCb, aCb, bCb, cCb;
+    hostCb.onSuitWear = [&](const SuitWear& w) { hostWear.push_back(w); };
+    aCb.onSuitWear = [&](const SuitWear& w) { aWear.push_back(w); };
+    bCb.onSuitWear = [&](const SuitWear& w) { bWear.push_back(w); };
+    cCb.onSuitWear = [&](const SuitWear& w) { cWear.push_back(w); };
+    hostCb.onPaper = [&](const Paper& p) { hostPaper.push_back(p); };
+    aCb.onPaper = [&](const Paper& p) { aPaper.push_back(p); };
+    bCb.onPaper = [&](const Paper& p) { bPaper.push_back(p); };
+    cCb.onPaper = [&](const Paper& p) { cPaper.push_back(p); };
+    HostSession host(*hostNet, cfg("Host"), hostCb);
+    REQUIRE(host.start(27015));
+    auto aNet = makeLoopbackTransport(hub), bNet = makeLoopbackTransport(hub), cNet = makeLoopbackTransport(hub);
+    ClientSession a(*aNet, cfg("A", 7), aCb), b(*bNet, cfg("B", 7), bCb), c(*cNet, cfg("C", 7), cCb);
+    Tick now = 0;
+    auto pump = [&] {
+        for (int i = 0; i < 3; ++i) {
+            ++now;
+            host.update(now);
+            a.update(now);
+            b.update(now);
+            c.update(now);
+        }
+    };
+    a.join("host");
+    b.join("host");
+    pump();
+
+    const std::uint32_t helmet = 0x00154ABD, torso = 0x00154AC2, tape = 0x000F7437, note = 0x0001D0F5, tapeRef = 0x000F7440;
+    // A guest in a suit, jetpack firing, core at 43%: told as that guest's, whatever it claims.
+    a.sendSuitWear(SuitWear{kHostPlayer, true, true, 43, {helmet, torso}});
+    pump();
+    REQUIRE(hostWear.size() == 1);
+    CHECK((hostWear[0] == SuitWear{a.playerId(), true, true, 43, {helmet, torso}}));
+    CHECK(aWear.empty());
+    REQUIRE(bWear.size() == 1);
+    CHECK((bWear[0] == hostWear[0]));
+    // Its helmet breaks; a charge out of bounds counts as not known.
+    a.sendSuitWear(SuitWear{a.playerId(), true, false, 180, {torso}});
+    host.sendSuitWear(SuitWear{kNoPlayer, true, false, 0, {helmet}});
+    pump();
+    REQUIRE(bWear.size() == 3);
+    CHECK((hostWear[1] == SuitWear{a.playerId(), true, false, kNoCore, {torso}}));
+    REQUIRE(aWear.size() == 1);
+    CHECK((aWear[0] == SuitWear{kHostPlayer, true, false, 0, {helmet}}));
+
+    // A guest picks a holotape up from the world: everyone hears it once. The other guest
+    // picking up its own world copy of the same record is no news; a second world copy is.
+    a.sendPaper(tape, PaperWhat::Found, tapeRef);
+    pump();
+    REQUIRE(hostPaper.size() == 1);
+    CHECK((hostPaper[0] == Paper{a.playerId(), tape, tapeRef, PaperWhat::Found}));
+    REQUIRE(bPaper.size() == 1);
+    CHECK(aPaper.empty());
+    b.sendPaper(tape, PaperWhat::Found, tapeRef);
+    b.sendPaper(tape, PaperWhat::Found, 0);
+    b.sendPaper(0, PaperWhat::Found, 0);
+    pump();
+    CHECK(hostPaper.size() == 1);
+    CHECK(aPaper.empty());
+    b.sendPaper(tape, PaperWhat::Found, tapeRef + 1);
+    pump();
+    CHECK(hostPaper.size() == 2);
+    CHECK(aPaper.size() == 1);
+    // The host's save had a note before the session; it plays the tape, twice.
+    CHECK(host.sendPaper(note, PaperWhat::Found, true));
+    CHECK_FALSE(host.sendPaper(note, PaperWhat::Found, true));
+    CHECK(host.sendPaper(tape, PaperWhat::Read));
+    CHECK_FALSE(host.sendPaper(tape, PaperWhat::Read));
+    pump();
+    REQUIRE(aPaper.size() == 3);
+    CHECK((aPaper[1] == Paper{kNoPlayer, note, 0, PaperWhat::Found}));
+    CHECK((aPaper[2] == Paper{kHostPlayer, tape, 0, PaperWhat::Read}));
+    CHECK(host.papersKept() == 4);
+
+    // Who joins later hears how the suits stand and gets every paper, from nobody in particular.
+    c.join("host");
+    pump();
+    REQUIRE(cWear.size() == 2);
+    CHECK(std::any_of(cWear.begin(), cWear.end(), [&](const SuitWear& w) { return w == SuitWear{a.playerId(), true, false, kNoCore, {torso}}; }));
+    CHECK(std::any_of(cWear.begin(), cWear.end(), [&](const SuitWear& w) { return w.player == kHostPlayer && w.core == 0; }));
+    REQUIRE(cPaper.size() == 4);
+    CHECK(std::all_of(cPaper.begin(), cPaper.end(), [](const Paper& p) { return p.player == kNoPlayer; }));
+    CHECK((cPaper[0] == Paper{kNoPlayer, tape, tapeRef, PaperWhat::Found}));
+    CHECK((cPaper[3] == Paper{kNoPlayer, tape, 0, PaperWhat::Read}));
+    // A player who leaves takes its suit off the list.
+    a.leave();
+    pump();
+    std::vector<SuitWear> dWear;
+    SessionCallbacks dCb;
+    dCb.onSuitWear = [&](const SuitWear& w) { dWear.push_back(w); };
+    auto dNet = makeLoopbackTransport(hub);
+    ClientSession d(*dNet, cfg("D", 7), dCb);
+    d.join("host");
+    for (int i = 0; i < 3; ++i) {
+        pump();
+        d.update(now);
+    }
+    REQUIRE(dWear.size() == 1);  // only the host's
+    CHECK(dWear[0].player == kHostPlayer);
+
+    const auto wear = decode(encode(SuitWear{2, true, true, 99, {helmet, torso}}));
+    REQUIRE(wear.has_value());
+    CHECK((std::get<SuitWear>(*wear) == SuitWear{2, true, true, 99, {helmet, torso}}));
+    const auto paper = decode(encode(Paper{1, tape, tapeRef, PaperWhat::Read}));
+    REQUIRE(paper.has_value());
+    CHECK((std::get<Paper>(*paper) == Paper{1, tape, tapeRef, PaperWhat::Read}));
+    auto bad = encode(Paper{1, tape, tapeRef, PaperWhat::Read});
+    bad.back() = 9;
+    CHECK_FALSE(decode(bad).has_value());
+    CHECK(isReliable(SuitWear{}));
+    CHECK(isReliable(Paper{}));
 }
