@@ -13,6 +13,7 @@ add_executable(wp_tests
   test_calendar.cpp
   test_saves.cpp
   test_drift.cpp
-  test_rejoin.cpp)
+  test_rejoin.cpp
+  test_scaling.cpp)
 target_link_libraries(wp_tests PRIVATE wp_core doctest::doctest)
 add_test(NAME wp_tests COMMAND wp_tests)

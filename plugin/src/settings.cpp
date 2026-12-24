@@ -316,6 +316,12 @@ void readInto(Settings& s, const std::string& path) {
         else if (key == "aggro_spread") s.aggroSpread = std::stof(val);
         else if (key == "aggro_range") s.aggroRange = std::stof(val);
         else if (key == "aggro_lost_sight") s.aggroLostSight = std::stof(val);
+        // Enemy scaling, a chain of its own for the same MSVC limit as below.
+        if (key == "enemy_scaling") s.enemyScaling = std::stoi(val);
+        else if (key == "enemy_scaling_health") s.enemyScalingHealth = std::stoi(val);
+        else if (key == "enemy_scaling_damage") s.enemyScalingDamage = std::stoi(val);
+        else if (key == "enemy_scaling_legendary") s.enemyScalingLegendary = std::stoi(val);
+        else if (key == "enemy_scaling_range") s.enemyScalingRange = std::stoi(val);
         // A new chain (a key matches one link only): MSVC refuses an else-if chain nested deeper than about 128.
         if (key == "aggro_taunt_hit") s.aggroTauntHit = std::stof(val);
         else if (key == "aggro_taunt_time") s.aggroTauntTime = std::stof(val);

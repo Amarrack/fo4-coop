@@ -425,6 +425,8 @@ void ClientSession::onData(const std::vector<std::uint8_t>& bytes) {
                                              fix->entries.size()));
             if (cb_.onStateFix) cb_.onStateFix(*fix);
         }
+    } else if (auto* scale = std::get_if<PartyScaling>(&*msg)) {
+        if (cb_.onPartyScaling) cb_.onPartyScaling(*scale);
     } else if (auto* lock = std::get_if<LockState>(&*msg)) {
         if (lock->player != id_ && lock->ref && cb_.onLockState) cb_.onLockState(*lock);
     } else if (auto* fac = std::get_if<FactionState>(&*msg)) {

@@ -399,6 +399,13 @@ struct Encoder {
         w.writeU16(m.phase);
         w.writeU16(m.liveMs);
     }
+    void operator()(const PartyScaling& m) {
+        w.writeU8(static_cast<std::uint8_t>(MsgType::PartyScaling));
+        w.writeU16(m.healthStep);
+        w.writeU16(m.damageStep);
+        w.writeU16(m.legendaryStep);
+        w.writeU16(m.rangeMeters);
+    }
     void operator()(const KillXp& m) {
         w.writeU8(static_cast<std::uint8_t>(MsgType::KillXp));
         w.writeU8(m.player);
@@ -1045,6 +1052,15 @@ std::optional<Message> decode(const std::vector<std::uint8_t>& bytes) {
             m.info = r.readU32();
             m.phase = r.readU16();
             m.liveMs = r.readU16();
+            out = m;
+            break;
+        }
+        case MsgType::PartyScaling: {
+            PartyScaling m;
+            m.healthStep = r.readU16();
+            m.damageStep = r.readU16();
+            m.legendaryStep = r.readU16();
+            m.rangeMeters = r.readU16();
             out = m;
             break;
         }

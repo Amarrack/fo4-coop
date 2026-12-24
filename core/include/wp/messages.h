@@ -14,6 +14,7 @@ namespace wp {
 inline constexpr std::uint16_t kProtocolVersion = 33;  // 33: a guest who drops out comes back into the same seat (Hello and Welcome carry
                                                        //     the session's number and the seat's key; Welcome names the host's player id);
                                                        //     the session goes on when the host leaves (Succession, HandoverState, HostHandover)
+                                                       //     PartyScaling (the host's enemy scaling rules for the party size)
                                                        // 32: FactionState (bounties and factions turned hostile are the same for the whole party);
                                                        //     StoryEvent (who talks to whom, what a talk changed in the world, the host's
                                                        //     scripted scenes, what was made at a crafting station);
@@ -118,6 +119,7 @@ enum class MsgType : std::uint8_t {
                          // 130 and 140-141 are taken by other branches of this round)
     HandoverState = 151, // fixed number, for the same reason
     HostHandover = 152,  // fixed number, for the same reason
+    PartyScaling = 170,  // fixed number, for the same reason (130-169 are taken by other open branches)
 };
 
 enum class RejectReason : std::uint8_t {
@@ -828,6 +830,17 @@ struct KillXp {
 };
 inline constexpr std::uint16_t kMaxKillXp = 5000;  // more than any one kill pays
 
+// Host -> guests: how enemies scale with the number of players near a fight (see
+// wp/scaling.h). Sent to whoever joins and whenever the host's setting changes. All zero =
+// no scaling. Each game applies it to its own player's hits and counts the players itself.
+struct PartyScaling {
+    std::uint16_t healthStep = 0;     // percent of enemy health added per extra player
+    std::uint16_t damageStep = 0;     // percent of enemy damage added per extra player
+    std::uint16_t legendaryStep = 0;  // percent of legendary chance added per extra player
+    std::uint16_t rangeMeters = 0;    // players within this of the fight count
+    bool          operator==(const PartyScaling&) const = default;
+};
+
 // Quest rewards are the party's (Nick, Dec 22: "I got the caps and 50 fusion cells. The
 // other player did not get those rewards"). Setting the same stage in every game pays what
 // the stage's own script pays, but many rewards are handed over by the line of dialogue
@@ -1124,7 +1137,8 @@ using Message = std::variant<Hello, Welcome, Reject, PlayerJoined, PlayerLeft, H
                              CampaignMark,
                              StateCheck, StateFix,
                              Trade, PartyPing,
-                             Succession, HandoverState, HostHandover>;
+                             Succession, HandoverState, HostHandover,
+                             PartyScaling>;
 
 std::vector<std::uint8_t> encode(const Message& msg);
 // Returns nullopt for unknown types, truncated or malformed packets.

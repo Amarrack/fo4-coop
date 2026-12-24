@@ -147,6 +147,8 @@ struct SessionCallbacks {
     std::function<void(const MapMarkers&)>               onMapMarkers;
     // A lock was opened or locked again in another player's game (see LockState).
     std::function<void(const LockState&)>                onLockState;
+    // Guest: the host's enemy scaling rules, on joining and whenever they change.
+    std::function<void(const PartyScaling&)>             onPartyScaling;
     // A bounty or a faction's stance changed in another player's game (see FactionState).
     std::function<void(const FactionState&)>             onFactionState;
     // Another player talks to an NPC, a talk changed one of the game's global variables,
@@ -378,6 +380,9 @@ public:
     void sendOpenState(std::uint32_t ref, bool open);
     // A lock our own game saw opened (or locked again): see LockState.
     void sendLockState(std::uint32_t ref, bool locked);
+    // The enemy scaling rules of this session: told to every guest now (when they changed)
+    // and to whoever joins later.
+    void setPartyScaling(const PartyScaling& rules);
     // A bounty or a faction's stance our own game saw change: see FactionState.
     void sendFactionState(FactionState f);
     // News of our own game for every other game: see StoryEvent.
@@ -559,6 +564,7 @@ private:
     void noteOpenState(const OpenState& o);
     // Which locks were opened or locked again this session, per reference: told to whoever joins later.
     std::unordered_map<std::uint32_t, bool> lockStates_;
+    PartyScaling partyScaling_;
     // What of the map the party knows: marker reference -> kMarkerVisible | kMarkerCanTravel.
     std::unordered_map<std::uint32_t, std::uint8_t> markers_;
     std::vector<MarkerState> noteMarkers(const std::vector<MarkerState>& markers);

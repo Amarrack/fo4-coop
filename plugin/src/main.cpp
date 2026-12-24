@@ -53,6 +53,7 @@
 #include "settings.h"
 #include "party_hits.h"
 #include "saves.h"
+#include "scaling.h"
 #include "shots.h"
 #include "steam_net.h"
 #include "steam_probe.h"
@@ -238,6 +239,7 @@ void onF4SEMessage(F4SE::MessagingInterface::Message* msg) {
                 for (const auto& s : wp::plugin::Puppets::get().standIns()) standIns.push_back(s.actor);
                 wp::plugin::shots::setStandIns(standIns);
                 wp::plugin::party_hits::setStandIns(standIns);
+                wp::plugin::scaling::onFrame();
                 wp::plugin::party_hits::onFrame();
                 wp::plugin::shots::onFrame();
             });

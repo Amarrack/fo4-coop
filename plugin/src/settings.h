@@ -277,6 +277,12 @@ struct Settings {
     bool                     standinTeammate = true;    // stand-ins count as the players' teammates (allies leave them alone)
     bool                     friendlyFire = false;      // a player's own attacks hurt other players
     bool                     partyHitsGuard = true;     // friendly_fire 0: health damage between players is given back (party_hits.h)
+    // Enemy scaling with the party's size (scaling.h). The host's values apply to the session.
+    int                      enemyScaling = 1;            // 0 off, 1 normal, 2 hard
+    int                      enemyScalingHealth = -1;     // % enemy health per extra player (-1 = the mode's)
+    int                      enemyScalingDamage = -1;     // % enemy damage per extra player (-1 = the mode's)
+    int                      enemyScalingLegendary = -1;  // % legendary chance per extra player (-1 = the mode's)
+    int                      enemyScalingRange = 0;       // meters around a fight in which players count (0 = the mode's)
     bool                     partyShotsPass = true;     // friendly_fire 0: a party bullet that would land on a party member lands on nothing
     bool                     playerEssential = true;    // in a session our character goes down and gets up instead of dying
     // Dying in co-op (party_life.h).

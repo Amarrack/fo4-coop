@@ -423,6 +423,7 @@ Enemies get tougher for each extra player, the way Diablo does it: mostly more h
 - **Bosses and legendaries** use the same table. Every player gets their own legendary roll on a kill, on top of the shared loot in the body (confirmed by Nick on Dec 15). The host rolls one legendary item for each player. Each player sees only their own in the body and only they can take it, so nobody races for the drop. If hiding items per player in one body proves unworkable, the item goes straight into that player's inventory with a notice.
 - **Host setting:** Off, Normal (the table above) or Hard (+80% health per extra player and +15% damage). Survival uses the same values, since Survival already raises damage for everyone.
 - Values are a starting point to tune in playtests.
+- **As built (untested in game).** Health and damage follow the table, Normal by default, set by the host's `enemy_scaling` (0 off, 1 normal, 2 hard) and sent to every guest. Each game scales its own player's hits where it works them out: part of the health an enemy lost is given back before the game reacts, so a hit that would have killed leaves it standing. Enemy hits on players are raised in the host's game, which works them out for everyone. The legendary chance uses the game's own difficulty multipliers (`fDiffMultLegendaryChance_*`) in the host's game, counted around the host, and is put back when the session ends. Players count within 115 m (8,000 units). A legendary roll for each player is not built yet.
 
 ### Who enemies attack: threat rules
 

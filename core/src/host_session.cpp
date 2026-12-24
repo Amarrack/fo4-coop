@@ -671,6 +671,8 @@ void HostSession::onHello(Peer& peer, const Hello& hello) {
         f.player = kNoPlayer;
         sendTo(peer, f);
     }
+    // How enemies scale with the party's size in this session.
+    sendTo(peer, partyScaling_);
     // Doors, fridges and lids players opened (or closed again) before this player came.
     // Who has a light on, which chems are at work in whom, whose time is slowed.
     for (const auto& [id, fx] : fx_)
@@ -1505,6 +1507,12 @@ void HostSession::sendMutation(std::uint32_t actor, std::uint32_t spell) {
     if (mutated_.size() >= 5000) mutated_.clear();
     mutated_[actor] = spell;
     broadcast(Mutation{actor, spell});
+}
+
+void HostSession::setPartyScaling(const PartyScaling& rules) {
+    if (rules == partyScaling_) return;
+    partyScaling_ = rules;
+    broadcast(rules);
 }
 
 void HostSession::sendLockState(std::uint32_t ref, bool locked) {
