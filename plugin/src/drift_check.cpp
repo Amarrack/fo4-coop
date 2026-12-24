@@ -107,7 +107,7 @@ std::vector<StateEntry> lookAround() {
     if (wants(StateKind::Item))
         for (const auto& r : objects::nearbyWorldItems(range)) add(StateKind::Item, r->GetFormID(), 1);
     if (wants(StateKind::Actor))
-        for (const auto& r : objects::nearbyActors(range)) add(StateKind::Actor, r->GetFormID(), npcs::lifeHere(r->GetFormID(), true));
+        for (const auto& r : objects::nearbyActorsToCheck(range)) add(StateKind::Actor, r->GetFormID(), npcs::lifeHere(r->GetFormID(), true));
     if (wants(StateKind::QuestStage)) {
         const auto quests = quests::standings();
         const std::size_t n = (std::min)(quests.size(), kQuestsALook);

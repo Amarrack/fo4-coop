@@ -121,7 +121,7 @@ std::vector<Watched> nearbyWatched(float meters, unsigned what);
 // in the world that can be picked up; the actors, alive or dead (not players' stand-ins).
 std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyDoors(float meters);
 std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyWorldItems(float meters);
-std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyActors(float meters);
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyActorsToCheck(float meters);  // (nearbyActors above is gore.h's, with other limits)
 // An item of the world itself in our own game: 1 lying there, 0 gone (taken, switched
 // off), -1 our game can't tell (its place isn't loaded here).
 int itemHere(std::uint32_t ref);

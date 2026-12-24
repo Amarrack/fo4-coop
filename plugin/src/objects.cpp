@@ -2074,7 +2074,7 @@ std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyWorldItems(float meters) {
     });
 }
 
-std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyActors(float meters) {
+std::vector<RE::NiPointer<RE::TESObjectREFR>> nearbyActorsToCheck(float meters) {
     std::vector<RE::Actor*> standIns;
     for (const auto& s : Puppets::get().standIns()) standIns.push_back(s.actor);
     return nearbyRefs(meters, false, 400, [&standIns](RE::TESObjectREFR* ref, RE::TESBoundObject*) {
