@@ -18,6 +18,7 @@
 #include "party_life.h"
 #include "puppets.h"
 #include "main_thread.h"
+#include "menu_join.h"
 #include "nameplates.h"
 #include "screen_fx.h"
 #include "steam_net.h"
@@ -393,10 +394,15 @@ void draw(bool menuOpen, float scale) {
         (st.mode == CoopStatus::Mode::Hosting || st.mode == CoopStatus::Mode::InSession))
         drawPartyFrames(st, scale);
     drawLifeBanner(scale);
-    if (menuOpen) drawCoopWindow(st, scale);
+    // On the main menu the Join Game screen stands in for the Co-op window (menu_join.h).
+    const bool joinScreen = menu_join::draw(menuOpen, scale);
+    if (menuOpen && !joinScreen) drawCoopWindow(st, scale);
 }
 
+bool wantsMenuCursor() { return menu_join::wantsMenuCursor(); }
+
 void onMenuToggled(bool open) {
+    menu_join::onWindowToggled(open);
     // While the window is open, the game ignores movement, looking, attacks and menus,
     // so typing a name or a chat line doesn't also walk the character around.
     auto* mgr = RE::BSInputEnableManager::GetSingleton();

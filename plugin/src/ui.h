@@ -5,6 +5,9 @@
 namespace wp::plugin::ui {
 
 void draw(bool menuOpen, float scale);
+// Something of ours on the game's main menu can be clicked with the game's own cursor
+// (JOIN GAME) although the Co-op window is shut. Render thread.
+bool wantsMenuCursor();
 // The window opened or closed: block or restore the game's controls.
 void onMenuToggled(bool open);
 

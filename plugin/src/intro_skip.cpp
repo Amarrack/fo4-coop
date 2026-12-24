@@ -577,6 +577,11 @@ void onNewGame() {
     LOG_I(Core, "intro skip: armed; create your character at the mirror and the rest is skipped");
 }
 
+bool busy() {
+    const auto step = g_step.load();
+    return step != Step::Off && step != Step::Done;
+}
+
 void afterLoad() {
     // Checked from the per-frame pump a few seconds in, once the world is there.
     std::scoped_lock lock(g_queueMtx);

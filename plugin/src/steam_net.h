@@ -10,6 +10,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "wp/transport.h"
 
@@ -40,6 +41,29 @@ void setJoinHandler(std::function<void(const std::string& hostAddress, const std
 // Called on the game thread instead when that lobby's host runs another version of the
 // mod (its protocol number differs from ours): no connection is tried.
 void setJoinRefusedHandler(std::function<void(const std::string& hostName, int theirProtocol)> handler);
+
+// Friends who are in a Steam lobby of this game right now: what the Join Game screen on the
+// main menu lists. Any thread; asks Steam for a lobby's details the first time it is seen,
+// so `known` turns true a moment later.
+struct HostingFriend {
+    std::uint64_t id = 0;        // the friend's SteamID64
+    std::uint64_t lobby = 0;
+    std::string   name;
+    bool          known = false; // the lobby's details have arrived
+    bool          ours = false;  // a WastelandParty lobby (wp_game)
+    int           protocol = 0;  // the host's protocol number (0 = not said)
+    int           players = 0, maxPlayers = 0;
+};
+std::vector<HostingFriend> hostingFriends();
+bool canListFriends();           // false: this Steam can't tell (the screen says so)
+
+// Enters that lobby as if its invite had been accepted: the join handler is then called.
+// Game thread.
+void joinLobby(std::uint64_t lobby);
+
+// Called on the game thread when Steam did not let this player into a lobby they asked
+// for (full, closed meanwhile, ...). `response` is Steam's EChatRoomEnterResponse.
+void setJoinFailedHandler(std::function<void(int response)> handler);
 
 // "+connect_lobby <id>" on the command line (the game was started from an invite):
 // joins that lobby once the player is in game. Call once at startup.

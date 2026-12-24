@@ -300,6 +300,8 @@ struct Settings {
     bool          overlay = true;       // Co-op window and party frames
     int           menuKey = 0x75;       // virtual-key code; 0x75 = F6
     bool          partyFrames = true;
+    // JOIN GAME on the main menu (menu_join.h): friends who host, pick a character, load and join.
+    bool          mainMenuJoin = true;
     // Nameplates over the other players' heads (nameplates.h): name and health bar, fully
     // shown up to nameplateFadeStart meters away, fading out by nameplateFadeEnd.
     bool          nameplates = true;
